@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/samber/lo"
@@ -143,6 +144,36 @@ func TestReleaseStorage_CreateExistingRevision(t *testing.T) {
 	require.ErrorIs(t, err, ErrReleaseExists)
 }
 
+func TestReleaseStorage_CreatePrunesAfterHeadClassification(t *testing.T) {
+	s := newTestKubeStorage(t, kubeStorageKindSecret, testNamespace, 3)
+
+	putTestKubeObject(t, s, newUndecodableTestStoredObject(t, testNamespace, "myrel", 1, helmreleasecommon.StatusSuperseded))
+	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 2, helmreleasecommon.StatusSuperseded))
+	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 3, helmreleasecommon.StatusSuperseded))
+	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 4, helmreleasecommon.StatusDeployed))
+
+	require.NoError(t, s.storage.Create(context.Background(), newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade)))
+
+	actions := s.client.Actions()
+	for _, action := range actions {
+		if action.GetVerb() == "get" {
+			assert.NotContains(t, action.(k8stesting.GetAction).GetName(), ".part-", "pruning must not load payload parts")
+		}
+	}
+
+	assert.Equal(t, 0, countActions(actions, "list"), "pruning must not list release bodies")
+	assert.Equal(t, 2, countActions(actions, "delete"))
+	assert.Equal(t, 1, countActions(actions, "create"))
+
+	var names []string
+	for _, secret := range listTestKubeSecrets(t, s, testNamespace) {
+		names = append(names, secret.Name)
+	}
+
+	assert.ElementsMatch(t, []string{"sh.helm.release.v1.myrel.v3", "sh.helm.release.v1.myrel.v4", "sh.helm.release.v1.myrel.v5"}, names,
+		"an undecodable revision is pruned like any other")
+}
+
 func TestReleaseStorage_CreatePrunesLikeHelm(t *testing.T) {
 	deployed := helmreleasecommon.StatusDeployed
 	superseded := helmreleasecommon.StatusSuperseded
@@ -212,31 +243,6 @@ func TestReleaseStorage_CreatePrunesLikeHelm(t *testing.T) {
 			assert.Equal(t, helmVersions, versions)
 		})
 	}
-}
-
-func TestReleaseStorage_CreatePrunesWithoutReadingBodies(t *testing.T) {
-	s := newTestKubeStorage(t, kubeStorageKindSecret, testNamespace, 3)
-
-	putTestKubeObject(t, s, newUndecodableTestStoredObject(t, testNamespace, "myrel", 1, helmreleasecommon.StatusSuperseded))
-	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 2, helmreleasecommon.StatusSuperseded))
-	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 3, helmreleasecommon.StatusSuperseded))
-	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 4, helmreleasecommon.StatusDeployed))
-
-	require.NoError(t, s.storage.Create(context.Background(), newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade)))
-
-	actions := s.client.Actions()
-	assert.Equal(t, 0, countActions(actions, "get"), "pruning must not fetch release bodies")
-	assert.Equal(t, 0, countActions(actions, "list"), "pruning must not list release bodies")
-	assert.Equal(t, 2, countActions(actions, "delete"))
-	assert.Equal(t, 1, countActions(actions, "create"))
-
-	var names []string
-	for _, secret := range listTestKubeSecrets(t, s, testNamespace) {
-		names = append(names, secret.Name)
-	}
-
-	assert.ElementsMatch(t, []string{"sh.helm.release.v1.myrel.v3", "sh.helm.release.v1.myrel.v4", "sh.helm.release.v1.myrel.v5"}, names,
-		"an undecodable revision is pruned like any other")
 }
 
 func TestReleaseStorage_DeleteMissingRevision(t *testing.T) {
@@ -366,7 +372,7 @@ func TestReleaseStorage_LatestRevisionsPaginates(t *testing.T) {
 
 	for _, opts := range client.requests {
 		assert.Equal(t, int64(kubeStoragePageSize), opts.Limit)
-		assert.Equal(t, "owner=helm", opts.LabelSelector)
+		assert.Equal(t, "owner in (helm,nelm)", opts.LabelSelector)
 	}
 }
 
@@ -398,7 +404,14 @@ func TestReleaseStorage_LatestRevisionsSameNameInManyNamespaces(t *testing.T) {
 		assert.Equal(t, 3, rel.Version())
 	}
 
-	assert.Equal(t, namespaces, countActions(s.client.Actions(), "get"), "one body is fetched per release")
+	headReads := 0
+	for _, action := range s.client.Actions() {
+		if action.GetVerb() == "get" && strings.HasPrefix(action.(k8stesting.GetAction).GetName(), "sh.helm.release.") {
+			headReads++
+		}
+	}
+
+	assert.Equal(t, namespaces, headReads, "one release body is fetched per release")
 	assert.Equal(t, 0, countActions(s.client.Actions(), "list"))
 }
 

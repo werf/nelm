@@ -14,9 +14,12 @@ import (
 
 var _ Historier = (*History)(nil)
 
+type UpdateReleaseStateOptions = UpdateReleaseOptions
+
 type Historier interface {
 	CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	UpdateRelease(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseOptions) error
+	UpdateReleaseState(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseStateOptions) error
 	DeleteRelease(ctx context.Context, name string, revision int) error
 }
 
@@ -71,6 +74,15 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	return nil
 }
 
+func (h *History) LoadRevisionData(ctx context.Context, revision Revision, opts LoadRevisionDataOptions) (*RevisionData, error) {
+	data, err := h.storage.LoadRevisionData(ctx, revision, opts)
+	if err != nil {
+		return nil, fmt.Errorf("load revision data: %w", err)
+	}
+
+	return data, nil
+}
+
 func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, error) {
 	rel, err := h.storage.GetRelease(ctx, h.releaseName, version)
 	if err != nil {
@@ -88,6 +100,14 @@ func (h *History) Revisions() []Revision {
 }
 
 func (h *History) UpdateRelease(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseOptions) error {
+	return h.updateRelease(ctx, rel, opts, false)
+}
+
+func (h *History) UpdateReleaseState(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseStateOptions) error {
+	return h.updateRelease(ctx, rel, opts, true)
+}
+
+func (h *History) updateRelease(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseOptions, stateOnly bool) error {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
@@ -97,8 +117,20 @@ func (h *History) UpdateRelease(ctx context.Context, rel helmrel.Accessor, opts 
 		rel.SetLastDeployed(now)
 	}
 
-	if err := h.storage.Update(context.WithoutCancel(ctx), rel); err != nil {
-		return fmt.Errorf("update release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), err)
+	var writeErr error
+	if stateOnly {
+		rls, err := ReleaserToV1Release(rel.Releaser())
+		if err != nil {
+			return fmt.Errorf("prepare release state: %w", err)
+		}
+
+		writeErr = h.storage.UpdateRevisionState(context.WithoutCancel(ctx), NewRevisionFromAccessor(rel), revisionStateFromRelease(rls))
+	} else {
+		writeErr = h.storage.Update(context.WithoutCancel(ctx), rel)
+	}
+
+	if writeErr != nil {
+		return fmt.Errorf("update release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), writeErr)
 	}
 
 	_, i, found := lo.FindIndexOf(h.revisions, func(existing Revision) bool {
@@ -108,7 +140,9 @@ func (h *History) UpdateRelease(ctx context.Context, rel helmrel.Accessor, opts 
 		return fmt.Errorf("release %q (namespace: %q, revision: %d) not found in history", rel.Name(), rel.Namespace(), rel.Version())
 	}
 
-	h.revisions[i] = NewRevisionFromAccessor(rel)
+	updated := NewRevisionFromAccessor(rel)
+	updated.Multipart, updated.StoragePhase = h.revisions[i].Multipart, h.revisions[i].StoragePhase
+	h.revisions[i] = updated
 
 	return nil
 }

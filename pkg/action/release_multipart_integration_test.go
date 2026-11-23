@@ -1,0 +1,217 @@
+package action
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/werf/nelm/v2/pkg/common"
+)
+
+func TestMultipartUninstallKubernetesAPI(t *testing.T) {
+	kubeconfig := os.Getenv("NELM_MULTIPART_KUBECONFIG")
+	if kubeconfig == "" {
+		t.Skip("NELM_MULTIPART_KUBECONFIG is not set")
+	}
+
+	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	require.NoError(t, err)
+	client, err := kubernetes.NewForConfig(config)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	for _, backend := range []string{"secret", "configmap"} {
+		t.Run(backend, func(t *testing.T) {
+			namespace, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-uninstall-"}}, metav1.CreateOptions{})
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				require.NoError(t, client.CoreV1().Namespaces().Delete(ctx, namespace.Name, metav1.DeleteOptions{}))
+			})
+
+			target, err := url.Parse(config.Host)
+			require.NoError(t, err)
+
+			proxy := &httputil.ReverseProxy{Rewrite: func(request *httputil.ProxyRequest) { request.SetURL(target) }}
+			proxy.Transport, err = rest.TransportFor(config)
+			require.NoError(t, err)
+
+			var failState, failResource atomic.Bool
+
+			type requestEvent struct {
+				method, path, accept, status string
+			}
+
+			events := make(chan requestEvent, 10000)
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				event := requestEvent{method: request.Method, path: request.URL.Path, accept: request.Header.Get("Accept")}
+				if request.Method == http.MethodPut && strings.HasSuffix(request.URL.Path, ".state") {
+					body, readErr := io.ReadAll(request.Body)
+					if readErr != nil {
+						http.Error(writer, readErr.Error(), http.StatusBadRequest)
+
+						return
+					}
+
+					request.Body = io.NopCloser(bytes.NewReader(body))
+
+					var stateBody []byte
+
+					decoded, _, decodeErr := scheme.Codecs.UniversalDeserializer().Decode(body, nil, nil)
+					if decodeErr != nil {
+						http.Error(writer, decodeErr.Error(), http.StatusBadRequest)
+
+						return
+					}
+
+					switch object := decoded.(type) {
+					case *corev1.Secret:
+						stateBody = object.Data["state.json"]
+					case *corev1.ConfigMap:
+						stateBody = []byte(object.Data["state.json"])
+					default:
+						http.Error(writer, "unexpected storage object", http.StatusBadRequest)
+						return
+					}
+
+					var state struct {
+						Info struct {
+							Status string `json:"status"`
+						} `json:"info"`
+					}
+					if err := json.Unmarshal(stateBody, &state); err != nil {
+						http.Error(writer, err.Error(), http.StatusBadRequest)
+
+						return
+					}
+
+					event.status = state.Info.Status
+				}
+
+				events <- event
+
+				if (failState.Load() && event.status == "uninstalling") || (failResource.Load() && request.Method == http.MethodDelete && strings.HasSuffix(request.URL.Path, "/configmaps/probe-b")) {
+					writer.Header().Set("Content-Type", "application/json")
+					writer.WriteHeader(http.StatusForbidden)
+
+					if err := json.NewEncoder(writer).Encode(&metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: "Failure", Reason: metav1.StatusReasonForbidden, Code: http.StatusForbidden, Message: "injected test failure"}); err != nil {
+						t.Error(err)
+					}
+
+					return
+				}
+
+				proxy.ServeHTTP(writer, request)
+			}))
+			t.Cleanup(server.Close)
+			proxyConfig := filepath.Join(t.TempDir(), "config")
+			require.NoError(t, os.WriteFile(proxyConfig, []byte(fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: test\n  cluster:\n    server: %s\ncontexts:\n- name: test\n  context:\n    cluster: test\n    user: test\ncurrent-context: test\nusers:\n- name: test\n  user: {}\n", server.URL)), 0o600))
+			connection := common.KubeConnectionOptions{KubeConfigPaths: []string{proxyConfig}}
+			chart := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(chart, "templates"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte("apiVersion: v2\nname: app\nversion: 0.1.0\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(chart, "templates", "resources.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: probe-a\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: probe-b\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(chart, "patches.yaml"), []byte("diffPatches:\n- patch: 'del(.metadata.annotations.test)'\n"), 0o600))
+
+			payload := make([]byte, 1600000)
+			_, err = rand.NewChaCha8([32]byte{42}).Read(payload)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(chart, "payload.bin"), payload, 0o600))
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			actionCtx := newStuckRevisionContext(t)
+			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, ReleaseInstallOptions{Chart: chart, KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, NoCreateNamespace: true, NoShowNotes: true, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, TempDirPath: t.TempDir()})
+			require.NoError(t, err)
+
+			selector := "owner=nelm,werf.io/nelm-storage-group in (config,defaults,archive)"
+			if backend == "secret" {
+				parts, err := client.CoreV1().Secrets(namespace.Name).List(ctx, metav1.ListOptions{LabelSelector: selector})
+				require.NoError(t, err)
+
+				for _, part := range parts.Items {
+					require.NoError(t, client.CoreV1().Secrets(namespace.Name).Delete(ctx, part.Name, metav1.DeleteOptions{}))
+				}
+			} else {
+				parts, err := client.CoreV1().ConfigMaps(namespace.Name).List(ctx, metav1.ListOptions{LabelSelector: selector})
+				require.NoError(t, err)
+
+				for _, part := range parts.Items {
+					require.NoError(t, client.CoreV1().ConfigMaps(namespace.Name).Delete(ctx, part.Name, metav1.DeleteOptions{}))
+				}
+			}
+
+			for len(events) > 0 {
+				<-events
+			}
+
+			uninstallOptions := ReleaseUninstallOptions{KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, ReleaseStorageDriver: backend, TempDirPath: t.TempDir()}
+
+			failState.Store(true)
+			require.Error(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, uninstallOptions))
+
+			for _, name := range []string{"probe-a", "probe-b"} {
+				_, err := client.CoreV1().ConfigMaps(namespace.Name).Get(ctx, name, metav1.GetOptions{})
+				require.NoError(t, err)
+			}
+
+			for len(events) > 0 {
+				event := <-events
+				if event.method == http.MethodDelete {
+					assert.False(t, strings.HasSuffix(event.path, "/probe-a") || strings.HasSuffix(event.path, "/probe-b"))
+				}
+			}
+
+			failState.Store(false)
+			failResource.Store(true)
+			require.Error(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, uninstallOptions))
+			result, err := ReleaseGet(actionCtx, "probe", namespace.Name, ReleaseGetOptions{KubeConnectionOptions: connection, ReleaseStorageDriver: backend, OutputNoPrint: true, SkipValues: true, TempDirPath: t.TempDir()})
+			require.NoError(t, err)
+			assert.Equal(t, "failed", string(result.Release.Status))
+			failResource.Store(false)
+			require.NoError(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, uninstallOptions))
+
+			sawUninstalling := false
+			for len(events) > 0 {
+				event := <-events
+				if event.status == "uninstalling" {
+					sawUninstalling = true
+				}
+
+				if event.method == http.MethodDelete && (strings.HasSuffix(event.path, "/probe-a") || strings.HasSuffix(event.path, "/probe-b")) {
+					assert.True(t, sawUninstalling, "uninstalling must precede resource mutation")
+				}
+
+				if event.method == http.MethodGet && (strings.Contains(event.path, ".config.") || strings.Contains(event.path, ".defaults.") || strings.Contains(event.path, ".archive.")) {
+					assert.Contains(t, event.accept, "PartialObjectMetadata", "uninstall must not load these groups")
+				}
+			}
+
+			assert.True(t, sawUninstalling)
+
+			for _, name := range []string{"probe-a", "probe-b"} {
+				_, err := client.CoreV1().ConfigMaps(namespace.Name).Get(ctx, name, metav1.GetOptions{})
+				require.True(t, apierrors.IsNotFound(err))
+			}
+		})
+	}
+}

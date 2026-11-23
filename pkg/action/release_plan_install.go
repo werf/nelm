@@ -250,21 +250,14 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	revisions := history.Revisions()
 
-	newRevision, deployType := resolveDeployState(revisions)
-
-	var (
-		prevRelease       helmrel.Accessor
-		prevReleaseFailed bool
-	)
-
-	if lastRevision, found := lo.Last(revisions); found {
-		prevReleaseFailed = lastRevision.Status == helmreleasestatus.StatusFailed.String()
-
-		prevRelease, err = history.Release(ctx, lastRevision.Version)
-		if err != nil {
-			return nil, fmt.Errorf("get previous release: %w", err)
-		}
+	prevRelease, _, err := loadPreviousPublishedRelease(ctx, history, revisions)
+	if err != nil {
+		return nil, fmt.Errorf("get previous release: %w", err)
 	}
+
+	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
+
+	newRevision, deployType := resolveDeployState(revisions)
 
 	var prevDeployedRelease helmrel.Accessor
 	if lastDeployedRevision, found := lo.Last(release.DeployedRevisions(revisions)); found {
@@ -379,6 +372,11 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build resources")
 
+	lastDeployedOnlyResSpecs, err = buildMultipartDeleteOnlyResSpecs(ctx, history, releaseNamespace, append(append([]*spec.ResourceSpec{}, prevRelResSpecs...), newRelResSpecs...), lastDeployedOnlyResSpecs)
+	if err != nil {
+		return nil, fmt.Errorf("build multipart cleanup resources: %w", err)
+	}
+
 	instResources, delResources, err := resource.BuildResources(ctx, deployType, releaseNamespace, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 		spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
 		spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
@@ -462,7 +460,12 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	releaseIsUpToDate := result.UpToDate
 
-	installPlanIsUseless := !plan.PlanTriggersRelease(installPlan)
+	hasMultipartCleanup, err := planHasMultipartCleanup(ctx, history, releaseNamespace, newRelease, installPlan)
+	if err != nil {
+		return nil, fmt.Errorf("check historical resource cleanup: %w", err)
+	}
+
+	installPlanIsUseless := !plan.PlanTriggersRelease(installPlan) && !hasMultipartCleanup
 
 	installPlanIsEmpty := lo.NoneBy(installPlan.Operations(), func(op *plan.Operation) bool {
 		switch op.Category {

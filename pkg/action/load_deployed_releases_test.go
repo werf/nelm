@@ -17,6 +17,8 @@ import (
 var _ release.ReleaseStorager = (*countingStorager)(nil)
 
 type countingStorager struct {
+	release.ReleaseStorager
+
 	gets      []int
 	revisions []release.Revision
 }

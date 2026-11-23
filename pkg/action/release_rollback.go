@@ -181,6 +181,11 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 
 	log.Default.Debug(ctx, "Build release history")
 
+	maximumRevision, err := releaseStorage.RecoverRelease(ctx, releaseName, release.RecoverReleaseOptions{})
+	if err != nil {
+		return fmt.Errorf("recover release storage: %w", err)
+	}
+
 	history, err := release.BuildHistory(ctx, releaseName, releaseStorage)
 	if err != nil {
 		return fmt.Errorf("build release history: %w", err)
@@ -189,6 +194,15 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 	revisions := history.Revisions()
 	if len(revisions) == 0 {
 		return fmt.Errorf("not found release %q (namespace: %q)", releaseName, releaseNamespace)
+	}
+
+	prevRelease, _, err := loadPreviousPublishedRelease(ctx, history, revisions)
+	if err != nil {
+		return fmt.Errorf("get previous release: %w", err)
+	}
+
+	if prevRelease == nil {
+		return fmt.Errorf("release %q has no published revision to roll back", releaseName)
 	}
 
 	deployedRevisions := release.DeployedRevisions(revisions)
@@ -221,11 +235,6 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 		}
 	}
 
-	prevRelease, err := history.Release(ctx, lastRevision.Version)
-	if err != nil {
-		return fmt.Errorf("get previous release: %w", err)
-	}
-
 	rollbackRelease := prevRelease
 	if rollbackRevision.Version != lastRevision.Version {
 		rollbackRelease, err = history.Release(ctx, rollbackRevision.Version)
@@ -249,7 +258,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 		}
 	}
 
-	newRevision := lastRevision.Version + 1
+	newRevision := max(lastRevision.Version, maximumRevision) + 1
 	prevReleaseFailed := lastRevision.Status == helmreleasestatus.StatusFailed.String()
 
 	deployType := common.DeployTypeRollback
@@ -321,6 +330,11 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 	}
 
 	log.Default.Debug(ctx, "Build resources")
+
+	lastDeployedOnlyResSpecs, err = buildMultipartDeleteOnlyResSpecs(ctx, history, releaseNamespace, append(append([]*spec.ResourceSpec{}, prevRelResSpecs...), newRelResSpecs...), lastDeployedOnlyResSpecs)
+	if err != nil {
+		return fmt.Errorf("build multipart cleanup resources: %w", err)
+	}
 
 	instResources, delResources, err := resource.BuildResources(ctx, deployType, releaseNamespace, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 		spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
@@ -411,7 +425,12 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 
 	releaseIsUpToDate := result.UpToDate
 
-	installPlanIsUseless := !plan.PlanTriggersRelease(installPlan)
+	hasMultipartCleanup, err := planHasMultipartCleanup(ctx, history, releaseNamespace, newRelease, installPlan)
+	if err != nil {
+		return fmt.Errorf("check historical resource cleanup: %w", err)
+	}
+
+	installPlanIsUseless := !plan.PlanTriggersRelease(installPlan) && !hasMultipartCleanup
 
 	if releaseIsUpToDate && installPlanIsUseless {
 		if opts.RollbackReportPath != "" {
@@ -428,6 +447,10 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 
 		if !opts.NoShowNotes {
 			printNotes(ctx, newRelease.Notes())
+		}
+
+		if err := releaseStorage.PruneHistory(ctx, releaseName); err != nil {
+			return fmt.Errorf("prune release history after cleanup: %w", err)
 		}
 
 		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped rollback of release %q (namespace: %q): cluster resources already as desired", releaseName, releaseNamespace)))
@@ -558,7 +581,13 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 		allErrs.Add(criticalErrs, nonCriticalErrs)
 
 		return fmt.Errorf("failed rollback of release %q (namespace: %q): %w", releaseName, releaseNamespace, allErrs)
-	} else if nonCriticalErrs.HasErrors() {
+	}
+
+	if err := releaseStorage.PruneHistory(ctx, releaseName); err != nil {
+		nonCriticalErrs.Add(fmt.Errorf("prune release history after cleanup: %w", err))
+	}
+
+	if nonCriticalErrs.HasErrors() {
 		return fmt.Errorf("succeeded rollback of release %q (namespace: %q), but non-critical errors encountered: %w", releaseName, releaseNamespace, nonCriticalErrs)
 	} else {
 		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Succeeded rollback of release %q (namespace: %q)", releaseName, releaseNamespace)))

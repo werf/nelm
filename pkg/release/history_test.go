@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	k8stesting "k8s.io/client-go/testing"
 
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
@@ -15,6 +16,8 @@ import (
 var _ ReleaseStorager = (*stubStorager)(nil)
 
 type stubStorager struct {
+	ReleaseStorager
+
 	deleteErr error
 	revisions []Revision
 	writeErrs []error
@@ -68,6 +71,12 @@ func (s *stubStorager) UpdateLabels(ctx context.Context, name string, version in
 	return nil
 }
 
+func (s *stubStorager) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState) error {
+	s.writeErrs = append(s.writeErrs, ctx.Err())
+
+	return nil
+}
+
 func TestDeleteRelease_ErrorIncludesNameAndRevision(t *testing.T) {
 	ctx := context.Background()
 
@@ -90,6 +99,32 @@ func TestDeleteRelease_ErrorIncludesNameAndRevision(t *testing.T) {
 	require.ErrorIs(t, delErr, storage.deleteErr)
 	assert.Contains(t, delErr.Error(), `"myrelease"`)
 	assert.Contains(t, delErr.Error(), "revision: 3")
+}
+
+func TestHistoryFullUpdatePreservesPayloadChanges(t *testing.T) {
+	ctx := context.Background()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	rls := multipartTestRelease(t, 1)
+	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	history, err := BuildHistory(ctx, rls.Name, s.storage)
+	require.NoError(t, err)
+
+	rls.Manifest = "changed manifest"
+	rls.Config = map[string]any{"changed": true}
+	require.NoError(t, history.UpdateRelease(ctx, multipartTestAccessor(t, rls), UpdateReleaseOptions{KeepDeployedTimestamps: true}))
+	full, err := s.storage.GetRelease(ctx, rls.Name, 1)
+	require.NoError(t, err)
+	assert.Equal(t, rls.Manifest, full.Manifest())
+	assert.Equal(t, rls.Config, full.Config())
+	s.client.ClearActions()
+	full.SetStatus(helmreleasecommon.StatusFailed)
+	require.NoError(t, history.UpdateReleaseState(ctx, full, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+
+	for _, action := range s.client.Actions() {
+		if action.GetVerb() == "get" {
+			assert.NotContains(t, action.(k8stesting.GetAction).GetName(), ".part-")
+		}
+	}
 }
 
 func TestHistory_ReleaseLoadsBodyOnDemand(t *testing.T) {

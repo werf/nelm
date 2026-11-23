@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/selection"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/kubernetes"
@@ -34,9 +35,10 @@ var _ storageBackend = (*kubeStorageBackend)(nil)
 type kubeStorageKind string
 
 type kubeStorageBackend struct {
-	client         kubernetes.Interface
-	kind           kubeStorageKind
-	metadataClient metadata.Interface
+	client          kubernetes.Interface
+	kind            kubeStorageKind
+	metadataClient  metadata.Interface
+	multipartBase64 bool
 }
 
 func newKubeStorageBackend(kind kubeStorageKind, client kubernetes.Interface, metadataClient metadata.Interface) *kubeStorageBackend {
@@ -52,9 +54,19 @@ func (b *kubeStorageBackend) create(ctx context.Context, obj *storedObject) erro
 
 	switch b.kind {
 	case kubeStorageKindSecret:
-		_, err = b.client.CoreV1().Secrets(obj.Namespace).Create(ctx, newKubeSecret(obj), metav1.CreateOptions{})
+		var created *corev1.Secret
+
+		created, err = b.client.CoreV1().Secrets(obj.Namespace).Create(ctx, newKubeSecret(obj), metav1.CreateOptions{})
+		if err == nil {
+			obj.UID, obj.ResourceVersion = string(created.UID), created.ResourceVersion
+		}
 	case kubeStorageKindConfigMap:
-		_, err = b.client.CoreV1().ConfigMaps(obj.Namespace).Create(ctx, newKubeConfigMap(obj), metav1.CreateOptions{})
+		var created *corev1.ConfigMap
+
+		created, err = b.client.CoreV1().ConfigMaps(obj.Namespace).Create(ctx, newKubeConfigMap(obj), metav1.CreateOptions{})
+		if err == nil {
+			obj.UID, obj.ResourceVersion = string(created.UID), created.ResourceVersion
+		}
 	default:
 		panic(fmt.Sprintf("unexpected kube storage kind %q", b.kind))
 	}
@@ -231,10 +243,12 @@ func (b *kubeStorageBackend) listMetadataPages(ctx context.Context, namespace, s
 			}
 
 			if err := fn(&storedObject{
-				Namespace:   item.Namespace,
-				Key:         item.Name,
-				Labels:      item.Labels,
-				Annotations: item.Annotations,
+				UID:             string(item.UID),
+				ResourceVersion: item.ResourceVersion,
+				Namespace:       item.Namespace,
+				Key:             item.Name,
+				Labels:          item.Labels,
+				Annotations:     item.Annotations,
 			}); err != nil {
 				return err
 			}
@@ -296,9 +310,19 @@ func (b *kubeStorageBackend) update(ctx context.Context, obj *storedObject) erro
 
 	switch b.kind {
 	case kubeStorageKindSecret:
-		_, err = b.client.CoreV1().Secrets(obj.Namespace).Update(ctx, newKubeSecret(obj), metav1.UpdateOptions{})
+		var updated *corev1.Secret
+
+		updated, err = b.client.CoreV1().Secrets(obj.Namespace).Update(ctx, newKubeSecret(obj), metav1.UpdateOptions{})
+		if err == nil {
+			obj.UID, obj.ResourceVersion = string(updated.UID), updated.ResourceVersion
+		}
 	case kubeStorageKindConfigMap:
-		_, err = b.client.CoreV1().ConfigMaps(obj.Namespace).Update(ctx, newKubeConfigMap(obj), metav1.UpdateOptions{})
+		var updated *corev1.ConfigMap
+
+		updated, err = b.client.CoreV1().ConfigMaps(obj.Namespace).Update(ctx, newKubeConfigMap(obj), metav1.UpdateOptions{})
+		if err == nil {
+			obj.UID, obj.ResourceVersion = string(updated.UID), updated.ResourceVersion
+		}
 	default:
 		panic(fmt.Sprintf("unexpected kube storage kind %q", b.kind))
 	}
@@ -351,6 +375,21 @@ func (b *kubeStorageBackend) validate(obj *storedObject) error {
 	return nil
 }
 
+func newKubeConfigMap(obj *storedObject) *corev1.ConfigMap {
+	result := &corev1.ConfigMap{ObjectMeta: storedObjectMeta(obj)}
+	if obj.Binary {
+		result.BinaryData = map[string][]byte{storedObjectDataKey(obj): obj.Body}
+	} else {
+		result.Data = map[string]string{storedObjectDataKey(obj): string(obj.Body)}
+	}
+
+	return result
+}
+
+func newKubeSecret(obj *storedObject) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: storedObjectMeta(obj), Type: storageObjectType, Data: map[string][]byte{storedObjectDataKey(obj): obj.Body}}
+}
+
 func kubeStorageError(err error) error {
 	if apierrors.IsNotFound(err) {
 		return ErrReleaseNotFound
@@ -384,47 +423,43 @@ func kubeStorageSelector(releaseName string, versions []int) (string, error) {
 	return selector.String(), nil
 }
 
-func newKubeConfigMap(obj *storedObject) *corev1.ConfigMap {
-	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        obj.Key,
-			Namespace:   obj.Namespace,
-			Labels:      obj.Labels,
-			Annotations: obj.Annotations,
-		},
-		Data: map[string]string{kubeStorageDataKey: string(obj.Body)},
+func storedObjectDataKey(obj *storedObject) string {
+	if obj.DataKey != "" {
+		return obj.DataKey
 	}
-}
 
-func newKubeSecret(obj *storedObject) *corev1.Secret {
-	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        obj.Key,
-			Namespace:   obj.Namespace,
-			Labels:      obj.Labels,
-			Annotations: obj.Annotations,
-		},
-		Type: storageObjectType,
-		Data: map[string][]byte{kubeStorageDataKey: obj.Body},
-	}
+	return kubeStorageDataKey
 }
 
 func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
-	return &storedObject{
-		Namespace:   configMap.Namespace,
-		Key:         configMap.Name,
-		Labels:      configMap.Labels,
-		Annotations: configMap.Annotations,
-		Body:        []byte(configMap.Data[kubeStorageDataKey]),
+	obj := &storedObject{Namespace: configMap.Namespace, Key: configMap.Name, Labels: configMap.Labels, Annotations: configMap.Annotations, UID: string(configMap.UID), ResourceVersion: configMap.ResourceVersion}
+	for _, key := range []string{kubeStorageDataKey, multipartStateKey, multipartChunkKey} {
+		if value, found := configMap.Data[key]; found {
+			obj.DataKey, obj.Body = key, []byte(value)
+			break
+		}
+
+		if value, found := configMap.BinaryData[key]; found {
+			obj.DataKey, obj.Body, obj.Binary = key, value, true
+			break
+		}
 	}
+
+	return obj
 }
 
 func storedObjectFromKubeSecret(secret *corev1.Secret) *storedObject {
-	return &storedObject{
-		Namespace:   secret.Namespace,
-		Key:         secret.Name,
-		Labels:      secret.Labels,
-		Annotations: secret.Annotations,
-		Body:        secret.Data[kubeStorageDataKey],
+	obj := &storedObject{Namespace: secret.Namespace, Key: secret.Name, Labels: secret.Labels, Annotations: secret.Annotations, UID: string(secret.UID), ResourceVersion: secret.ResourceVersion}
+	for _, key := range []string{kubeStorageDataKey, multipartStateKey, multipartChunkKey} {
+		if value, found := secret.Data[key]; found {
+			obj.DataKey, obj.Body = key, value
+			break
+		}
 	}
+
+	return obj
+}
+
+func storedObjectMeta(obj *storedObject) metav1.ObjectMeta {
+	return metav1.ObjectMeta{Name: obj.Key, Namespace: obj.Namespace, Labels: obj.Labels, Annotations: obj.Annotations, UID: types.UID(obj.UID), ResourceVersion: obj.ResourceVersion}
 }

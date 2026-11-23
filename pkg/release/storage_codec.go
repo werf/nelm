@@ -36,11 +36,15 @@ var (
 )
 
 type storedObject struct {
-	Annotations map[string]string
-	Body        []byte
-	Key         string
-	Labels      map[string]string
-	Namespace   string
+	Annotations     map[string]string
+	Binary          bool
+	Body            []byte
+	DataKey         string
+	Key             string
+	Labels          map[string]string
+	Namespace       string
+	ResourceVersion string
+	UID             string
 }
 
 func newStoredObject(namespace string, rls *helmrelease.Release, timestampLabel string) (*storedObject, error) {

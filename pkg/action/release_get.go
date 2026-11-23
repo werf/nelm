@@ -54,6 +54,8 @@ type ReleaseGetOptions struct {
 	// Revision specifies which release revision to retrieve.
 	// If 0, retrieves the latest deployed revision.
 	Revision int
+	// SkipValues omits value loading and computation; library calls compute values by default.
+	SkipValues bool
 	// TempDirPath is the directory for temporary files during the operation.
 	// A temporary directory is created automatically if not specified.
 	TempDirPath string
@@ -125,7 +127,32 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 
 	log.Default.Debug(ctx, "Get release")
 
-	relAccessor, err := releaseStorage.GetRelease(ctx, releaseName, opts.Revision)
+	var (
+		relAccessor helmrelease.Accessor
+		projection  *release.RevisionData
+	)
+	if opts.SkipValues {
+		revision := release.Revision{Name: releaseName, Namespace: releaseNamespace, Version: opts.Revision}
+		if revision.Version == 0 {
+			revisions, listErr := releaseStorage.Revisions(ctx, releaseName)
+			if listErr != nil {
+				return nil, fmt.Errorf("list release revisions: %w", listErr)
+			}
+
+			if len(revisions) == 0 {
+				err = release.ErrReleaseNotFound
+			} else {
+				revision = revisions[len(revisions)-1]
+			}
+		}
+
+		if err == nil {
+			projection, err = releaseStorage.LoadRevisionData(ctx, revision, release.LoadRevisionDataOptions{Resources: true})
+		}
+	} else {
+		relAccessor, err = releaseStorage.GetRelease(ctx, releaseName, opts.Revision)
+	}
+
 	if err != nil {
 		if errors.Is(err, release.ErrReleaseUndecodable) {
 			return nil, fmt.Errorf("%w; remove its storage object by hand to make the release readable again", err)
@@ -156,7 +183,13 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 		}
 	}
 
-	result, err := buildReleaseGetResult(ctx, relAccessor, releaseNamespace)
+	var result *ReleaseGetResultV3
+	if projection != nil {
+		result, err = buildReleaseGetProjectionResult(ctx, projection, releaseNamespace)
+	} else {
+		result, err = buildReleaseGetResult(ctx, relAccessor, releaseNamespace)
+	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -231,6 +264,20 @@ func applyReleaseGetOptionsDefaults(opts ReleaseGetOptions, homeDir string) (Rel
 	}
 
 	return opts, nil
+}
+
+func buildReleaseGetProjectionResult(ctx context.Context, data *release.RevisionData, namespace string) (*ReleaseGetResultV3, error) {
+	specs, err := revisionDataResourceSpecs(ctx, data, namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	chart := &ReleaseGetResultChart{}
+	if data.Chart != nil {
+		chart.Name, chart.Version, chart.AppVersion = data.Chart.Name, data.Chart.Version, data.Chart.AppVersion
+	}
+
+	return &ReleaseGetResultV3{APIVersion: "v3", Chart: chart, Notes: data.Resources.Notes, Release: &ReleaseGetResultRelease{Name: data.Revision.Name, Namespace: data.Revision.Namespace, Revision: data.Revision.Version, Status: data.State.Status, Annotations: data.Revision.Annotations, Labels: data.Labels, DeployedAt: &ReleaseGetResultDeployedAt{Human: data.State.LastDeployed.String(), Unix: int(data.State.LastDeployed.Unix())}}, ResourceSpecs: specs}, nil
 }
 
 func buildReleaseGetResult(ctx context.Context, relAccessor helmrelease.Accessor, releaseNamespace string) (*ReleaseGetResultV3, error) {

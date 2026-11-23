@@ -19,6 +19,8 @@ import (
 var _ release.ReleaseStorager = (*prunedRevisionStorager)(nil)
 
 type prunedRevisionStorager struct {
+	release.ReleaseStorager
+
 	getErr         error
 	prunedSet      map[int]bool
 	revisions      []release.Revision

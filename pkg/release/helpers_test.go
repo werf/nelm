@@ -6,7 +6,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"math/rand/v2"
+	"strconv"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -15,14 +19,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/metadata"
 	metadatafake "k8s.io/client-go/metadata/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	chartv2 "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
@@ -136,6 +145,21 @@ func (c *pagedMetadataClient) Resource(schema.GroupVersionResource) metadata.Get
 	return c
 }
 
+func multipartTestRelease(t *testing.T, version int) *helmrelease.Release {
+	t.Helper()
+
+	rls := newTestReleaseWithStatus("multipart", version, helmreleasecommon.StatusDeployed)
+	payload := make([]byte, 1600000)
+	_, err := rand.NewChaCha8([32]byte{42}).Read(payload)
+	require.NoError(t, err)
+
+	rls.Config = map[string]any{"large": base64.StdEncoding.EncodeToString(payload)}
+	rls.Manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\n"
+	rls.Chart = &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "chart", Version: "1.2.3"}, Values: map[string]any{"foo": "bar"}}
+
+	return rls
+}
+
 func newTestReleaseAccessor(t *testing.T, name string, version int, status helmreleasecommon.Status) helmrel.Accessor {
 	t.Helper()
 
@@ -216,6 +240,32 @@ func listTestKubeSecrets(t *testing.T, s *testKubeStorage, namespace string) []c
 	return secretList.Items
 }
 
+func multipartActionObject(t *testing.T, kind kubeStorageKind, action k8stesting.Action) *storedObject {
+	t.Helper()
+
+	var object runtime.Object
+	if action.GetVerb() == "create" {
+		object = action.(k8stesting.CreateAction).GetObject()
+	} else {
+		object = action.(k8stesting.UpdateAction).GetObject()
+	}
+
+	if kind == kubeStorageKindSecret {
+		return storedObjectFromKubeSecret(object.(*corev1.Secret))
+	}
+
+	return storedObjectFromKubeConfigMap(object.(*corev1.ConfigMap))
+}
+
+func multipartTestAccessor(t *testing.T, rls *helmrelease.Release) helmrel.Accessor {
+	t.Helper()
+
+	accessor, err := helmrel.NewAccessor(rls)
+	require.NoError(t, err)
+
+	return accessor
+}
+
 func newTestMetadataPage(next string, objectLabels ...map[string]string) *metav1.PartialObjectMetadataList {
 	list := &metav1.PartialObjectMetadataList{ListMeta: metav1.ListMeta{Continue: next}}
 	for _, labels := range objectLabels {
@@ -225,6 +275,129 @@ func newTestMetadataPage(next string, objectLabels ...map[string]string) *metav1
 	}
 
 	return list
+}
+
+func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorage {
+	t.Helper()
+	s := newTestKubeStorage(t, kind, testNamespace, 0)
+
+	var counter int
+
+	resource := s.backend.gvr().Resource
+	s.client.PrependReactor("*", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		switch action.GetVerb() {
+		case "create", "update":
+			var object runtime.Object
+			if action.GetVerb() == "create" {
+				object = action.(k8stesting.CreateAction).GetObject().DeepCopyObject()
+			} else {
+				object = action.(k8stesting.UpdateAction).GetObject().DeepCopyObject()
+			}
+
+			meta, err := apimeta.Accessor(object)
+			require.NoError(t, err)
+
+			previous, getErr := s.client.Tracker().Get(s.backend.gvr(), meta.GetNamespace(), meta.GetName())
+			if action.GetVerb() == "create" && getErr == nil {
+				return true, nil, apierrors.NewAlreadyExists(schema.GroupResource{Resource: resource}, meta.GetName())
+			}
+
+			if action.GetVerb() == "update" {
+				if getErr != nil {
+					return true, nil, fmt.Errorf("get tracked object: %w", getErr)
+				}
+
+				old, err := apimeta.Accessor(previous)
+				require.NoError(t, err)
+
+				if (meta.GetUID() != "" && meta.GetUID() != old.GetUID()) || (meta.GetResourceVersion() != "" && meta.GetResourceVersion() != old.GetResourceVersion()) {
+					return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: resource}, meta.GetName(), errors.New("instance changed"))
+				}
+
+				meta.SetUID(old.GetUID())
+			} else {
+				meta.SetUID(types.UID(fmt.Sprintf("uid-%d", counter+1)))
+			}
+
+			counter++
+			meta.SetResourceVersion(strconv.Itoa(counter))
+
+			if action.GetVerb() == "create" {
+				err = s.client.Tracker().Create(s.backend.gvr(), object, meta.GetNamespace())
+			} else {
+				err = s.client.Tracker().Update(s.backend.gvr(), object, meta.GetNamespace())
+			}
+
+			if err != nil {
+				return true, nil, fmt.Errorf("write tracked object: %w", err)
+			}
+
+			return true, object, nil
+		case "delete":
+			deletion := action.(k8stesting.DeleteAction)
+
+			object, err := s.client.Tracker().Get(s.backend.gvr(), action.GetNamespace(), deletion.GetName())
+			if err != nil {
+				return true, nil, fmt.Errorf("read tracked object: %w", err)
+			}
+
+			meta, err := apimeta.Accessor(object)
+			require.NoError(t, err)
+
+			if conditions := deletion.GetDeleteOptions().Preconditions; conditions != nil {
+				if (conditions.UID != nil && *conditions.UID != meta.GetUID()) || (conditions.ResourceVersion != nil && *conditions.ResourceVersion != meta.GetResourceVersion()) {
+					return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: resource}, meta.GetName(), errors.New("instance changed"))
+				}
+			}
+
+			return true, nil, s.client.Tracker().Delete(s.backend.gvr(), action.GetNamespace(), deletion.GetName())
+		}
+
+		return false, nil, nil
+	})
+	s.metadataClient.PrependReactor("get", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		object, err := s.client.Tracker().Get(s.backend.gvr(), action.GetNamespace(), action.(k8stesting.GetAction).GetName())
+		if err != nil {
+			return true, nil, fmt.Errorf("read tracked metadata: %w", err)
+		}
+
+		meta, err := apimeta.Accessor(object)
+		require.NoError(t, err)
+
+		return true, &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: meta.GetName(), Namespace: meta.GetNamespace(), UID: meta.GetUID(), ResourceVersion: meta.GetResourceVersion(), Labels: maps.Clone(meta.GetLabels()), Annotations: maps.Clone(meta.GetAnnotations())}}, nil
+	})
+	s.metadataClient.PrependReactor("list", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		kindName := "Secret"
+		if kind == kubeStorageKindConfigMap {
+			kindName = "ConfigMap"
+		}
+
+		list, err := s.client.Tracker().List(s.backend.gvr(), schema.GroupVersionKind{Version: "v1", Kind: kindName}, action.GetNamespace())
+		if err != nil {
+			return true, nil, fmt.Errorf("read tracked object: %w", err)
+		}
+
+		objects, err := apimeta.ExtractList(list)
+		require.NoError(t, err)
+
+		selector := action.(k8stesting.ListAction).GetListRestrictions().Labels
+
+		result := &metav1.List{}
+		for _, object := range objects {
+			meta, err := apimeta.Accessor(object)
+			require.NoError(t, err)
+
+			if selector != nil && !selector.Matches(labels.Set(meta.GetLabels())) {
+				continue
+			}
+
+			result.Items = append(result.Items, runtime.RawExtension{Object: &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: meta.GetName(), Namespace: meta.GetNamespace(), UID: meta.GetUID(), ResourceVersion: meta.GetResourceVersion(), Labels: maps.Clone(meta.GetLabels()), Annotations: maps.Clone(meta.GetAnnotations())}}})
+		}
+
+		return true, result, nil
+	})
+
+	return s
 }
 
 func newTestRelease(namespace, name string, version int, status helmreleasecommon.Status) *helmrelease.Release {

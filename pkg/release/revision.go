@@ -11,6 +11,10 @@ import (
 )
 
 type Revision struct {
+	Multipart     bool   `json:"multipart,omitempty"`
+	StoragePhase  string `json:"storagePhase,omitempty"`
+	PayloadAbsent bool   `json:"payloadAbsent,omitempty"`
+	Deleting      bool   `json:"deleting,omitempty"`
 	// Annotations is nil when they must be read from the body.
 	Annotations map[string]string `json:"annotations,omitempty"`
 	Name        string            `json:"name"`
@@ -57,6 +61,7 @@ type ReleaseSummaryChart struct {
 
 // DeployedRevisions expects revisions sorted by ascending Version.
 func DeployedRevisions(revisions []Revision) []Revision {
+	revisions = lo.Filter(revisions, func(revision Revision, _ int) bool { return !revision.PayloadAbsent && !revision.Deleting })
 	_, lastUninstalledIndex, lastUninstalledFound := lo.FindLastIndexOf(revisions, func(r Revision) bool {
 		return r.Status == helmreleasecommon.StatusUninstalled.String() ||
 			r.Status == helmreleasecommon.StatusUninstalling.String()
