@@ -24,11 +24,20 @@ func TestSavedPatchesPreserveScopeOrderAndDisable(t *testing.T) {
 			}}
 			file := filepath.Join(t.TempDir(), "patches.yaml")
 			require.NoError(t, os.WriteFile(file, []byte("diffPatches:\n- patch: '.data.value += \"P\"'\n"), 0o600))
-			patches, err := resolveSavedDiffPatches(ctx, resources, disable, []string{file}, spec.Patches{Diff: []spec.Patch{{Patch: `.data.value += "L"`}}})
+			patches, err := resolveSavedDiffPatches(ctx, resources, disable, []string{file}, spec.Patches{
+				Diff: []spec.Patch{{Patch: `.data.value += "L"`}},
+			})
 			require.NoError(t, err)
 
 			for _, chartScope := range []string{"app", "app/charts/sub"} {
-				obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "app"}, "data": map[string]any{"value": ""}}}
+				obj := &unstructured.Unstructured{
+					Object: map[string]any{
+						"apiVersion": "v1",
+						"kind":       "ConfigMap",
+						"metadata":   map[string]any{"name": "app"},
+						"data":       map[string]any{"value": ""},
+					},
+				}
 				meta := spec.NewResourceMetaFromUnstructured(obj, "ns", chartScope+"/templates/app.yaml")
 				result, err := spec.ApplyPatches(ctx, patches.Diff, meta, "ns", obj, spec.ApplyPatchesOptions{})
 				require.NoError(t, err)

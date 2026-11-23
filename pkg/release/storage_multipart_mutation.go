@@ -321,7 +321,11 @@ func (b *kubeStorageBackend) deleteMultipartRevision(ctx context.Context, obj *s
 		}
 
 		for _, candidate := range candidates {
-			state.Deletion.Target = &multipartDeleteTarget{Name: candidate.Key, UID: candidate.UID, ResourceVersion: candidate.ResourceVersion}
+			state.Deletion.Target = &multipartDeleteTarget{
+				Name:            candidate.Key,
+				UID:             candidate.UID,
+				ResourceVersion: candidate.ResourceVersion,
+			}
 
 			next, err := b.changeMultipartState(ctx, obj, state)
 			if err != nil {
@@ -352,7 +356,12 @@ func (b *kubeStorageBackend) deleteMultipartRevision(ctx context.Context, obj *s
 func (b *kubeStorageBackend) deleteMultipartTarget(ctx context.Context, obj *storedObject, state *multipartState) (*storedObject, error) {
 	for attempt := 0; attempt < multipartAttempts; attempt++ {
 		target := state.Deletion.Target
-		instance := &storedObject{Namespace: obj.Namespace, Key: target.Name, UID: target.UID, ResourceVersion: target.ResourceVersion}
+		instance := &storedObject{
+			Namespace:       obj.Namespace,
+			Key:             target.Name,
+			UID:             target.UID,
+			ResourceVersion: target.ResourceVersion,
+		}
 
 		deleteErr := b.deleteMultipartObject(ctx, instance)
 		if deleteErr == nil {
@@ -387,7 +396,11 @@ func (b *kubeStorageBackend) deleteMultipartTarget(ctx context.Context, obj *sto
 		}
 
 		// A late projection update can change RV after checkpointing; only the persisted UID may be retried.
-		state.Deletion.Target = &multipartDeleteTarget{Name: target.Name, UID: target.UID, ResourceVersion: head.ResourceVersion}
+		state.Deletion.Target = &multipartDeleteTarget{
+			Name:            target.Name,
+			UID:             target.UID,
+			ResourceVersion: head.ResourceVersion,
+		}
 
 		next, err := b.changeMultipartState(ctx, obj, state)
 		if err != nil {
@@ -617,7 +630,18 @@ func multipartDeletionName(state *multipartState, name string) bool {
 		return false
 	}
 
-	_, isState, err := multipartObjectRevision(&storedObject{Namespace: state.Namespace, Key: name, Labels: map[string]string{storageLabelOwner: multipartOwner, storageLabelName: state.Name, storageLabelVersion: strconv.Itoa(state.Revision), multipartRoleLabel: "part", multipartGroupLabel: pieces[0], multipartGenerationLabel: pieces[1]}})
+	_, isState, err := multipartObjectRevision(&storedObject{
+		Namespace: state.Namespace,
+		Key:       name,
+		Labels: map[string]string{
+			storageLabelOwner:        multipartOwner,
+			storageLabelName:         state.Name,
+			storageLabelVersion:      strconv.Itoa(state.Revision),
+			multipartRoleLabel:       "part",
+			multipartGroupLabel:      pieces[0],
+			multipartGenerationLabel: pieces[1],
+		},
+	})
 
 	return err == nil && !isState
 }

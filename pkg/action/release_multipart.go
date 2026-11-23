@@ -203,7 +203,16 @@ func revisionDataResourceSpecs(ctx context.Context, data *release.RevisionData, 
 		return nil, errors.New("resources group is required")
 	}
 
-	rls := &helmrelease.Release{Name: data.Revision.Name, Namespace: data.Revision.Namespace, Version: data.Revision.Version, Info: &helmrelease.Info{}, Manifest: data.Resources.Manifest, UnstoredManifest: data.Resources.UnstoredManifest, Hooks: data.Resources.Hooks, ApplyMethod: data.Resources.ApplyMethod}
+	rls := &helmrelease.Release{
+		Name:             data.Revision.Name,
+		Namespace:        data.Revision.Namespace,
+		Version:          data.Revision.Version,
+		Info:             &helmrelease.Info{},
+		Manifest:         data.Resources.Manifest,
+		UnstoredManifest: data.Resources.UnstoredManifest,
+		Hooks:            data.Resources.Hooks,
+		ApplyMethod:      data.Resources.ApplyMethod,
+	}
 
 	accessor, err := helmrel.NewAccessor(rls)
 	if err != nil {

@@ -155,7 +155,10 @@ func multipartTestRelease(t *testing.T, version int) *helmrelease.Release {
 
 	rls.Config = map[string]any{"large": base64.StdEncoding.EncodeToString(payload)}
 	rls.Manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\n"
-	rls.Chart = &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "chart", Version: "1.2.3"}, Values: map[string]any{"foo": "bar"}}
+	rls.Chart = &chartv2.Chart{
+		Metadata: &chartv2.Metadata{Name: "chart", Version: "1.2.3"},
+		Values:   map[string]any{"foo": "bar"},
+	}
 
 	return rls
 }
@@ -364,7 +367,16 @@ func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorag
 		meta, err := apimeta.Accessor(object)
 		require.NoError(t, err)
 
-		return true, &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: meta.GetName(), Namespace: meta.GetNamespace(), UID: meta.GetUID(), ResourceVersion: meta.GetResourceVersion(), Labels: maps.Clone(meta.GetLabels()), Annotations: maps.Clone(meta.GetAnnotations())}}, nil
+		return true, &metav1.PartialObjectMetadata{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            meta.GetName(),
+				Namespace:       meta.GetNamespace(),
+				UID:             meta.GetUID(),
+				ResourceVersion: meta.GetResourceVersion(),
+				Labels:          maps.Clone(meta.GetLabels()),
+				Annotations:     maps.Clone(meta.GetAnnotations()),
+			},
+		}, nil
 	})
 	s.metadataClient.PrependReactor("list", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 		kindName := "Secret"
@@ -391,7 +403,18 @@ func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorag
 				continue
 			}
 
-			result.Items = append(result.Items, runtime.RawExtension{Object: &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: meta.GetName(), Namespace: meta.GetNamespace(), UID: meta.GetUID(), ResourceVersion: meta.GetResourceVersion(), Labels: maps.Clone(meta.GetLabels()), Annotations: maps.Clone(meta.GetAnnotations())}}})
+			result.Items = append(result.Items, runtime.RawExtension{
+				Object: &metav1.PartialObjectMetadata{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:            meta.GetName(),
+						Namespace:       meta.GetNamespace(),
+						UID:             meta.GetUID(),
+						ResourceVersion: meta.GetResourceVersion(),
+						Labels:          maps.Clone(meta.GetLabels()),
+						Annotations:     maps.Clone(meta.GetAnnotations()),
+					},
+				},
+			})
 		}
 
 		return true, result, nil

@@ -495,7 +495,11 @@ func (s *releaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 		if err == nil && (state.Phase == multipartPhasePublished || state.Predecessor == nil) {
 			backend.warnMultipartHead(ctx, state, obj)
 
-			return &ReleaseSummary{Annotations: maps.Clone(obj.Annotations), Chart: state.ChartSummary, DeployedAt: state.Info.LastDeployed}, nil
+			return &ReleaseSummary{
+				Annotations: maps.Clone(obj.Annotations),
+				Chart:       state.ChartSummary,
+				DeployedAt:  state.Info.LastDeployed,
+			}, nil
 		}
 
 		if err != nil && !errors.Is(err, ErrReleaseNotFound) {
@@ -548,7 +552,11 @@ func (s *releaseStorage) Update(ctx context.Context, rel helmrel.Accessor) error
 	}
 
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		base, state, stateErr := backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: namespace, Version: rls.Version})
+		base, state, stateErr := backend.readMultipartState(ctx, Revision{
+			Name:      rls.Name,
+			Namespace: namespace,
+			Version:   rls.Version,
+		})
 		if stateErr == nil && state.Deleting {
 			return ErrRevisionDeleting
 		}
@@ -580,7 +588,11 @@ func (s *releaseStorage) Update(ctx context.Context, rel helmrel.Accessor) error
 			}
 
 			state = newMultipartState(rls)
-			state.Predecessor = &multipartPredecessor{UID: predecessor.UID, ResourceVersion: predecessor.ResourceVersion, SHA256: fmt.Sprintf("%x", sha256.Sum256(predecessor.Body))}
+			state.Predecessor = &multipartPredecessor{
+				UID:             predecessor.UID,
+				ResourceVersion: predecessor.ResourceVersion,
+				SHA256:          fmt.Sprintf("%x", sha256.Sum256(predecessor.Body)),
+			}
 
 			return backend.publishMultipart(ctx, rls, obj, nil, state)
 		}

@@ -106,9 +106,21 @@ type multipartState struct {
 }
 
 func newMultipartState(rls *helmrelease.Release) *multipartState {
-	state := &multipartState{FormatVersion: "v1", Info: revisionStateFromRelease(rls), Name: rls.Name, Namespace: rls.Namespace, Phase: multipartPhasePreparing, Revision: rls.Version, WriteFence: multipartToken()}
+	state := &multipartState{
+		FormatVersion: "v1",
+		Info:          revisionStateFromRelease(rls),
+		Name:          rls.Name,
+		Namespace:     rls.Namespace,
+		Phase:         multipartPhasePreparing,
+		Revision:      rls.Version,
+		WriteFence:    multipartToken(),
+	}
 	if rls.Chart != nil && rls.Chart.Metadata != nil {
-		state.ChartSummary = &ReleaseSummaryChart{Name: rls.Chart.Metadata.Name, Version: rls.Chart.Metadata.Version, AppVersion: rls.Chart.Metadata.AppVersion}
+		state.ChartSummary = &ReleaseSummaryChart{
+			Name:       rls.Chart.Metadata.Name,
+			Version:    rls.Chart.Metadata.Version,
+			AppVersion: rls.Chart.Metadata.AppVersion,
+		}
 	}
 
 	return state
@@ -235,7 +247,16 @@ func newMultipartStub(state *multipartState, obj *storedObject) (*storedObject, 
 	info := releaseFromRevisionState(state.Info)
 	info.Notes = multipartMessage
 	info.Annotations = maps.Clone(obj.Annotations)
-	rls := &helmrelease.Release{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Info: info, Chart: &chartv2.Chart{Metadata: meta}, Config: map[string]any{"__nelm": multipartMessage}, Manifest: multipartManifest, Labels: multipartUserLabels(obj.Labels)}
+	rls := &helmrelease.Release{
+		Name:      state.Name,
+		Namespace: state.Namespace,
+		Version:   state.Revision,
+		Info:      info,
+		Chart:     &chartv2.Chart{Metadata: meta},
+		Config:    map[string]any{"__nelm": multipartMessage},
+		Manifest:  multipartManifest,
+		Labels:    multipartUserLabels(obj.Labels),
+	}
 
 	stub, err := newStoredObject(obj.Namespace, rls, storageLabelModifiedAt)
 	if err != nil {
@@ -276,7 +297,12 @@ func splitMultipartRelease(rls *helmrelease.Release) (map[string][]byte, error) 
 		}
 	}
 
-	values := map[string]any{"resources": resources, "config": rls.Config, "defaults": defaults, "archive": archive}
+	values := map[string]any{
+		"resources": resources,
+		"config":    rls.Config,
+		"defaults":  defaults,
+		"archive":   archive,
+	}
 
 	groups := make(map[string][]byte, len(values))
 	for _, name := range multipartGroups {
@@ -399,11 +425,23 @@ func newMultipartHeadReservation(stub *storedObject) (*storedObject, error) {
 }
 
 func releaseFromRevisionState(state RevisionState) *helmrelease.Info {
-	return &helmrelease.Info{Status: state.Status, FirstDeployed: state.FirstDeployed, LastDeployed: state.LastDeployed, Deleted: state.Deleted, Description: state.Description}
+	return &helmrelease.Info{
+		Status:        state.Status,
+		FirstDeployed: state.FirstDeployed,
+		LastDeployed:  state.LastDeployed,
+		Deleted:       state.Deleted,
+		Description:   state.Description,
+	}
 }
 
 func revisionResourcesFromRelease(rls *helmrelease.Release) *RevisionResources {
-	resources := &RevisionResources{ApplyMethod: rls.ApplyMethod, Hooks: rls.Hooks, Manifest: rls.Manifest, Notes: rls.Info.Notes, UnstoredManifest: rls.UnstoredManifest}
+	resources := &RevisionResources{
+		ApplyMethod:      rls.ApplyMethod,
+		Hooks:            rls.Hooks,
+		Manifest:         rls.Manifest,
+		Notes:            rls.Info.Notes,
+		UnstoredManifest: rls.UnstoredManifest,
+	}
 	if rls.Chart == nil {
 		return resources
 	}
@@ -427,5 +465,11 @@ func revisionResourcesFromRelease(rls *helmrelease.Release) *RevisionResources {
 }
 
 func revisionStateFromRelease(rls *helmrelease.Release) RevisionState {
-	return RevisionState{Deleted: rls.Info.Deleted, Description: rls.Info.Description, FirstDeployed: rls.Info.FirstDeployed, LastDeployed: rls.Info.LastDeployed, Status: rls.Info.Status}
+	return RevisionState{
+		Deleted:       rls.Info.Deleted,
+		Description:   rls.Info.Description,
+		FirstDeployed: rls.Info.FirstDeployed,
+		LastDeployed:  rls.Info.LastDeployed,
+		Status:        rls.Info.Status,
+	}
 }

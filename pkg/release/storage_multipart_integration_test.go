@@ -96,7 +96,9 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 	require.NoError(t, err)
 
 	ctx := context.Background()
-	namespace, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-test-"}}, metav1.CreateOptions{})
+	namespace, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-test-"},
+	}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, client.CoreV1().Namespaces().Delete(ctx, namespace.Name, metav1.DeleteOptions{}))
@@ -106,7 +108,13 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
 			backend := newKubeStorageBackend(kind, client, metaClient)
-			exact := &storedObject{Namespace: namespace.Name, Key: "size-boundary", DataKey: multipartChunkKey, Binary: true, Body: make([]byte, multipartObjectLimit)}
+			exact := &storedObject{
+				Namespace: namespace.Name,
+				Key:       "size-boundary",
+				DataKey:   multipartChunkKey,
+				Binary:    true,
+				Body:      make([]byte, multipartObjectLimit),
+			}
 			require.NoError(t, backend.create(ctx, exact))
 			require.NoError(t, backend.deleteMultipartObject(ctx, exact))
 			oversized := *exact
@@ -140,9 +148,20 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 
 							require.NoError(t, storage.Create(ctx, accessor))
 
-							measurement := multipartMeasurement{Backend: string(kind), Burst: config.Burst, Corpus: corpus, InnerBase64: innerBase64, QPS: int(config.QPS), Sample: sample, WriteDuration: time.Since(start), WriteRequests: requests.Load()}
+							measurement := multipartMeasurement{
+								Backend:       string(kind),
+								Burst:         config.Burst,
+								Corpus:        corpus,
+								InnerBase64:   innerBase64,
+								QPS:           int(config.QPS),
+								Sample:        sample,
+								WriteDuration: time.Since(start),
+								WriteRequests: requests.Load(),
+							}
 							if kind == kubeStorageKindSecret {
-								objects, err := client.CoreV1().Secrets(namespace.Name).List(ctx, metav1.ListOptions{LabelSelector: "name=" + rls.Name + ",owner in (helm,nelm)"})
+								objects, err := client.CoreV1().Secrets(namespace.Name).List(ctx, metav1.ListOptions{
+									LabelSelector: "name=" + rls.Name + ",owner in (helm,nelm)",
+								})
 								require.NoError(t, err)
 
 								measurement.Objects = len(objects.Items)
@@ -156,7 +175,9 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 									measurement.StoredBytes += size
 								}
 							} else {
-								objects, err := client.CoreV1().ConfigMaps(namespace.Name).List(ctx, metav1.ListOptions{LabelSelector: "name=" + rls.Name + ",owner in (helm,nelm)"})
+								objects, err := client.CoreV1().ConfigMaps(namespace.Name).List(ctx, metav1.ListOptions{
+									LabelSelector: "name=" + rls.Name + ",owner in (helm,nelm)",
+								})
 								require.NoError(t, err)
 
 								measurement.Objects = len(objects.Items)
@@ -271,7 +292,9 @@ func TestMultipartKubernetesPublicationFaults(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, fault := range []string{"reservation response", "publication response", "delayed publication", "delayed head", "head finalization response", "delayed head finalization", "late finalization during delete"} {
 			t.Run(string(kind)+"/"+fault, func(t *testing.T) {
-				namespace, err := actualClient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-fault-"}}, metav1.CreateOptions{})
+				namespace, err := actualClient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
+					ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-fault-"},
+				}, metav1.CreateOptions{})
 				require.NoError(t, err)
 				t.Cleanup(func() {
 					require.NoError(t, actualClient.CoreV1().Namespaces().Delete(ctx, namespace.Name, metav1.DeleteOptions{}))
@@ -311,7 +334,13 @@ func TestMultipartKubernetesPublicationFaults(t *testing.T) {
 					writer.Header().Set("Content-Type", "application/json")
 					writer.WriteHeader(http.StatusGatewayTimeout)
 
-					if err := json.NewEncoder(writer).Encode(&metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: "Failure", Code: http.StatusGatewayTimeout, Reason: metav1.StatusReasonServerTimeout, Message: "injected unknown write outcome"}); err != nil {
+					if err := json.NewEncoder(writer).Encode(&metav1.Status{
+						TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+						Status:   "Failure",
+						Code:     http.StatusGatewayTimeout,
+						Reason:   metav1.StatusReasonServerTimeout,
+						Message:  "injected unknown write outcome",
+					}); err != nil {
 						t.Error(err)
 					}
 				}
@@ -608,13 +637,38 @@ func TestMultipartKubernetesReadOnly(t *testing.T) {
 	require.NoError(t, err)
 	metaClient, err := metadata.NewForConfig(config)
 	require.NoError(t, err)
-	ns, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-reader-"}}, metav1.CreateOptions{})
+	ns, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-reader-"},
+	}, metav1.CreateOptions{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.CoreV1().Namespaces().Delete(ctx, ns.Name, metav1.DeleteOptions{})) })
 
-	_, err = client.RbacV1().Roles(ns.Name).Create(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "reader"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets", "configmaps"}, Verbs: []string{"get", "list"}}}}, metav1.CreateOptions{})
+	_, err = client.RbacV1().Roles(ns.Name).Create(ctx, &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "reader"},
+		Rules: []rbacv1.PolicyRule{
+			{
+				APIGroups: []string{""},
+				Resources: []string{"secrets", "configmaps"},
+				Verbs:     []string{"get", "list"},
+			},
+		},
+	}, metav1.CreateOptions{})
 	require.NoError(t, err)
-	_, err = client.RbacV1().RoleBindings(ns.Name).Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "reader"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "reader"}, Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: ns.Name}}}, metav1.CreateOptions{})
+	_, err = client.RbacV1().RoleBindings(ns.Name).Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "reader"},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "Role",
+			Name:     "reader",
+		},
+		Subjects: []rbacv1.Subject{
+			{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "User",
+				Name:     ns.Name,
+			},
+		},
+	}, metav1.CreateOptions{})
 	require.NoError(t, err)
 
 	readerConfig := rest.CopyConfig(config)

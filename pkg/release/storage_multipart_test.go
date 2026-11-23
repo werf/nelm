@@ -281,7 +281,11 @@ func TestMultipartDeletionNeverAdoptsReplacementAcrossRestart(t *testing.T) {
 				require.NoError(t, err)
 
 				if checkpoint == "target" {
-					state.Deletion.Target = &multipartDeleteTarget{Name: original.Key, UID: original.UID, ResourceVersion: original.ResourceVersion}
+					state.Deletion.Target = &multipartDeleteTarget{
+						Name:            original.Key,
+						UID:             original.UID,
+						ResourceVersion: original.ResourceVersion,
+					}
 				} else {
 					state.Deletion.Cursor = original.Key
 				}
@@ -538,7 +542,11 @@ func TestMultipartMetadataPartialCompletionAndRepair(t *testing.T) {
 		return false, nil, nil
 	})
 	require.ErrorContains(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "new"}), "was saved")
-	data, err := s.storage.LoadRevisionData(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionDataOptions{})
+	data, err := s.storage.LoadRevisionData(ctx, Revision{
+		Name:      rls.Name,
+		Namespace: testNamespace,
+		Version:   1,
+	}, LoadRevisionDataOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, "new", data.Labels["team"])
 
@@ -668,12 +676,32 @@ func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {
 			rls.Chart.Files = []*chartcommon.File{rootPatch}
 			switch fixture {
 			case "dependencies":
-				rls.Chart.AddDependency(&chartv2.Chart{Metadata: &chartv2.Metadata{Name: "sub"}, Files: []*chartcommon.File{{Name: "patches.yaml", Data: []byte("diffPatches:\n- patch: '.data.value += \"S\"'\n")}}})
+				rls.Chart.AddDependency(&chartv2.Chart{
+					Metadata: &chartv2.Metadata{Name: "sub"},
+					Files: []*chartcommon.File{
+						{
+							Name: "patches.yaml",
+							Data: []byte("diffPatches:\n- patch: '.data.value += \"S\"'\n"),
+						},
+					},
+				})
 			case "runtime files":
-				rls.Chart.WerfDataFiles = []*chartcommon.File{{Name: ".werf-data/metadata.yaml", Data: []byte("apiVersion: v2\ndefaultPatchesDisable: true\npatches:\n- patches/p.yaml\n")}, {Name: ".werf-data/patches/p.yaml", Data: []byte("diffPatches:\n- patch: '.data.value += \"P\"'\n")}}
+				rls.Chart.WerfDataFiles = []*chartcommon.File{
+					{
+						Name: ".werf-data/metadata.yaml",
+						Data: []byte("apiVersion: v2\ndefaultPatchesDisable: true\npatches:\n- patches/p.yaml\n"),
+					},
+					{
+						Name: ".werf-data/patches/p.yaml",
+						Data: []byte("diffPatches:\n- patch: '.data.value += \"P\"'\n"),
+					},
+				}
 				rls.Chart.RuntimeFiles = []*chartcommon.File{{Name: "patches.yaml", Data: []byte("invalid runtime patch data")}}
 			case "lookalike files":
-				rls.Chart.Files = append(rls.Chart.Files, &chartcommon.File{Name: ".werf-data/metadata.yaml", Data: []byte("invalid arbitrary archive data")})
+				rls.Chart.Files = append(rls.Chart.Files, &chartcommon.File{
+					Name: ".werf-data/metadata.yaml",
+					Data: []byte("invalid arbitrary archive data"),
+				})
 			case "parent":
 				parent := &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "runtime-parent"}}
 				parent.AddDependency(rls.Chart)
@@ -720,7 +748,14 @@ func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {
 				require.NoError(t, err)
 
 				for _, filePath := range []string{"chart/templates/a.yaml", "chart/charts/sub/templates/a.yaml", "unrelated/templates/a.yaml"} {
-					obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "a"}, "data": map[string]any{"value": ""}}}
+					obj := &unstructured.Unstructured{
+						Object: map[string]any{
+							"apiVersion": "v1",
+							"kind":       "ConfigMap",
+							"metadata":   map[string]any{"name": "a"},
+							"data":       map[string]any{"value": ""},
+						},
+					}
 					meta := spec.NewResourceMetaFromUnstructured(obj, testNamespace, filePath)
 					want, err := spec.ApplyPatches(ctx, expected, meta, testNamespace, obj.DeepCopy(), spec.ApplyPatchesOptions{})
 					require.NoError(t, err)
@@ -839,7 +874,11 @@ func TestMultipartPromotionDiscardPreservesOrdinaryAcrossRestart(t *testing.T) {
 			})
 			_, err = s.storage.RecoverRelease(ctx, ordinary.Name, RecoverReleaseOptions{})
 			require.Error(t, err)
-			_, state, err := s.backend.readMultipartState(ctx, Revision{Name: ordinary.Name, Namespace: testNamespace, Version: 1})
+			_, state, err := s.backend.readMultipartState(ctx, Revision{
+				Name:      ordinary.Name,
+				Namespace: testNamespace,
+				Version:   1,
+			})
 			require.NoError(t, err)
 			assert.True(t, state.PromotionCancelled)
 			assert.False(t, state.Deleting)
@@ -1014,7 +1053,17 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 			rls.Info.Annotations = map[string]string{"user": "annotation"}
 			rls.Labels = map[string]string{"user": "label"}
 			rls.Info.Notes = "notes"
-			rls.Info.Resources = map[string][]runtime.Object{"ConfigMap": {&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "app"}}}}}
+			rls.Info.Resources = map[string][]runtime.Object{
+				"ConfigMap": {
+					&unstructured.Unstructured{
+						Object: map[string]any{
+							"apiVersion": "v1",
+							"kind":       "ConfigMap",
+							"metadata":   map[string]any{"name": "app"},
+						},
+					},
+				},
+			}
 			rls.Chart.Files = []*chartcommon.File{{Name: "patches.yaml", Data: []byte("diffPatches: []\n")}}
 			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
 			full, err := s.storage.GetRelease(ctx, rls.Name, 1)
@@ -1029,7 +1078,11 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 			assert.Equal(t, "annotation", decoded.Info.Annotations["user"])
 			assert.Equal(t, "label", decoded.Labels["user"])
 			s.client.ClearActions()
-			data, err := s.storage.LoadRevisionData(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionDataOptions{Resources: true})
+			data, err := s.storage.LoadRevisionData(ctx, Revision{
+				Name:      rls.Name,
+				Namespace: testNamespace,
+				Version:   1,
+			}, LoadRevisionDataOptions{Resources: true})
 			require.NoError(t, err)
 			assert.True(t, data.Loaded.Resources)
 			assert.False(t, data.Loaded.Config)

@@ -98,7 +98,14 @@ func (b *kubeStorageBackend) getObjectMetadata(ctx context.Context, namespace, k
 		return nil, fmt.Errorf("get storage object metadata: %w", kubeStorageError(err))
 	}
 
-	return &storedObject{Namespace: object.Namespace, Key: object.Name, UID: string(object.UID), ResourceVersion: object.ResourceVersion, Labels: object.Labels, Annotations: object.Annotations}, nil
+	return &storedObject{
+		Namespace:       object.Namespace,
+		Key:             object.Name,
+		UID:             string(object.UID),
+		ResourceVersion: object.ResourceVersion,
+		Labels:          object.Labels,
+		Annotations:     object.Annotations,
+	}, nil
 }
 
 func (b *kubeStorageBackend) publishMultipart(ctx context.Context, rls *helmrelease.Release, ordinary, base *storedObject, state *multipartState) error {
@@ -140,7 +147,12 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, rls *helmrele
 	for _, name := range multipartGroups {
 		body := groups[name]
 
-		descriptor := multipartGroup{Generation: multipartToken(), CompressedSize: len(body), SHA256: fmt.Sprintf("%x", sha256.Sum256(body)), PartCount: (len(body) + chunkSize - 1) / chunkSize}
+		descriptor := multipartGroup{
+			Generation:     multipartToken(),
+			CompressedSize: len(body),
+			SHA256:         fmt.Sprintf("%x", sha256.Sum256(body)),
+			PartCount:      (len(body) + chunkSize - 1) / chunkSize,
+		}
 		if previous, found := state.Groups[name]; found && previous.CompressedSize == descriptor.CompressedSize && previous.SHA256 == descriptor.SHA256 {
 			next.Groups[name] = previous
 			continue
@@ -154,8 +166,19 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, rls *helmrele
 			}
 
 			part := &storedObject{
-				Namespace: ordinary.Namespace, Key: multipartPartName(&next, name, descriptor.Generation, index), DataKey: multipartChunkKey, Body: chunk, Binary: !b.multipartBase64,
-				Labels: map[string]string{storageLabelOwner: multipartOwner, storageLabelName: rls.Name, storageLabelVersion: strconv.Itoa(rls.Version), multipartRoleLabel: "part", multipartGroupLabel: name, multipartGenerationLabel: descriptor.Generation},
+				Namespace: ordinary.Namespace,
+				Key:       multipartPartName(&next, name, descriptor.Generation, index),
+				DataKey:   multipartChunkKey,
+				Body:      chunk,
+				Binary:    !b.multipartBase64,
+				Labels: map[string]string{
+					storageLabelOwner:        multipartOwner,
+					storageLabelName:         rls.Name,
+					storageLabelVersion:      strconv.Itoa(rls.Version),
+					multipartRoleLabel:       "part",
+					multipartGroupLabel:      name,
+					multipartGenerationLabel: descriptor.Generation,
+				},
 			}
 			if err := b.validateMultipartObject(part); err != nil {
 				return err

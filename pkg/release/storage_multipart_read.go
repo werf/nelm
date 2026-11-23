@@ -65,9 +65,19 @@ func (s *releaseStorage) LoadRevisionData(ctx context.Context, revision Revision
 		return nil, fmt.Errorf("%w: revision %d of release %q has a multipart stub but no authoritative state", ErrReleaseUndecodable, revision.Version, revision.Name)
 	}
 
-	data := &RevisionData{Revision: revisionFromRelease(rls), State: revisionStateFromRelease(rls), Labels: maps.Clone(rls.Labels), Loaded: opts, Published: true}
+	data := &RevisionData{
+		Revision:  revisionFromRelease(rls),
+		State:     revisionStateFromRelease(rls),
+		Labels:    maps.Clone(rls.Labels),
+		Loaded:    opts,
+		Published: true,
+	}
 	if rls.Chart != nil && rls.Chart.Metadata != nil {
-		data.Chart = &ReleaseSummaryChart{Name: rls.Chart.Metadata.Name, Version: rls.Chart.Metadata.Version, AppVersion: rls.Chart.Metadata.AppVersion}
+		data.Chart = &ReleaseSummaryChart{
+			Name:       rls.Chart.Metadata.Name,
+			Version:    rls.Chart.Metadata.Version,
+			AppVersion: rls.Chart.Metadata.AppVersion,
+		}
 	}
 
 	if opts.Resources {
@@ -128,7 +138,22 @@ func (b *kubeStorageBackend) classifyMultipartHeadSummary(ctx context.Context, o
 			return RevisionSummary{}, fmt.Errorf("%w: multipart guard at %q has no published state", ErrRevisionUnpublished, obj.Key)
 		}
 
-		return RevisionSummary{Revision: Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Status: state.Info.Status.String(), Annotations: maps.Clone(stateObj.Annotations), Multipart: true, StoragePhase: state.Phase}, Summary: &ReleaseSummary{Annotations: maps.Clone(stateObj.Annotations), Chart: state.ChartSummary, DeployedAt: state.Info.LastDeployed}}, nil
+		return RevisionSummary{
+			Revision: Revision{
+				Name:         state.Name,
+				Namespace:    state.Namespace,
+				Version:      state.Revision,
+				Status:       state.Info.Status.String(),
+				Annotations:  maps.Clone(stateObj.Annotations),
+				Multipart:    true,
+				StoragePhase: state.Phase,
+			},
+			Summary: &ReleaseSummary{
+				Annotations: maps.Clone(stateObj.Annotations),
+				Chart:       state.ChartSummary,
+				DeployedAt:  state.Info.LastDeployed,
+			},
+		}, nil
 	}
 
 	if !errors.Is(err, ErrReleaseNotFound) {
@@ -153,7 +178,12 @@ func (b *kubeStorageBackend) classifyMultipartHeadSummary(ctx context.Context, o
 }
 
 func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision) (helmrel.Accessor, error) {
-	data, err := s.LoadRevisionData(ctx, revision, LoadRevisionDataOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	data, err := s.LoadRevisionData(ctx, revision, LoadRevisionDataOptions{
+		Resources: true,
+		Config:    true,
+		Defaults:  true,
+		Archive:   true,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -219,11 +249,30 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, revision Rev
 			}
 		}
 
-		data := &RevisionData{Revision: Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Status: state.Info.Status.String(), Annotations: maps.Clone(obj.Annotations)}, State: state.Info, Chart: state.ChartSummary, Labels: multipartUserLabels(obj.Labels), Loaded: opts, Multipart: true, Published: state.Phase == multipartPhasePublished}
+		data := &RevisionData{
+			Revision: Revision{
+				Name:        state.Name,
+				Namespace:   state.Namespace,
+				Version:     state.Revision,
+				Status:      state.Info.Status.String(),
+				Annotations: maps.Clone(obj.Annotations),
+			},
+			State:     state.Info,
+			Chart:     state.ChartSummary,
+			Labels:    multipartUserLabels(obj.Labels),
+			Loaded:    opts,
+			Multipart: true,
+			Published: state.Phase == multipartPhasePublished,
+		}
 
 		var groupErr error
 		for _, name := range multipartGroups {
-			wanted := map[string]bool{"resources": opts.Resources, "config": opts.Config, "defaults": opts.Defaults, "archive": opts.Archive}[name]
+			wanted := map[string]bool{
+				"resources": opts.Resources,
+				"config":    opts.Config,
+				"defaults":  opts.Defaults,
+				"archive":   opts.Archive,
+			}[name]
 			if !wanted {
 				continue
 			}
@@ -378,9 +427,27 @@ func revisionDataRelease(data *RevisionData) (*helmrelease.Release, error) {
 		data.Archive.Values = data.Defaults
 	}
 
-	return &helmrelease.Release{Name: data.Revision.Name, Namespace: data.Revision.Namespace, Version: data.Revision.Version, Info: info, Labels: maps.Clone(data.Labels), Manifest: data.Resources.Manifest, Hooks: data.Resources.Hooks, UnstoredManifest: data.Resources.UnstoredManifest, ApplyMethod: data.Resources.ApplyMethod, Config: data.Config, Chart: data.Archive}, nil
+	return &helmrelease.Release{
+		Name:             data.Revision.Name,
+		Namespace:        data.Revision.Namespace,
+		Version:          data.Revision.Version,
+		Info:             info,
+		Labels:           maps.Clone(data.Labels),
+		Manifest:         data.Resources.Manifest,
+		Hooks:            data.Resources.Hooks,
+		UnstoredManifest: data.Resources.UnstoredManifest,
+		ApplyMethod:      data.Resources.ApplyMethod,
+		Config:           data.Config,
+		Chart:            data.Archive,
+	}, nil
 }
 
 func revisionFromRelease(rls *helmrelease.Release) Revision {
-	return Revision{Name: rls.Name, Namespace: rls.Namespace, Version: rls.Version, Status: rls.Info.Status.String(), Annotations: maps.Clone(rls.Info.Annotations)}
+	return Revision{
+		Name:        rls.Name,
+		Namespace:   rls.Namespace,
+		Version:     rls.Version,
+		Status:      rls.Info.Status.String(),
+		Annotations: maps.Clone(rls.Info.Annotations),
+	}
 }

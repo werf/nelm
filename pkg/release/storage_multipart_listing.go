@@ -386,7 +386,14 @@ func (b *kubeStorageBackend) summarizeLogicalObject(ctx context.Context, obj *st
 
 		b.warnMultipartHead(ctx, state, obj)
 
-		return RevisionSummary{Revision: revision, Summary: &ReleaseSummary{Annotations: maps.Clone(obj.Annotations), Chart: state.ChartSummary, DeployedAt: state.Info.LastDeployed}}
+		return RevisionSummary{
+			Revision: revision,
+			Summary: &ReleaseSummary{
+				Annotations: maps.Clone(obj.Annotations),
+				Chart:       state.ChartSummary,
+				DeployedAt:  state.Info.LastDeployed,
+			},
+		}
 	}
 
 	if obj.Body == nil {
@@ -442,7 +449,14 @@ func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {
 		return Revision{}, false, fmt.Errorf("invalid multipart object identity %q", obj.Key)
 	}
 
-	revision := Revision{Name: name, Namespace: obj.Namespace, Version: version, Status: obj.Labels[storageLabelStatus], Annotations: maps.Clone(obj.Annotations), Multipart: true}
+	revision := Revision{
+		Name:        name,
+		Namespace:   obj.Namespace,
+		Version:     version,
+		Status:      obj.Labels[storageLabelStatus],
+		Annotations: maps.Clone(obj.Annotations),
+		Multipart:   true,
+	}
 	if obj.Labels[multipartRoleLabel] == "state" && obj.Key == multipartStateName(name, version) {
 		return revision, true, nil
 	}

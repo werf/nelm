@@ -277,7 +277,24 @@ func buildReleaseGetProjectionResult(ctx context.Context, data *release.Revision
 		chart.Name, chart.Version, chart.AppVersion = data.Chart.Name, data.Chart.Version, data.Chart.AppVersion
 	}
 
-	return &ReleaseGetResultV3{APIVersion: "v3", Chart: chart, Notes: data.Resources.Notes, Release: &ReleaseGetResultRelease{Name: data.Revision.Name, Namespace: data.Revision.Namespace, Revision: data.Revision.Version, Status: data.State.Status, Annotations: data.Revision.Annotations, Labels: data.Labels, DeployedAt: &ReleaseGetResultDeployedAt{Human: data.State.LastDeployed.String(), Unix: int(data.State.LastDeployed.Unix())}}, ResourceSpecs: specs}, nil
+	return &ReleaseGetResultV3{
+		APIVersion: "v3",
+		Chart:      chart,
+		Notes:      data.Resources.Notes,
+		Release: &ReleaseGetResultRelease{
+			Name:        data.Revision.Name,
+			Namespace:   data.Revision.Namespace,
+			Revision:    data.Revision.Version,
+			Status:      data.State.Status,
+			Annotations: data.Revision.Annotations,
+			Labels:      data.Labels,
+			DeployedAt: &ReleaseGetResultDeployedAt{
+				Human: data.State.LastDeployed.String(),
+				Unix:  int(data.State.LastDeployed.Unix()),
+			},
+		},
+		ResourceSpecs: specs,
+	}, nil
 }
 
 func buildReleaseGetResult(ctx context.Context, relAccessor helmrelease.Accessor, releaseNamespace string) (*ReleaseGetResultV3, error) {

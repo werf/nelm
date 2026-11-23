@@ -387,7 +387,11 @@ func newKubeConfigMap(obj *storedObject) *corev1.ConfigMap {
 }
 
 func newKubeSecret(obj *storedObject) *corev1.Secret {
-	return &corev1.Secret{ObjectMeta: storedObjectMeta(obj), Type: storageObjectType, Data: map[string][]byte{storedObjectDataKey(obj): obj.Body}}
+	return &corev1.Secret{
+		ObjectMeta: storedObjectMeta(obj),
+		Type:       storageObjectType,
+		Data:       map[string][]byte{storedObjectDataKey(obj): obj.Body},
+	}
 }
 
 func kubeStorageError(err error) error {
@@ -432,7 +436,14 @@ func storedObjectDataKey(obj *storedObject) string {
 }
 
 func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
-	obj := &storedObject{Namespace: configMap.Namespace, Key: configMap.Name, Labels: configMap.Labels, Annotations: configMap.Annotations, UID: string(configMap.UID), ResourceVersion: configMap.ResourceVersion}
+	obj := &storedObject{
+		Namespace:       configMap.Namespace,
+		Key:             configMap.Name,
+		Labels:          configMap.Labels,
+		Annotations:     configMap.Annotations,
+		UID:             string(configMap.UID),
+		ResourceVersion: configMap.ResourceVersion,
+	}
 	for _, key := range []string{kubeStorageDataKey, multipartStateKey, multipartChunkKey} {
 		if value, found := configMap.Data[key]; found {
 			obj.DataKey, obj.Body = key, []byte(value)
@@ -449,7 +460,14 @@ func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
 }
 
 func storedObjectFromKubeSecret(secret *corev1.Secret) *storedObject {
-	obj := &storedObject{Namespace: secret.Namespace, Key: secret.Name, Labels: secret.Labels, Annotations: secret.Annotations, UID: string(secret.UID), ResourceVersion: secret.ResourceVersion}
+	obj := &storedObject{
+		Namespace:       secret.Namespace,
+		Key:             secret.Name,
+		Labels:          secret.Labels,
+		Annotations:     secret.Annotations,
+		UID:             string(secret.UID),
+		ResourceVersion: secret.ResourceVersion,
+	}
 	for _, key := range []string{kubeStorageDataKey, multipartStateKey, multipartChunkKey} {
 		if value, found := secret.Data[key]; found {
 			obj.DataKey, obj.Body = key, value
@@ -461,5 +479,12 @@ func storedObjectFromKubeSecret(secret *corev1.Secret) *storedObject {
 }
 
 func storedObjectMeta(obj *storedObject) metav1.ObjectMeta {
-	return metav1.ObjectMeta{Name: obj.Key, Namespace: obj.Namespace, Labels: obj.Labels, Annotations: obj.Annotations, UID: types.UID(obj.UID), ResourceVersion: obj.ResourceVersion}
+	return metav1.ObjectMeta{
+		Name:            obj.Key,
+		Namespace:       obj.Namespace,
+		Labels:          obj.Labels,
+		Annotations:     obj.Annotations,
+		UID:             types.UID(obj.UID),
+		ResourceVersion: obj.ResourceVersion,
+	}
 }

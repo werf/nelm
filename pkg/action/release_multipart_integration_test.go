@@ -44,7 +44,9 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 	ctx := context.Background()
 	for _, backend := range []string{"secret", "configmap"} {
 		t.Run(backend, func(t *testing.T) {
-			namespace, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-uninstall-"}}, metav1.CreateOptions{})
+			namespace, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-uninstall-"},
+			}, metav1.CreateOptions{})
 			require.NoError(t, err)
 			t.Cleanup(func() {
 				require.NoError(t, client.CoreV1().Namespaces().Delete(ctx, namespace.Name, metav1.DeleteOptions{}))
@@ -115,7 +117,13 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					writer.Header().Set("Content-Type", "application/json")
 					writer.WriteHeader(http.StatusForbidden)
 
-					if err := json.NewEncoder(writer).Encode(&metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: "Failure", Reason: metav1.StatusReasonForbidden, Code: http.StatusForbidden, Message: "injected test failure"}); err != nil {
+					if err := json.NewEncoder(writer).Encode(&metav1.Status{
+						TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+						Status:   "Failure",
+						Reason:   metav1.StatusReasonForbidden,
+						Code:     http.StatusForbidden,
+						Message:  "injected test failure",
+					}); err != nil {
 						t.Error(err)
 					}
 
@@ -140,7 +148,15 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(chart, "payload.bin"), payload, 0o600))
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			actionCtx := newStuckRevisionContext(t)
-			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, ReleaseInstallOptions{Chart: chart, KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, NoCreateNamespace: true, NoShowNotes: true, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, TempDirPath: t.TempDir()})
+			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, ReleaseInstallOptions{
+				Chart:                        chart,
+				KubeConnectionOptions:        connection,
+				TrackingOptions:              common.TrackingOptions{NoProgressTablePrint: true},
+				NoCreateNamespace:            true,
+				NoShowNotes:                  true,
+				ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend},
+				TempDirPath:                  t.TempDir(),
+			})
 			require.NoError(t, err)
 
 			selector := "owner=nelm,werf.io/nelm-storage-group in (config,defaults,archive)"
@@ -164,7 +180,12 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				<-events
 			}
 
-			uninstallOptions := ReleaseUninstallOptions{KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, ReleaseStorageDriver: backend, TempDirPath: t.TempDir()}
+			uninstallOptions := ReleaseUninstallOptions{
+				KubeConnectionOptions: connection,
+				TrackingOptions:       common.TrackingOptions{NoProgressTablePrint: true},
+				ReleaseStorageDriver:  backend,
+				TempDirPath:           t.TempDir(),
+			}
 
 			failState.Store(true)
 			require.Error(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, uninstallOptions))
@@ -184,7 +205,13 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			failState.Store(false)
 			failResource.Store(true)
 			require.Error(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, uninstallOptions))
-			result, err := ReleaseGet(actionCtx, "probe", namespace.Name, ReleaseGetOptions{KubeConnectionOptions: connection, ReleaseStorageDriver: backend, OutputNoPrint: true, SkipValues: true, TempDirPath: t.TempDir()})
+			result, err := ReleaseGet(actionCtx, "probe", namespace.Name, ReleaseGetOptions{
+				KubeConnectionOptions: connection,
+				ReleaseStorageDriver:  backend,
+				OutputNoPrint:         true,
+				SkipValues:            true,
+				TempDirPath:           t.TempDir(),
+			})
 			require.NoError(t, err)
 			assert.Equal(t, "failed", string(result.Release.Status))
 			failResource.Store(false)
