@@ -16,6 +16,7 @@ import (
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/kubedog/pkg/informer"
 	"github.com/werf/nelm/v2/pkg/common"
+	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
 	"github.com/werf/nelm/v2/pkg/release"
@@ -361,10 +362,21 @@ func execOpUpdate(ctx context.Context, op *Operation, releaseNamespace string, c
 func execOpUpdateRelease(ctx context.Context, op *Operation, history release.Historier) error {
 	opConfig := op.Config.(*OperationConfigUpdateRelease)
 
-	if err := history.UpdateReleaseState(ctx, opConfig.Release.Accessor, release.UpdateReleaseStateOptions{
+	revision, state := opConfig.Revision, opConfig.State
+	if state == nil {
+		rls, err := release.ReleaserToV1Release(opConfig.Release.Accessor.Releaser())
+		if err != nil {
+			return fmt.Errorf("read release state: %w", err)
+		}
+
+		revision = release.NewRevisionFromAccessor(opConfig.Release.Accessor)
+		state = &release.RevisionState{Status: rls.Info.Status, FirstDeployed: rls.Info.FirstDeployed, LastDeployed: rls.Info.LastDeployed, Deleted: rls.Info.Deleted, Description: rls.Info.Description}
+	}
+
+	if err := history.UpdateReleaseState(ctx, revision, *state, release.UpdateReleaseStateOptions{
 		KeepDeployedTimestamps: opConfig.KeepDeployedTimestamps,
 	}); err != nil {
-		if opConfig.IgnoreNotFound && errors.Is(err, release.ErrReleaseNotFound) {
+		if (opConfig.IgnoreNotFound || state.Status == helmreleasecommon.StatusSuperseded) && errors.Is(err, release.ErrReleaseNotFound) {
 			return nil
 		}
 

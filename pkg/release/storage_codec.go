@@ -45,6 +45,8 @@ type storedObject struct {
 	Namespace       string
 	ResourceVersion string
 	UID             string
+
+	head *storedObject
 }
 
 func newStoredObject(namespace string, rls *helmrelease.Release, timestampLabel string) (*storedObject, error) {

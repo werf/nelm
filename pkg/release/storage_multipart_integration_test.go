@@ -1,19 +1,12 @@
 package release
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,9 +17,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -209,7 +200,7 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 
 							start = time.Now()
 							revision := Revision{Name: rls.Name, Namespace: namespace.Name, Version: 1}
-							projection, err := storage.LoadRevisionData(ctx, revision, LoadRevisionDataOptions{Resources: true})
+							projection, err := storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 							require.NoError(t, err)
 							assert.Equal(t, rls.Manifest, projection.Resources.Manifest)
 
@@ -237,7 +228,8 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 
 							stale := *obj
 
-							require.NoError(t, backend.collectMultipartGarbage(ctx, revision))
+							_, err = backend.changeMultipartState(ctx, obj, stored)
+							require.NoError(t, err)
 
 							stale.Body = append(stale.Body, '\n')
 							require.True(t, apierrors.IsConflict(backend.update(ctx, &stale)), "real API must reject a stale CAS")
@@ -273,355 +265,6 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 	}
 
 	t.Log(string(data))
-}
-
-func TestMultipartKubernetesPublicationFaults(t *testing.T) {
-	kubeconfig := os.Getenv("NELM_MULTIPART_KUBECONFIG")
-	if kubeconfig == "" {
-		t.Skip("NELM_MULTIPART_KUBECONFIG is not set")
-	}
-
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
-	actualClient, err := kubernetes.NewForConfig(config)
-	require.NoError(t, err)
-	actualMetadata, err := metadata.NewForConfig(config)
-	require.NoError(t, err)
-
-	ctx := context.Background()
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		for _, fault := range []string{"reservation response", "publication response", "delayed publication", "delayed head", "head finalization response", "delayed head finalization", "late finalization during delete"} {
-			t.Run(string(kind)+"/"+fault, func(t *testing.T) {
-				namespace, err := actualClient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
-					ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-fault-"},
-				}, metav1.CreateOptions{})
-				require.NoError(t, err)
-				t.Cleanup(func() {
-					require.NoError(t, actualClient.CoreV1().Namespaces().Delete(ctx, namespace.Name, metav1.DeleteOptions{}))
-				})
-
-				target, err := url.Parse(config.Host)
-				require.NoError(t, err)
-
-				proxy := &httputil.ReverseProxy{Rewrite: func(request *httputil.ProxyRequest) { request.SetURL(target) }}
-				proxy.Transport, err = rest.TransportFor(config)
-				require.NoError(t, err)
-
-				var (
-					dropped  atomic.Bool
-					replayed atomic.Bool
-				)
-
-				pending := make(chan runtime.Object, 1)
-				proxy.ModifyResponse = func(response *http.Response) error {
-					phase := response.Request.Header.Get("X-Test-Nelm-Phase")
-					match := fault == "reservation response" && response.Request.Method == http.MethodPost && phase == multipartPhasePreparing
-
-					match = match || fault == "publication response" && response.Request.Method == http.MethodPut && phase == multipartPhasePublished
-
-					match = match || fault == "head finalization response" && response.Request.Header.Get("X-Test-Nelm-Head") == "finalize"
-					if match && response.StatusCode >= 200 && response.StatusCode < 300 && dropped.CompareAndSwap(false, true) {
-						if err := response.Body.Close(); err != nil {
-							return fmt.Errorf("close committed response: %w", err)
-						}
-
-						return errors.New("committed API response was lost")
-					}
-
-					return nil
-				}
-				unavailable := func(writer http.ResponseWriter) {
-					writer.Header().Set("Content-Type", "application/json")
-					writer.WriteHeader(http.StatusGatewayTimeout)
-
-					if err := json.NewEncoder(writer).Encode(&metav1.Status{
-						TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
-						Status:   "Failure",
-						Code:     http.StatusGatewayTimeout,
-						Reason:   metav1.StatusReasonServerTimeout,
-						Message:  "injected unknown write outcome",
-					}); err != nil {
-						t.Error(err)
-					}
-				}
-				proxy.ErrorHandler = func(writer http.ResponseWriter, request *http.Request, err error) { unavailable(writer) }
-				server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-					if fault == "late finalization during delete" && request.Method == http.MethodDelete && strings.Contains(request.URL.Path, "/sh.helm.release.") && replayed.CompareAndSwap(false, true) {
-						delayed := <-pending
-						switch object := delayed.(type) {
-						case *corev1.Secret:
-							_, err := actualClient.CoreV1().Secrets(namespace.Name).Update(ctx, object, metav1.UpdateOptions{})
-							if !assert.NoError(t, err) {
-								unavailable(writer)
-
-								return
-							}
-						case *corev1.ConfigMap:
-							_, err := actualClient.CoreV1().ConfigMaps(namespace.Name).Update(ctx, object, metav1.UpdateOptions{})
-							if !assert.NoError(t, err) {
-								unavailable(writer)
-
-								return
-							}
-						}
-					}
-
-					if request.Method == http.MethodPost || request.Method == http.MethodPut {
-						body, err := io.ReadAll(request.Body)
-						if err != nil {
-							http.Error(writer, err.Error(), http.StatusBadRequest)
-
-							return
-						}
-
-						request.Body = io.NopCloser(bytes.NewReader(body))
-
-						object, _, err := scheme.Codecs.UniversalDeserializer().Decode(body, nil, nil)
-						if err != nil {
-							http.Error(writer, err.Error(), http.StatusBadRequest)
-
-							return
-						}
-
-						var (
-							stateBody []byte
-							headBody  bool
-						)
-						switch stored := object.(type) {
-						case *corev1.Secret:
-							stateBody = stored.Data[multipartStateKey]
-							headBody = len(stored.Data[kubeStorageDataKey]) > 0
-						case *corev1.ConfigMap:
-							stateBody = []byte(stored.Data[multipartStateKey])
-							headBody = stored.Data[kubeStorageDataKey] != ""
-						}
-
-						if headBody && request.Method == http.MethodPut {
-							request.Header.Set("X-Test-Nelm-Head", "finalize")
-
-							if fault == "delayed head finalization" || fault == "late finalization during delete" {
-								select {
-								case pending <- object:
-								default:
-								}
-
-								unavailable(writer)
-
-								return
-							}
-						}
-
-						if fault == "delayed head" && request.Method == http.MethodPost && headBody {
-							select {
-							case pending <- object:
-							default:
-							}
-
-							unavailable(writer)
-
-							return
-						}
-
-						if len(stateBody) > 0 {
-							var state multipartState
-							if err := json.Unmarshal(stateBody, &state); err != nil {
-								http.Error(writer, err.Error(), http.StatusBadRequest)
-
-								return
-							}
-
-							request.Header.Set("X-Test-Nelm-Phase", state.Phase)
-
-							if fault == "late finalization during delete" && replayed.Load() && state.Deleting && state.Deletion.Target != nil {
-								unavailable(writer)
-
-								return
-							}
-
-							if fault == "delayed publication" && request.Method == http.MethodPut && state.Phase == multipartPhasePublished {
-								select {
-								case pending <- object:
-								default:
-								}
-
-								unavailable(writer)
-
-								return
-							}
-						}
-					}
-
-					proxy.ServeHTTP(writer, request)
-				}))
-				t.Cleanup(server.Close)
-				proxyConfig := &rest.Config{Host: server.URL, QPS: 1000, Burst: 2000}
-				client, err := kubernetes.NewForConfig(proxyConfig)
-				require.NoError(t, err)
-				metadataClient, err := metadata.NewForConfig(proxyConfig)
-				require.NoError(t, err)
-
-				backend := newKubeStorageBackend(kind, client, metadataClient)
-				storage := newReleaseStorage(namespace.Name, backend, 0)
-				rls := multipartTestRelease(t, 1)
-				rls.Namespace = namespace.Name
-				createErr := storage.Create(ctx, multipartTestAccessor(t, rls))
-				directBackend := newKubeStorageBackend(kind, actualClient, actualMetadata)
-				restarted := newReleaseStorage(namespace.Name, directBackend, 0)
-
-				revision := Revision{Name: rls.Name, Namespace: namespace.Name, Version: 1}
-				switch fault {
-				case "late finalization during delete":
-					require.ErrorContains(t, createErr, "projection is incomplete")
-					require.ErrorContains(t, storage.Delete(ctx, rls.Name, 1), "checkpoint")
-					require.True(t, replayed.Load())
-
-					_, checkpoint, err := directBackend.readMultipartState(ctx, revision)
-					require.NoError(t, err)
-					require.NotNil(t, checkpoint.Deletion.Target)
-
-					head, err := directBackend.get(ctx, namespace.Name, storageKey(rls.Name, 1))
-					require.NoError(t, err)
-					assert.Equal(t, checkpoint.Deletion.Target.UID, head.UID)
-					assert.NotEqual(t, checkpoint.Deletion.Target.ResourceVersion, head.ResourceVersion)
-
-					_, err = restarted.RecoverRelease(ctx, rls.Name, RecoverReleaseOptions{})
-					require.NoError(t, err)
-					_, err = directBackend.get(ctx, namespace.Name, multipartStateName(rls.Name, 1))
-					require.ErrorIs(t, err, ErrReleaseNotFound)
-
-					return
-				case "delayed head finalization":
-					require.ErrorContains(t, createErr, "projection is incomplete")
-
-					head, err := directBackend.get(ctx, namespace.Name, storageKey(rls.Name, 1))
-					require.NoError(t, err)
-					release, err := decodeStoredObject(head)
-					require.NoError(t, err)
-					origin, err := multipartStubOrigin(release)
-					require.NoError(t, err)
-					require.True(t, origin.Reservation)
-					require.NoError(t, directBackend.deleteMultipartObject(ctx, head))
-
-					replacement := newTestReleaseWithStatus(rls.Name, 1, helmreleasecommon.StatusDeployed)
-					replacement.Namespace = namespace.Name
-					replacementObject, err := newStoredObject(namespace.Name, replacement, storageLabelCreatedAt)
-					require.NoError(t, err)
-					require.NoError(t, directBackend.create(ctx, replacementObject))
-
-					delayed := <-pending
-					switch object := delayed.(type) {
-					case *corev1.Secret:
-						_, err = actualClient.CoreV1().Secrets(namespace.Name).Update(ctx, object, metav1.UpdateOptions{})
-					case *corev1.ConfigMap:
-						_, err = actualClient.CoreV1().ConfigMaps(namespace.Name).Update(ctx, object, metav1.UpdateOptions{})
-					}
-
-					require.True(t, apierrors.IsConflict(err))
-					_, err = restarted.RecoverRelease(ctx, rls.Name, RecoverReleaseOptions{})
-					require.ErrorContains(t, err, "conflicting real Helm release")
-					preserved, err := directBackend.get(ctx, namespace.Name, replacementObject.Key)
-					require.NoError(t, err)
-					assert.Equal(t, replacementObject.UID, preserved.UID)
-
-					loaded, err := restarted.GetRelease(ctx, rls.Name, 1)
-					require.NoError(t, err)
-					assert.Equal(t, rls.Config, loaded.Config())
-
-					return
-				case "delayed head":
-					require.ErrorContains(t, createErr, "projection is incomplete")
-
-					_, err := restarted.RecoverRelease(ctx, rls.Name, RecoverReleaseOptions{})
-					require.NoError(t, err)
-					require.NoError(t, restarted.Delete(ctx, rls.Name, 1))
-
-					var delayed runtime.Object
-					select {
-					case delayed = <-pending:
-					default:
-						t.Fatal("head creation was not captured")
-					}
-
-					switch object := delayed.(type) {
-					case *corev1.Secret:
-						_, err = actualClient.CoreV1().Secrets(namespace.Name).Create(ctx, object, metav1.CreateOptions{})
-					case *corev1.ConfigMap:
-						_, err = actualClient.CoreV1().ConfigMaps(namespace.Name).Create(ctx, object, metav1.CreateOptions{})
-					}
-
-					require.NoError(t, err)
-					late, err := directBackend.get(ctx, namespace.Name, storageKey(rls.Name, 1))
-					require.NoError(t, err)
-					lateRelease, err := decodeStoredObject(late)
-					require.NoError(t, err)
-					origin, err := multipartStubOrigin(lateRelease)
-					require.NoError(t, err)
-					require.True(t, origin.Reservation)
-
-					_, err = restarted.GetRelease(ctx, rls.Name, 1)
-					require.ErrorIs(t, err, ErrRevisionUnpublished)
-					summaries, err := restarted.ListRevisionSummaries(ctx, rls.Name, ListRevisionSummariesOptions{})
-					require.NoError(t, err)
-					require.Len(t, summaries, 1)
-					assert.True(t, summaries[0].Revision.PayloadAbsent)
-
-					maximum, err := restarted.RecoverRelease(ctx, rls.Name, RecoverReleaseOptions{})
-					require.NoError(t, err)
-					assert.Equal(t, 1, maximum)
-					rls.Version = maximum + 1
-					require.NoError(t, restarted.Create(ctx, multipartTestAccessor(t, rls)))
-					loaded, err := restarted.GetRelease(ctx, rls.Name, rls.Version)
-					require.NoError(t, err)
-					assert.Equal(t, rls.Config, loaded.Config())
-					require.NoError(t, restarted.Delete(ctx, rls.Name, rls.Version))
-					t.Log("late reservation is classified as unfinished and native mutation continues automatically")
-
-					return
-				case "delayed publication":
-					require.Error(t, createErr)
-
-					_, preparing, err := directBackend.readMultipartState(ctx, revision)
-					require.NoError(t, err)
-					assert.Equal(t, multipartPhasePreparing, preparing.Phase)
-
-					maximum, err := restarted.RecoverRelease(ctx, rls.Name, RecoverReleaseOptions{})
-					require.NoError(t, err)
-					assert.Equal(t, 1, maximum)
-
-					var delayed runtime.Object
-					select {
-					case delayed = <-pending:
-					default:
-						t.Fatal("publication was not captured")
-					}
-
-					switch object := delayed.(type) {
-					case *corev1.Secret:
-						_, err = actualClient.CoreV1().Secrets(namespace.Name).Update(ctx, object, metav1.UpdateOptions{})
-					case *corev1.ConfigMap:
-						_, err = actualClient.CoreV1().ConfigMaps(namespace.Name).Update(ctx, object, metav1.UpdateOptions{})
-					}
-
-					require.True(t, apierrors.IsConflict(err), "late real API publication must lose to the confirmed fence")
-					_, aborted, err := directBackend.readMultipartState(ctx, revision)
-					require.NoError(t, err)
-					assert.Equal(t, multipartPhaseAborted, aborted.Phase)
-					parts, err := directBackend.snapshotMultipartParts(ctx, aborted, namespace.Name)
-					require.NoError(t, err)
-					assert.Empty(t, parts)
-				default:
-					require.NoError(t, createErr)
-					assert.True(t, dropped.Load())
-
-					rel, err := restarted.GetRelease(ctx, rls.Name, 1)
-					require.NoError(t, err)
-					assert.Equal(t, rls.Config, rel.Config())
-				}
-
-				require.NoError(t, restarted.Delete(ctx, rls.Name, 1))
-			})
-		}
-	}
 }
 
 func TestMultipartKubernetesReadOnly(t *testing.T) {

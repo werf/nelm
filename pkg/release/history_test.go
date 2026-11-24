@@ -11,6 +11,7 @@ import (
 
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
 var _ ReleaseStorager = (*stubStorager)(nil)
@@ -47,10 +48,6 @@ func (s *stubStorager) ListLatestSummaries(ctx context.Context, opts ListLatestS
 
 func (s *stubStorager) ListRevisionSummaries(ctx context.Context, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error) {
 	return nil, nil
-}
-
-func (s *stubStorager) LoadRevision(ctx context.Context, revision Revision) (helmrel.Accessor, error) {
-	return s.GetRelease(ctx, revision.Name, revision.Version)
 }
 
 func (s *stubStorager) LoadRevisionSummary(ctx context.Context, revision Revision) (*ReleaseSummary, error) {
@@ -118,7 +115,7 @@ func TestHistoryFullUpdatePreservesPayloadChanges(t *testing.T) {
 	assert.Equal(t, rls.Config, full.Config())
 	s.client.ClearActions()
 	full.SetStatus(helmreleasecommon.StatusFailed)
-	require.NoError(t, history.UpdateReleaseState(ctx, full, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+	require.NoError(t, history.UpdateReleaseState(ctx, NewRevisionFromAccessor(full), revisionStateFromRelease(full.Releaser().(*helmrelease.Release)), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 
 	for _, action := range s.client.Actions() {
 		if action.GetVerb() == "get" {

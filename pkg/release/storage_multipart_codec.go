@@ -23,22 +23,20 @@ import (
 )
 
 const (
-	multipartAttempts            = 3
-	multipartChunkKey            = "chunk"
-	multipartGenerationLabel     = "werf.io/nelm-storage-generation"
-	multipartGroupLabel          = "werf.io/nelm-storage-group"
-	multipartHeadPhaseAnnotation = "werf.io/nelm-head-phase"
-	multipartHeadPhasePreparing  = "preparing"
-	multipartManifest            = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`
-	multipartMessage             = "This release uses Nelm multipart storage. Manage it with Nelm."
-	multipartObjectLimit         = 1 << 20
-	multipartOriginAnnotation    = "werf.io/nelm-release-origin"
-	multipartOwner               = "nelm"
-	multipartPhaseAborted        = "aborted"
-	multipartPhasePreparing      = "preparing"
-	multipartPhasePublished      = "published"
-	multipartRoleLabel           = "werf.io/nelm-storage-role"
-	multipartStateKey            = "state.json"
+	multipartChunkKey         = "chunk"
+	multipartGenerationLabel  = "werf.io/nelm-storage-generation"
+	multipartGroupLabel       = "werf.io/nelm-storage-group"
+	multipartManifest         = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`
+	multipartMessage          = "This release uses Nelm multipart storage. Manage it with Nelm."
+	multipartObjectLimit      = 1 << 20
+	multipartOriginAnnotation = "werf.io/nelm-release-origin"
+	multipartOwner            = "nelm"
+	multipartPhaseAborted     = "aborted"
+	multipartPhaseLabel       = "werf.io/nelm-storage-phase"
+	multipartPhasePreparing   = "preparing"
+	multipartPhasePublished   = "published"
+	multipartRoleLabel        = "werf.io/nelm-storage-role"
+	multipartStateKey         = "state.json"
 )
 
 var multipartGroups = []string{"resources", "config", "defaults", "archive"}
@@ -51,7 +49,7 @@ type RevisionState struct {
 	Description   string                   `json:"description,omitempty"`
 }
 
-type LoadRevisionDataOptions struct {
+type LoadRevisionOptions struct {
 	Archive   bool
 	Config    bool
 	Defaults  bool
@@ -67,7 +65,7 @@ type RevisionData struct {
 	Config           map[string]any
 	Defaults         map[string]any
 	Labels           map[string]string
-	Loaded           LoadRevisionDataOptions
+	Loaded           LoadRevisionOptions
 	Multipart        bool
 	Published        bool
 	Resources        *RevisionResources
@@ -90,19 +88,17 @@ type RevisionPatchFile struct {
 }
 
 type multipartState struct {
-	FormatVersion      string                    `json:"formatVersion"`
-	Name               string                    `json:"name"`
-	Namespace          string                    `json:"namespace"`
-	Revision           int                       `json:"revision"`
-	Info               RevisionState             `json:"info"`
-	ChartSummary       *ReleaseSummaryChart      `json:"chartSummary"`
-	Phase              string                    `json:"phase"`
-	Deleting           bool                      `json:"deleting"`
-	WriteFence         string                    `json:"writeFence"`
-	Groups             map[string]multipartGroup `json:"groups,omitempty"`
-	Predecessor        *multipartPredecessor     `json:"predecessor,omitempty"`
-	Deletion           *multipartDeletion        `json:"deletion,omitempty"`
-	PromotionCancelled bool                      `json:"promotionCancelled,omitempty"`
+	FormatVersion string                    `json:"formatVersion"`
+	Name          string                    `json:"name"`
+	Namespace     string                    `json:"namespace"`
+	Revision      int                       `json:"revision"`
+	Info          RevisionState             `json:"info"`
+	ChartSummary  *ReleaseSummaryChart      `json:"chartSummary"`
+	Phase         string                    `json:"phase"`
+	Deleting      bool                      `json:"deleting"`
+	WriteFence    string                    `json:"writeFence"`
+	Groups        map[string]multipartGroup `json:"groups,omitempty"`
+	Predecessor   *multipartPredecessor     `json:"predecessor,omitempty"`
 }
 
 func newMultipartState(rls *helmrelease.Release) *multipartState {
@@ -126,18 +122,6 @@ func newMultipartState(rls *helmrelease.Release) *multipartState {
 	return state
 }
 
-type multipartDeletion struct {
-	StateUID string                 `json:"stateUID"`
-	Cursor   string                 `json:"cursor,omitempty"`
-	Target   *multipartDeleteTarget `json:"target,omitempty"`
-}
-
-type multipartDeleteTarget struct {
-	Name            string `json:"name"`
-	UID             string `json:"uid"`
-	ResourceVersion string `json:"resourceVersion"`
-}
-
 type multipartPredecessor struct {
 	UID             string `json:"uid"`
 	ResourceVersion string `json:"resourceVersion"`
@@ -157,10 +141,9 @@ type multipartArchive struct {
 }
 
 type multipartOrigin struct {
-	Reservation bool   `json:"-"`
-	Name        string `json:"name"`
-	Namespace   string `json:"namespace"`
-	Revision    int    `json:"revision"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Revision  int    `json:"revision"`
 }
 
 func decodeMultipartState(obj *storedObject) (*multipartState, error) {
@@ -169,31 +152,8 @@ func decodeMultipartState(obj *storedObject) (*multipartState, error) {
 		return nil, fmt.Errorf("%w: decode multipart state %q: %w", ErrReleaseUndecodable, obj.Key, err)
 	}
 
-	if state.FormatVersion != "v1" || state.Name == "" || state.Namespace != obj.Namespace || state.Revision <= 0 || obj.Key != multipartStateName(state.Name, state.Revision) || obj.Labels[storageLabelOwner] != multipartOwner || obj.Labels[multipartRoleLabel] != "state" || obj.Labels[storageLabelName] != state.Name || obj.Labels[storageLabelVersion] != fmt.Sprint(state.Revision) || obj.Labels[storageLabelStatus] != state.Info.Status.String() {
+	if state.FormatVersion != "v1" || state.Name == "" || state.Namespace != obj.Namespace || state.Revision <= 0 || obj.Key != multipartStateName(state.Name, state.Revision) || obj.Labels[storageLabelOwner] != multipartOwner || obj.Labels[multipartRoleLabel] != "state" || obj.Labels[storageLabelName] != state.Name || obj.Labels[storageLabelVersion] != fmt.Sprint(state.Revision) || obj.Labels[storageLabelStatus] != state.Info.Status.String() || obj.Labels[multipartPhaseLabel] != state.Phase {
 		return nil, fmt.Errorf("%w: invalid identity or format of multipart state %q", ErrReleaseUndecodable, obj.Key)
-	}
-
-	if state.Deletion != nil && state.Deletion.StateUID != obj.UID {
-		return nil, fmt.Errorf("%w: deletion progress belongs to another state instance %q", ErrReleaseUndecodable, obj.Key)
-	}
-
-	if state.Deletion != nil && !state.Deleting {
-		return nil, fmt.Errorf("%w: deletion progress outside deletion in %q", ErrReleaseUndecodable, obj.Key)
-	}
-
-	if state.Deletion != nil && state.Deletion.Cursor != "" && !multipartDeletionName(&state, state.Deletion.Cursor) {
-		return nil, fmt.Errorf("%w: invalid deletion cursor in %q", ErrReleaseUndecodable, obj.Key)
-	}
-
-	if state.Deletion != nil && state.Deletion.Target != nil {
-		target := state.Deletion.Target
-		if !multipartDeletionName(&state, target.Name) || target.Name <= state.Deletion.Cursor || target.UID == "" || target.ResourceVersion == "" {
-			return nil, fmt.Errorf("%w: invalid deletion target in %q", ErrReleaseUndecodable, obj.Key)
-		}
-	}
-
-	if state.PromotionCancelled && (state.Predecessor == nil || state.Phase != multipartPhasePreparing) {
-		return nil, fmt.Errorf("%w: invalid promotion cancellation in %q", ErrReleaseUndecodable, obj.Key)
 	}
 
 	switch state.Phase {
@@ -354,14 +314,6 @@ func decodeMultipartOrigin(annotations map[string]string) (multipartOrigin, erro
 		return multipartOrigin{}, fmt.Errorf("%w: invalid multipart origin", ErrReleaseUndecodable)
 	}
 
-	if phase, found := annotations[multipartHeadPhaseAnnotation]; found {
-		if phase != multipartHeadPhasePreparing {
-			return multipartOrigin{}, fmt.Errorf("%w: unknown Helm head phase %q", ErrReleaseUndecodable, phase)
-		}
-
-		origin.Reservation = true
-	}
-
 	return origin, nil
 }
 
@@ -401,27 +353,9 @@ func multipartUserLabels(labels map[string]string) map[string]string {
 	delete(result, multipartRoleLabel)
 	delete(result, multipartGroupLabel)
 	delete(result, multipartGenerationLabel)
+	delete(result, multipartPhaseLabel)
 
 	return result
-}
-
-func newMultipartHeadReservation(stub *storedObject) (*storedObject, error) {
-	release, err := decodeRelease(stub.Body)
-	if err != nil {
-		return nil, fmt.Errorf("decode Helm projection for reservation: %w", err)
-	}
-
-	release.Chart.Metadata.Annotations[multipartHeadPhaseAnnotation] = multipartHeadPhasePreparing
-
-	body, err := encodeRelease(release)
-	if err != nil {
-		return nil, fmt.Errorf("encode Helm head reservation: %w", err)
-	}
-
-	reservation := *stub
-	reservation.Body, reservation.UID, reservation.ResourceVersion = body, "", ""
-
-	return &reservation, nil
 }
 
 func releaseFromRevisionState(state RevisionState) *helmrelease.Info {

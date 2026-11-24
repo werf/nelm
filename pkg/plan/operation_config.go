@@ -174,6 +174,8 @@ func (c *OperationConfigCreateRelease) IDHuman() string {
 }
 
 type OperationConfigUpdateRelease struct {
+	Revision release.Revision       `json:"-"`
+	State    *release.RevisionState `json:"-"`
 	// IgnoreNotFound makes a revision deleted meanwhile, e.g. pruned by the history limit when the new
 	// revision was created, not an error.
 	IgnoreNotFound         bool                      `json:"ignoreNotFound,omitempty"`
@@ -182,10 +184,18 @@ type OperationConfigUpdateRelease struct {
 }
 
 func (c *OperationConfigUpdateRelease) ID() string {
+	if c.State != nil {
+		return releaseID(c.Revision.Namespace, c.Revision.Name, c.Revision.Version)
+	}
+
 	return releaseID(c.Release.Accessor.Namespace(), c.Release.Accessor.Name(), c.Release.Accessor.Version())
 }
 
 func (c *OperationConfigUpdateRelease) IDHuman() string {
+	if c.State != nil {
+		return releaseIDHuman(c.Revision.Namespace, c.Revision.Name, c.Revision.Version)
+	}
+
 	return releaseIDHuman(c.Release.Accessor.Namespace(), c.Release.Accessor.Name(), c.Release.Accessor.Version())
 }
 

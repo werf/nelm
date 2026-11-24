@@ -181,14 +181,14 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 
 	log.Default.Debug(ctx, "Build release history")
 
-	maximumRevision, err := releaseStorage.RecoverRelease(ctx, releaseName, release.RecoverReleaseOptions{})
-	if err != nil {
-		return fmt.Errorf("recover release storage: %w", err)
-	}
-
 	history, err := release.BuildHistory(ctx, releaseName, releaseStorage)
 	if err != nil {
 		return fmt.Errorf("build release history: %w", err)
+	}
+
+	recoveringHistory, err := history.CheckMutation(ctx, opts.Revision)
+	if err != nil {
+		return fmt.Errorf("check release history: %w", err)
 	}
 
 	revisions := history.Revisions()
@@ -236,7 +236,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 	}
 
 	rollbackRelease := prevRelease
-	if rollbackRevision.Version != lastRevision.Version {
+	if rollbackRevision.Version != prevRelease.Version() {
 		rollbackRelease, err = history.Release(ctx, rollbackRevision.Version)
 		if err != nil {
 			return fmt.Errorf("get release revision to rollback to: %w", err)
@@ -246,7 +246,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 	var prevDeployedRelease helmrel.Accessor
 	if lastDeployedFound {
 		switch lastDeployedRevision.Version {
-		case lastRevision.Version:
+		case prevRelease.Version():
 			prevDeployedRelease = prevRelease
 		case rollbackRevision.Version:
 			prevDeployedRelease = rollbackRelease
@@ -258,7 +258,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 		}
 	}
 
-	newRevision := max(lastRevision.Version, maximumRevision) + 1
+	newRevision := lastRevision.Version + 1
 	prevReleaseFailed := lastRevision.Status == helmreleasestatus.StatusFailed.String()
 
 	deployType := common.DeployTypeRollback
@@ -330,11 +330,6 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 	}
 
 	log.Default.Debug(ctx, "Build resources")
-
-	lastDeployedOnlyResSpecs, err = buildMultipartDeleteOnlyResSpecs(ctx, history, releaseNamespace, append(append([]*spec.ResourceSpec{}, prevRelResSpecs...), newRelResSpecs...), lastDeployedOnlyResSpecs)
-	if err != nil {
-		return fmt.Errorf("build multipart cleanup resources: %w", err)
-	}
 
 	instResources, delResources, err := resource.BuildResources(ctx, deployType, releaseNamespace, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 		spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
@@ -425,14 +420,9 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 
 	releaseIsUpToDate := result.UpToDate
 
-	hasMultipartCleanup, err := planHasMultipartCleanup(ctx, history, releaseNamespace, newRelease, installPlan)
-	if err != nil {
-		return fmt.Errorf("check historical resource cleanup: %w", err)
-	}
+	installPlanIsUseless := !plan.PlanTriggersRelease(installPlan)
 
-	installPlanIsUseless := !plan.PlanTriggersRelease(installPlan) && !hasMultipartCleanup
-
-	if releaseIsUpToDate && installPlanIsUseless {
+	if releaseIsUpToDate && installPlanIsUseless && !recoveringHistory {
 		if opts.RollbackReportPath != "" {
 			if err := saveReport(opts.RollbackReportPath, &ReleaseReportV3{
 				APIVersion: "v3",
@@ -447,10 +437,6 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 
 		if !opts.NoShowNotes {
 			printNotes(ctx, newRelease.Notes())
-		}
-
-		if err := releaseStorage.PruneHistory(ctx, releaseName); err != nil {
-			return fmt.Errorf("prune release history after cleanup: %w", err)
 		}
 
 		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped rollback of release %q (namespace: %q): cluster resources already as desired", releaseName, releaseNamespace)))
@@ -581,10 +567,6 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 		allErrs.Add(criticalErrs, nonCriticalErrs)
 
 		return fmt.Errorf("failed rollback of release %q (namespace: %q): %w", releaseName, releaseNamespace, allErrs)
-	}
-
-	if err := releaseStorage.PruneHistory(ctx, releaseName); err != nil {
-		nonCriticalErrs.Add(fmt.Errorf("prune release history after cleanup: %w", err))
 	}
 
 	if nonCriticalErrs.HasErrors() {

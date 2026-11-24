@@ -151,54 +151,26 @@ func TestBuildReleaseInfos_FillsRevisionAndKeepsDeployedOnlySupersedes(t *testin
 	require.NotNil(t, infos[1].Release)
 }
 
-func TestBuildUninstallReleaseInfos_LoadsBodyOnlyForLastRevision(t *testing.T) {
-	revisions := []release.Revision{
-		{Name: "myrelease", Namespace: "test-ns", Version: 1, Status: helmreleasecommon.StatusSuperseded.String()},
-		{Name: "myrelease", Namespace: "test-ns", Version: 2, Status: helmreleasecommon.StatusDeployed.String()},
-	}
+func TestBuildUninstallReleaseInfos_RejectsMissingPublishedData(t *testing.T) {
+	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 2}}
+	_, err := BuildUninstallReleaseInfos(context.Background(), revisions, nil)
+	require.Error(t, err)
+	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Revision: revisions[0]})
+	require.Error(t, err)
+	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Published: true, Revision: release.Revision{Version: 1}})
+	require.Error(t, err)
+}
 
-	lastRel := newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusDeployed)
-
-	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, lastRel)
+func TestBuildUninstallReleaseInfos_UsesStateWithoutFullRelease(t *testing.T) {
+	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}, {Name: "myrelease", Namespace: "test-ns", Version: 3}}
+	data := &release.RevisionData{Revision: revisions[1], Published: true, State: release.RevisionState{Status: helmreleasecommon.StatusDeployed}}
+	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, data)
 	require.NoError(t, err)
-	require.Len(t, infos, 2)
-
+	require.Len(t, infos, 3)
 	assert.Equal(t, ReleaseTypeDelete, infos[0].Must)
-	assert.Equal(t, 1, infos[0].Revision.Version)
-	assert.Nil(t, infos[0].Release, "delete op needs no release body")
-
 	assert.Equal(t, ReleaseTypeUninstall, infos[1].Must)
-	assert.Equal(t, 2, infos[1].Revision.Version)
-	require.NotNil(t, infos[1].Release, "uninstall op copies and rewrites the release")
-}
-
-func TestBuildUninstallReleaseInfos_NoRevisions(t *testing.T) {
-	infos, err := BuildUninstallReleaseInfos(context.Background(), nil, nil)
-	require.NoError(t, err)
-	assert.Empty(t, infos)
-}
-
-func TestBuildUninstallReleaseInfos_RejectsMissingLastReleaseBody(t *testing.T) {
-	revisions := []release.Revision{
-		{Name: "myrelease", Namespace: "test-ns", Version: 2, Status: helmreleasecommon.StatusDeployed.String()},
-	}
-
-	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, nil)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no release body for the last revision 2")
-	assert.Nil(t, infos)
-}
-
-func TestBuildUninstallReleaseInfos_RejectsReleaseBodyOfWrongRevision(t *testing.T) {
-	revisions := []release.Revision{
-		{Name: "myrelease", Namespace: "test-ns", Version: 1, Status: helmreleasecommon.StatusSuperseded.String()},
-		{Name: "myrelease", Namespace: "test-ns", Version: 2, Status: helmreleasecommon.StatusDeployed.String()},
-	}
-
-	staleRel := newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusSuperseded)
-
-	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, staleRel)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "release body revision 1 does not match the last revision 2")
-	assert.Nil(t, infos)
+	assert.Equal(t, ReleaseTypeDelete, infos[2].Must)
+	assert.Nil(t, infos[1].Release)
+	require.NotNil(t, infos[1].State)
+	assert.Equal(t, data.State, *infos[1].State)
 }

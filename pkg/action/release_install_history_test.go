@@ -63,10 +63,6 @@ func (s *prunedRevisionStorager) ListRevisionSummaries(ctx context.Context, name
 	return nil, nil
 }
 
-func (s *prunedRevisionStorager) LoadRevision(ctx context.Context, revision release.Revision) (helmrel.Accessor, error) {
-	return s.GetRelease(ctx, revision.Name, revision.Version)
-}
-
 func (s *prunedRevisionStorager) LoadRevisionSummary(ctx context.Context, revision release.Revision) (*release.ReleaseSummary, error) {
 	return nil, errors.ErrUnsupported
 }

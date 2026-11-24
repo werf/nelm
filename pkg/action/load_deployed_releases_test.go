@@ -49,10 +49,6 @@ func (s *countingStorager) ListRevisionSummaries(ctx context.Context, name strin
 	return nil, nil
 }
 
-func (s *countingStorager) LoadRevision(ctx context.Context, revision release.Revision) (helmrel.Accessor, error) {
-	return s.GetRelease(ctx, revision.Name, revision.Version)
-}
-
 func (s *countingStorager) LoadRevisionSummary(ctx context.Context, revision release.Revision) (*release.ReleaseSummary, error) {
 	return nil, errors.ErrUnsupported
 }

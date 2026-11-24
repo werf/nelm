@@ -49,6 +49,7 @@ import (
 	helmaction "github.com/werf/nelm/v2/pkg/helm/pkg/action"
 	"github.com/werf/nelm/v2/pkg/helm/pkg/provenance"
 	"github.com/werf/nelm/v2/pkg/helm/pkg/registry"
+	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/legacy/progrep"
@@ -993,6 +994,23 @@ func newSecretValuesTypesChart(t *testing.T) string {
 	require.NoError(t, os.CopyFS(path, os.DirFS("testdata/secret-values-types/chart")))
 
 	return path
+}
+
+func newTestReleaseGetData(t *testing.T, accessor helmrelease.Accessor) *release.RevisionData {
+	t.Helper()
+
+	rls, err := release.ReleaserToV1Release(accessor.Releaser())
+	require.NoError(t, err)
+
+	return &release.RevisionData{
+		Revision:  release.Revision{Name: accessor.Name(), Namespace: accessor.Namespace(), Version: accessor.Version(), Status: accessor.Status(), Annotations: accessor.Annotations()},
+		State:     release.RevisionState{Status: rls.Info.Status, LastDeployed: accessor.DeployedAt()},
+		Chart:     &release.ReleaseSummaryChart{Name: rls.Chart.Name(), Version: rls.Chart.Metadata.Version, AppVersion: rls.Chart.Metadata.AppVersion},
+		Labels:    rls.Labels,
+		Loaded:    release.LoadRevisionOptions{Resources: true, Config: true, Defaults: true},
+		Resources: &release.RevisionResources{Manifest: rls.Manifest, Hooks: rls.Hooks, UnstoredManifest: rls.UnstoredManifest, Notes: rls.Info.Notes},
+		Config:    rls.Config, Defaults: rls.Chart.Values, Published: true,
+	}
 }
 
 func newTestReleaseSummary() *release.ReleaseSummary {

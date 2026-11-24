@@ -346,21 +346,19 @@ func (b *kubeStorageBackend) logicalRevisionObjects(ctx context.Context, namespa
 			continue
 		}
 
-		full, state, err := b.readMultipartState(ctx, revision)
-		if err != nil {
-			return nil, err
-		}
-
-		if state.Phase != multipartPhasePublished && state.Predecessor != nil {
-			continue
-		}
-
-		states[obj.Namespace+"/"+storageKey(revision.Name, revision.Version)] = full
+		states[obj.Namespace+"/"+storageKey(revision.Name, revision.Version)] = obj
 	}
 
 	result := make([]*storedObject, 0, len(heads)+len(states))
 	for _, obj := range heads {
-		if _, found := states[obj.Namespace+"/"+obj.Key]; !found {
+		if state, found := states[obj.Namespace+"/"+obj.Key]; found {
+			if state.Labels[multipartPhaseLabel] == multipartPhasePreparing {
+				result = append(result, obj)
+				delete(states, obj.Namespace+"/"+obj.Key)
+			} else {
+				state.head = obj
+			}
+		} else {
 			result = append(result, obj)
 		}
 	}
@@ -379,12 +377,19 @@ func (b *kubeStorageBackend) summarizeLogicalObject(ctx context.Context, obj *st
 	}
 
 	if revision.Multipart {
+		if obj.Body == nil {
+			obj, err = b.get(ctx, obj.Namespace, obj.Key)
+			if err != nil {
+				return RevisionSummary{Revision: revision, DecodeErr: err}
+			}
+		}
+
 		state, err := decodeMultipartState(obj)
 		if err != nil {
 			return RevisionSummary{Revision: revision, DecodeErr: err}
 		}
 
-		b.warnMultipartHead(ctx, state, obj)
+		revision.StoragePhase, revision.PayloadAbsent, revision.Deleting = state.Phase, state.Phase != multipartPhasePublished, state.Deleting
 
 		return RevisionSummary{
 			Revision: revision,
@@ -419,22 +424,17 @@ func (b *kubeStorageBackend) summarizeLogicalObject(ctx context.Context, obj *st
 
 func logicalObjectRevision(obj *storedObject) (Revision, bool, error) {
 	if obj.Labels[storageLabelOwner] != multipartOwner {
-		return revisionFromStoredObject(obj)
+		revision, ok, err := revisionFromStoredObject(obj)
+
+		return revision, ok, err
 	}
 
 	revision, isState, err := multipartObjectRevision(obj)
-	if err != nil || !isState {
-		return revision, false, err
+	if obj.head != nil {
+		revision.HeadStatus = obj.head.Labels[storageLabelStatus]
 	}
 
-	state, err := decodeMultipartState(obj)
-	if err != nil {
-		return Revision{}, false, err
-	}
-
-	revision.StoragePhase, revision.PayloadAbsent, revision.Deleting = state.Phase, state.Phase != multipartPhasePublished, state.Deleting
-
-	return revision, true, nil
+	return revision, isState, err
 }
 
 func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {
@@ -458,6 +458,13 @@ func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {
 		Multipart:   true,
 	}
 	if obj.Labels[multipartRoleLabel] == "state" && obj.Key == multipartStateName(name, version) {
+		phase := obj.Labels[multipartPhaseLabel]
+		if phase != multipartPhasePreparing && phase != multipartPhasePublished && phase != multipartPhaseAborted {
+			return Revision{}, false, fmt.Errorf("invalid multipart state phase on %q", obj.Key)
+		}
+
+		revision.StoragePhase, revision.PayloadAbsent = phase, phase != multipartPhasePublished
+
 		return revision, true, nil
 	}
 

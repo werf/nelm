@@ -10,6 +10,8 @@ import (
 	"github.com/samber/lo"
 
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
+	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+	"github.com/werf/nelm/v2/pkg/log"
 )
 
 var _ Historier = (*History)(nil)
@@ -19,7 +21,7 @@ type UpdateReleaseStateOptions = UpdateReleaseOptions
 type Historier interface {
 	CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	UpdateRelease(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseOptions) error
-	UpdateReleaseState(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseStateOptions) error
+	UpdateReleaseState(ctx context.Context, revision Revision, state RevisionState, opts UpdateReleaseStateOptions) error
 	DeleteRelease(ctx context.Context, name string, revision int) error
 }
 
@@ -36,6 +38,35 @@ type History struct {
 	updateLock  sync.Mutex
 }
 
+// CheckMutation returns whether a recovery rollback must publish a native revision, even
+// when its resources already match the cluster. Other mutations reject that history.
+func (h *History) CheckMutation(ctx context.Context, rollbackRevision int) (bool, error) {
+	multipartSeen, externalSuccess, recoveryRevision := false, false, 0
+	for _, revision := range h.Revisions() {
+		multipartSeen = multipartSeen || revision.Multipart
+		if revision.HeadStatus == helmreleasecommon.StatusUninstalling.String() && revision.Status != revision.HeadStatus {
+			log.Default.Warn(ctx, "Release %q revision %d: ignored an unsuccessful Helm uninstall; using saved Nelm state", revision.Name, revision.Version)
+		}
+
+		success := revision.Status == helmreleasecommon.StatusDeployed.String() || revision.Status == helmreleasecommon.StatusSuperseded.String()
+		if !success {
+			continue
+		}
+
+		if revision.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 || revision.Multipart {
+			recoveryRevision, externalSuccess = revision.Version, false
+		} else if multipartSeen {
+			externalSuccess = true
+		}
+	}
+
+	if externalSuccess && (rollbackRevision == 0 || rollbackRevision != recoveryRevision) {
+		return false, fmt.Errorf("release %q has successful external revisions after Nelm multipart storage; automatic reconciliation is unsupported; use Nelm to roll back explicitly to revision %d and inspect cluster resources", h.releaseName, recoveryRevision)
+	}
+
+	return externalSuccess, nil
+}
+
 func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
@@ -49,7 +80,15 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 		return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), err)
 	}
 
-	h.revisions = append(h.revisions, NewRevisionFromAccessor(rel))
+	revisions, err := h.storage.Revisions(context.WithoutCancel(ctx), rel.Name())
+	if err != nil {
+		return fmt.Errorf("refresh release history: %w", err)
+	}
+
+	h.revisions = revisions
+	if _, found := lo.Find(h.revisions, func(r Revision) bool { return r.Version == rel.Version() }); !found {
+		h.revisions = append(h.revisions, NewRevisionFromAccessor(rel))
+	}
 
 	return nil
 }
@@ -74,8 +113,8 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	return nil
 }
 
-func (h *History) LoadRevisionData(ctx context.Context, revision Revision, opts LoadRevisionDataOptions) (*RevisionData, error) {
-	data, err := h.storage.LoadRevisionData(ctx, revision, opts)
+func (h *History) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+	data, err := h.storage.LoadRevision(ctx, revision, opts)
 	if err != nil {
 		return nil, fmt.Errorf("load revision data: %w", err)
 	}
@@ -100,14 +139,6 @@ func (h *History) Revisions() []Revision {
 }
 
 func (h *History) UpdateRelease(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseOptions) error {
-	return h.updateRelease(ctx, rel, opts, false)
-}
-
-func (h *History) UpdateReleaseState(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseStateOptions) error {
-	return h.updateRelease(ctx, rel, opts, true)
-}
-
-func (h *History) updateRelease(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseOptions, stateOnly bool) error {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
@@ -117,34 +148,42 @@ func (h *History) updateRelease(ctx context.Context, rel helmrel.Accessor, opts 
 		rel.SetLastDeployed(now)
 	}
 
-	var writeErr error
-	if stateOnly {
-		rls, err := ReleaserToV1Release(rel.Releaser())
-		if err != nil {
-			return fmt.Errorf("prepare release state: %w", err)
-		}
-
-		writeErr = h.storage.UpdateRevisionState(context.WithoutCancel(ctx), NewRevisionFromAccessor(rel), revisionStateFromRelease(rls))
-	} else {
-		writeErr = h.storage.Update(context.WithoutCancel(ctx), rel)
+	if err := h.storage.Update(context.WithoutCancel(ctx), rel); err != nil {
+		return fmt.Errorf("update release: %w", err)
 	}
 
-	if writeErr != nil {
-		return fmt.Errorf("update release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), writeErr)
+	revisions, err := h.storage.Revisions(context.WithoutCancel(ctx), h.releaseName)
+	if err != nil {
+		return fmt.Errorf("refresh release history: %w", err)
 	}
 
-	_, i, found := lo.FindIndexOf(h.revisions, func(existing Revision) bool {
-		return existing.Version == rel.Version()
-	})
-	if !found {
-		return fmt.Errorf("release %q (namespace: %q, revision: %d) not found in history", rel.Name(), rel.Namespace(), rel.Version())
-	}
-
-	updated := NewRevisionFromAccessor(rel)
-	updated.Multipart, updated.StoragePhase = h.revisions[i].Multipart, h.revisions[i].StoragePhase
-	h.revisions[i] = updated
+	h.revisions = revisions
 
 	return nil
+}
+
+func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, state RevisionState, opts UpdateReleaseStateOptions) error {
+	h.updateLock.Lock()
+	defer h.updateLock.Unlock()
+
+	if !opts.KeepDeployedTimestamps {
+		state.FirstDeployed = time.Now()
+		state.LastDeployed = state.FirstDeployed
+	}
+
+	if err := h.storage.UpdateRevisionState(context.WithoutCancel(ctx), revision, state); err != nil {
+		return fmt.Errorf("update release state: %w", err)
+	}
+
+	for i := range h.revisions {
+		if h.revisions[i].Version == revision.Version {
+			h.revisions[i].Status = state.Status.String()
+
+			return nil
+		}
+	}
+
+	return fmt.Errorf("revision %d not found in release history", revision.Version)
 }
 
 func BuildHistory(ctx context.Context, releaseName string, historyStorage ReleaseStorager) (*History, error) {

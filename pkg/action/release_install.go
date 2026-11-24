@@ -347,9 +347,8 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, re
 	}
 
 	releaseStorage, err := release.NewReleaseStorage(ctx, releaseNamespace, opts.ReleaseStorageDriver, clientFactory, release.ReleaseStorageOptions{
-		HistoryLimit:        opts.ReleaseHistoryLimit,
-		DeferHistoryPruning: usePlan,
-		SQLConnection:       opts.ReleaseStorageSQLConnection,
+		HistoryLimit:  opts.ReleaseHistoryLimit,
+		SQLConnection: opts.ReleaseStorageSQLConnection,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("construct release storage: %w", err)
@@ -380,14 +379,13 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, re
 
 	log.Default.Debug(ctx, "Build release history")
 
-	maximumRevision, err := releaseStorage.RecoverRelease(ctx, releaseName, release.RecoverReleaseOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("recover release storage: %w", err)
-	}
-
 	history, err := release.BuildHistory(ctx, releaseName, releaseStorage)
 	if err != nil {
 		return nil, fmt.Errorf("build release history: %w", err)
+	}
+
+	if _, err := history.CheckMutation(ctx, 0); err != nil {
+		return nil, fmt.Errorf("check release history: %w", err)
 	}
 
 	revisions := history.Revisions()
@@ -398,7 +396,6 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, re
 	}
 
 	newRevision, deployType := resolveDeployState(revisions)
-	newRevision = max(newRevision, maximumRevision+1)
 
 	var prevDeployedRelease helmrel.Accessor
 	if lastDeployedRevision, found := lo.Last(release.DeployedRevisions(revisions)); found {
@@ -635,11 +632,6 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, re
 
 		log.Default.Debug(ctx, "Build resources")
 
-		lastDeployedOnlyResSpecs, err = buildMultipartDeleteOnlyResSpecs(ctx, history, releaseNamespace, append(append([]*spec.ResourceSpec{}, prevRelResSpecs...), newRelResSpecs...), lastDeployedOnlyResSpecs)
-		if err != nil {
-			return nil, fmt.Errorf("build multipart cleanup resources: %w", err)
-		}
-
 		instResources, delResources, err := resource.BuildResources(ctx, deployType, releaseNamespace, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 			spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
 			spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
@@ -741,12 +733,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, re
 
 	releaseIsUpToDate := result.UpToDate
 
-	hasMultipartCleanup, err := planHasMultipartCleanup(ctx, history, releaseNamespace, newRelease, installPlan)
-	if err != nil {
-		return nil, fmt.Errorf("check historical resource cleanup: %w", err)
-	}
-
-	installPlanIsUseless := !plan.PlanTriggersRelease(installPlan) && !hasMultipartCleanup
+	installPlanIsUseless := !plan.PlanTriggersRelease(installPlan)
 
 	if phaseReporter != nil {
 		phaseReporter.ReportPhase(ctx, progrep.PhaseKindExecuting, plan.ReportPhaseOptions{})
@@ -774,10 +761,6 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, re
 				UntouchedResourcesOnly: true,
 			})
 			reporter.ReportCheckpoint(ctx)
-		}
-
-		if err := releaseStorage.PruneHistory(ctx, releaseName); err != nil {
-			return nil, fmt.Errorf("prune release history after cleanup: %w", err)
 		}
 
 		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped release %q (namespace: %q): cluster resources already as desired", releaseName, releaseNamespace)))
@@ -933,10 +916,6 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, re
 		allErrs.Add(criticalErrs, nonCriticalErrs)
 
 		return nil, fmt.Errorf("failed release %q (namespace: %q): %w", releaseName, releaseNamespace, allErrs)
-	}
-
-	if err := releaseStorage.PruneHistory(ctx, releaseName); err != nil {
-		nonCriticalErrs.Add(fmt.Errorf("prune release history after cleanup: %w", err))
 	}
 
 	installResult := newReleaseInstallResult(releaseName, releaseNamespace, newRelease.Version(), helmreleasestatus.StatusDeployed, instResInfos)
@@ -1168,16 +1147,10 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 
 	log.Default.Debug(ctx, "Build resources")
 
-	cleanupResSpecs, err := buildMultipartDeleteOnlyResSpecs(ctx, history, releaseNamespace, append(append([]*spec.ResourceSpec{}, failedRelResSpecs...), newRelResSpecs...), nil)
-	if err != nil {
-		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("build multipart cleanup resources: %w", err))
-	}
-
 	instResources, delResources, err := resource.BuildResources(ctx, common.DeployTypeRollback, releaseNamespace, failedRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 		spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
 		spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
 	}, resource.BuildResourcesOptions{
-		DeleteOnlyResSpecs:       cleanupResSpecs,
 		DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
 		NoPodLogs:                opts.NoPodLogs,
 	})

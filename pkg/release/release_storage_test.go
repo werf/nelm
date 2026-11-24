@@ -398,10 +398,10 @@ func TestReleaseStorage_LatestRevisionsSameNameInManyNamespaces(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf("ns-%02d", i), revision.Namespace)
 		assert.Equal(t, 3, revision.Version)
 
-		rel, err := s.storage.LoadRevision(ctx, revision)
+		rel, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
 		require.NoError(t, err)
-		assert.Equal(t, revision.Namespace, rel.Namespace())
-		assert.Equal(t, 3, rel.Version())
+		assert.Equal(t, revision.Namespace, rel.Revision.Namespace)
+		assert.Equal(t, 3, rel.Revision.Version)
 	}
 
 	headReads := 0

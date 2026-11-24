@@ -18,8 +18,6 @@ import (
 	"github.com/werf/kubedog/pkg/dyntracker/statestore"
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/nelm/v2/pkg/common"
-	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/legacy/progrep"
@@ -231,13 +229,13 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build release history")
 
-		if _, err := releaseStorage.RecoverRelease(ctx, releaseName, release.RecoverReleaseOptions{Deleting: true}); err != nil {
-			return fmt.Errorf("recover release storage: %w", err)
-		}
-
 		history, err := release.BuildHistory(ctx, releaseName, releaseStorage)
 		if err != nil {
 			return fmt.Errorf("build release history: %w", err)
+		}
+
+		if _, err := history.CheckMutation(ctx, 0); err != nil {
+			return fmt.Errorf("check release history: %w", err)
 		}
 
 		revisions := history.Revisions()
@@ -247,12 +245,10 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return nil
 		}
 
-		lastRevision, _ := lo.Last(revisions)
-
-		prevRelease, projection, publishedFound, err := loadUninstallRevision(ctx, history, revisions)
+		projection, publishedFound, err := loadUninstallRevision(ctx, history, revisions)
 		if err != nil {
 			if stderrors.Is(err, release.ErrReleaseUndecodable) {
-				return fmt.Errorf("get last release: %w; the resources of this revision cannot be determined, so nothing was deleted — remove the storage object of revision %d by hand and rerun", err, lastRevision.Version)
+				return fmt.Errorf("get last release: %w; its resources cannot be determined; check the stored revision before retrying", err)
 			}
 
 			return fmt.Errorf("get last release: %w", err)
@@ -268,17 +264,13 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return nil
 		}
 
-		previousRevision := release.Revision{}
-		if projection != nil {
-			previousRevision = projection.Revision
-		} else {
-			previousRevision = release.NewRevisionFromAccessor(prevRelease)
-		}
+		previousRevision := projection.Revision
 
-		var prevDeployedRelease helmrel.Accessor
-		if lastDeployedRevision, found := lo.Last(release.DeployedRevisions(revisions)); found && !lastDeployedRevision.Multipart && lastDeployedRevision.Version != previousRevision.Version {
-			if prevDeployedRelease, err = history.Release(ctx, lastDeployedRevision.Version); err != nil {
-				return fmt.Errorf("get last deployed release: %w", err)
+		var lastDeployedData *release.RevisionData
+		if revision, found := lo.Last(release.DeployedRevisions(revisions)); found && revision.Version != previousRevision.Version {
+			lastDeployedData, err = history.LoadRevision(ctx, revision, release.LoadRevisionOptions{Resources: true})
+			if err != nil {
+				return fmt.Errorf("load last deployed resources: %w", err)
 			}
 		}
 
@@ -287,30 +279,20 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Convert previous release to resource specs")
 
-		var prevRelResSpecs []*spec.ResourceSpec
-		if projection != nil {
-			prevRelResSpecs, err = revisionDataResourceSpecs(ctx, projection, releaseNamespace)
-		} else {
-			prevRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
-		}
-
+		prevRelResSpecs, err := revisionDataResourceSpecs(ctx, projection, releaseNamespace)
 		if err != nil {
-			return fmt.Errorf("convert previous release to resource specs: %w", err)
+			return fmt.Errorf("convert previous resources: %w", err)
 		}
-
-		log.Default.Debug(ctx, "Build last deployed only resource specs")
 
 		var lastDeployedOnlyResSpecs []*spec.ResourceSpec
-		if prevDeployedRelease != nil {
-			if projection != nil {
-				lastDeployedOnlyResSpecs, err = release.ReleaseToResourceSpecs(ctx, prevDeployedRelease, releaseNamespace)
-			} else {
-				lastDeployedOnlyResSpecs, err = buildLastDeployedOnlyResSpecs(ctx, prevRelease, prevRelResSpecs, prevDeployedRelease, releaseNamespace)
+		if lastDeployedData != nil {
+			specs, err := revisionDataResourceSpecs(ctx, lastDeployedData, releaseNamespace)
+			if err != nil {
+				return fmt.Errorf("convert last deployed resources: %w", err)
 			}
-		}
 
-		if err != nil {
-			return fmt.Errorf("build last deployed only resource specs: %w", err)
+			seen := lo.SliceToMap(prevRelResSpecs, func(s *spec.ResourceSpec) (string, bool) { return s.ID(), true })
+			lastDeployedOnlyResSpecs = lo.Filter(specs, func(s *spec.ResourceSpec, _ int) bool { return !seen[s.ID()] })
 		}
 
 		patchers := []spec.ResourcePatcher{
@@ -323,11 +305,6 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build resources")
 
-		lastDeployedOnlyResSpecs, err = buildMultipartDeleteOnlyResSpecs(ctx, history, releaseNamespace, prevRelResSpecs, lastDeployedOnlyResSpecs)
-		if err != nil {
-			return fmt.Errorf("build multipart cleanup resources: %w", err)
-		}
-
 		instResources, delResources, err := resource.BuildResources(ctx, deployType, releaseNamespace, prevRelResSpecs, nil, patchers, resource.BuildResourcesOptions{
 			DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
 			DeleteOnlyResSpecs:       lastDeployedOnlyResSpecs,
@@ -339,18 +316,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build resource infos")
 
-		var patches spec.CompiledPatches
-		if projection != nil {
-			patches, err = resolveSavedDiffPatches(ctx, projection.Resources, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches)
-		} else {
-			uninstallChart, accessErr := helmchart.NewAccessor(prevRelease.Chart())
-			if accessErr != nil {
-				return fmt.Errorf("access chart of previous release: %w", accessErr)
-			}
-
-			patches, err = resolveDiffPatches(uninstallChart, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches)
-		}
-
+		patches, err := resolveSavedDiffPatches(ctx, projection.Resources, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches)
 		if err != nil {
 			return fmt.Errorf("resolve patches: %w", err)
 		}
@@ -381,16 +347,9 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build release infos")
 
-		var relInfos []*plan.ReleaseInfo
-		if projection != nil {
-			for _, revision := range revisions {
-				relInfos = append(relInfos, &plan.ReleaseInfo{Revision: revision, Must: plan.ReleaseTypeDelete})
-			}
-		} else {
-			relInfos, err = plan.BuildUninstallReleaseInfos(ctx, lo.Filter(revisions, func(rev release.Revision, _ int) bool { return rev.Version <= previousRevision.Version }), prevRelease)
-			if err != nil {
-				return fmt.Errorf("build release infos: %w", err)
-			}
+		relInfos, err := plan.BuildUninstallReleaseInfos(ctx, revisions, projection)
+		if err != nil {
+			return fmt.Errorf("build release infos: %w", err)
 		}
 
 		log.Default.Debug(ctx, "Build delete plan")
@@ -407,16 +366,6 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 		if opts.UninstallGraphPath != "" {
 			if err := savePlanAsDot(deletePlan, opts.UninstallGraphPath); err != nil {
 				return fmt.Errorf("save release delete graph: %w", err)
-			}
-		}
-
-		if projection != nil {
-			now := time.Now()
-			projection.State.Status = helmreleasestatus.StatusUninstalling
-
-			projection.State.FirstDeployed, projection.State.LastDeployed = now, now
-			if err := releaseStorage.UpdateRevisionState(context.WithoutCancel(ctx), previousRevision, projection.State); err != nil {
-				return fmt.Errorf("mark multipart release uninstalling: %w", err)
 			}
 		}
 
@@ -473,16 +422,6 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 				TrackingOptions:        opts.TrackingOptions,
 				NetworkParallelism:     opts.NetworkParallelism,
 			})
-
-			if projection != nil {
-				now := time.Now()
-				projection.State.Status = helmreleasestatus.StatusFailed
-
-				projection.State.FirstDeployed, projection.State.LastDeployed = now, now
-				if err := releaseStorage.UpdateRevisionState(context.WithoutCancel(ctx), previousRevision, projection.State); err != nil && !stderrors.Is(err, release.ErrReleaseNotFound) {
-					nonCriticalErrs.Add(fmt.Errorf("mark multipart uninstall failed: %w", err))
-				}
-			}
 
 			criticalErrs.Add(critErrs)
 			nonCriticalErrs.Add(nonCritErrs)
@@ -543,14 +482,6 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			allErrs.Add(criticalErrs, nonCriticalErrs)
 
 			return fmt.Errorf("uninstall failed for release %q (namespace: %q): %w", releaseName, releaseNamespace, allErrs)
-		}
-
-		for _, revision := range revisions {
-			if projection == nil && revision.Version > previousRevision.Version {
-				if err := history.DeleteRelease(ctx, releaseName, revision.Version); err != nil {
-					nonCriticalErrs.Add(err)
-				}
-			}
 		}
 
 		if nonCriticalErrs.HasErrors() {

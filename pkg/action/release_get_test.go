@@ -57,7 +57,7 @@ metadata:
 	})
 	require.NoError(t, err)
 
-	result, err := buildReleaseGetResult(ctx, relAccessor, "ns")
+	result, err := buildReleaseGetProjectionResult(ctx, newTestReleaseGetData(t, relAccessor), "ns")
 	require.NoError(t, err)
 	require.NotNil(t, result.Release)
 	assert.Equal(t, "v3", result.APIVersion)
@@ -139,7 +139,7 @@ func TestBuildReleaseGetResultDeployedAt(t *testing.T) {
 					accessor, err := helmrelease.NewAccessor(releaseCase.newRelease())
 					require.NoError(t, err)
 					accessor.SetLastDeployed(deployedAt)
-					result, err := buildReleaseGetResult(ctx, accessor, "ns")
+					result, err := buildReleaseGetProjectionResult(ctx, newTestReleaseGetData(t, accessor), "ns")
 					require.NoError(t, err)
 					require.NotNil(t, result.Release.DeployedAt)
 					assert.Equal(t, deployedAt.String(), result.Release.DeployedAt.Human)

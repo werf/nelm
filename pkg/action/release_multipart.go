@@ -8,106 +8,9 @@ import (
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/log"
-	"github.com/werf/nelm/v2/pkg/plan"
 	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
-
-func buildMultipartDeleteOnlyResSpecs(ctx context.Context, history *release.History, namespace string, excluded, existing []*spec.ResourceSpec) ([]*spec.ResourceSpec, error) {
-	seen := map[string]bool{}
-	for _, resource := range excluded {
-		seen[resource.ID()] = true
-	}
-
-	var result []*spec.ResourceSpec
-	for _, candidate := range existing {
-		if seen[candidate.ID()] {
-			continue
-		}
-
-		seen[candidate.ID()] = true
-		result = append(result, candidate)
-	}
-
-	revisions := history.Revisions()
-	for index := len(revisions) - 1; index >= 0; index-- {
-		revision := revisions[index]
-		if !revision.Multipart || revision.PayloadAbsent || revision.Deleting {
-			continue
-		}
-
-		data, err := history.LoadRevisionData(ctx, revision, release.LoadRevisionDataOptions{Resources: true})
-		if err != nil {
-			return nil, fmt.Errorf("load historical resources of revision %d: %w", revision.Version, err)
-		}
-
-		specs, err := revisionDataResourceSpecs(ctx, data, namespace)
-		if err != nil {
-			return nil, fmt.Errorf("convert historical resources: %w", err)
-		}
-
-		for _, resource := range specs {
-			if seen[resource.ID()] {
-				continue
-			}
-
-			seen[resource.ID()] = true
-			result = append(result, resource)
-		}
-	}
-
-	return result, nil
-}
-
-func planHasMultipartCleanup(ctx context.Context, history *release.History, namespace string, target helmrel.Accessor, installPlan *plan.Plan) (bool, error) {
-	deleteIDs := map[string]bool{}
-	for _, operation := range installPlan.Operations() {
-		if operation.Type == plan.OperationTypeDelete {
-			deleteIDs[operation.Config.(*plan.OperationConfigDelete).ResourceMeta.ID()] = true
-		}
-	}
-
-	if len(deleteIDs) == 0 {
-		return false, nil
-	}
-
-	targetSpecs, err := release.ReleaseToResourceSpecs(ctx, target, namespace)
-	if err != nil {
-		return false, fmt.Errorf("read cleanup target resources: %w", err)
-	}
-
-	for _, resource := range targetSpecs {
-		delete(deleteIDs, resource.ID())
-	}
-
-	if len(deleteIDs) == 0 {
-		return false, nil
-	}
-
-	for _, revision := range history.Revisions() {
-		if !revision.Multipart || revision.PayloadAbsent || revision.Deleting {
-			continue
-		}
-
-		data, err := history.LoadRevisionData(ctx, revision, release.LoadRevisionDataOptions{Resources: true})
-		if err != nil {
-			return false, fmt.Errorf("load historical cleanup resources: %w", err)
-		}
-
-		specs, err := revisionDataResourceSpecs(ctx, data, namespace)
-		if err != nil {
-			return false, err
-		}
-
-		for _, resource := range specs {
-			if deleteIDs[resource.ID()] {
-				return true, nil
-			}
-		}
-	}
-
-	return false, nil
-}
 
 func loadPreviousPublishedRelease(ctx context.Context, history *release.History, revisions []release.Revision) (helmrel.Accessor, bool, error) {
 	for index := len(revisions) - 1; index >= 0; index-- {
@@ -135,36 +38,24 @@ func loadPreviousPublishedRelease(ctx context.Context, history *release.History,
 	return nil, false, nil
 }
 
-func loadUninstallRevision(ctx context.Context, history *release.History, revisions []release.Revision) (helmrel.Accessor, *release.RevisionData, bool, error) {
+func loadUninstallRevision(ctx context.Context, history *release.History, revisions []release.Revision) (*release.RevisionData, bool, error) {
 	for index := len(revisions) - 1; index >= 0; index-- {
 		revision := revisions[index]
-		if revision.PayloadAbsent || revision.Deleting {
-			continue
-		}
 
-		if revision.Multipart {
-			data, err := history.LoadRevisionData(ctx, revision, release.LoadRevisionDataOptions{Resources: true})
-			if err != nil {
-				return nil, nil, false, fmt.Errorf("load uninstall data: %w", err)
-			}
-
-			return nil, data, true, nil
-		}
-
-		rel, err := history.Release(ctx, revision.Version)
+		data, err := history.LoadRevision(ctx, revision, release.LoadRevisionOptions{Resources: true})
 		if errors.Is(err, release.ErrRevisionUnpublished) {
-			revisions[index].PayloadAbsent = true
+			log.Default.Warn(ctx, "Skipped revision %d of release %q without its own published payload", revision.Version, revision.Name)
 			continue
 		}
 
 		if err != nil {
-			return nil, nil, false, fmt.Errorf("load uninstall release: %w", err)
+			return nil, false, fmt.Errorf("load uninstall data: %w", err)
 		}
 
-		return rel, nil, true, nil
+		return data, true, nil
 	}
 
-	return nil, nil, false, nil
+	return nil, false, nil
 }
 
 func resolveSavedDiffPatches(ctx context.Context, resources *release.RevisionResources, defaultDisable bool, files []string, legacy spec.Patches) (spec.CompiledPatches, error) {

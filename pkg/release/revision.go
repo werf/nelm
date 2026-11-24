@@ -11,6 +11,7 @@ import (
 )
 
 type Revision struct {
+	HeadStatus    string `json:"-"`
 	Multipart     bool   `json:"multipart,omitempty"`
 	StoragePhase  string `json:"storagePhase,omitempty"`
 	PayloadAbsent bool   `json:"payloadAbsent,omitempty"`

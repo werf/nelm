@@ -3,6 +3,7 @@ package action
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,7 +29,82 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/werf/nelm/v2/pkg/common"
+	"github.com/werf/nelm/v2/pkg/kube"
+	"github.com/werf/nelm/v2/pkg/release"
 )
+
+func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
+	kubeconfig := os.Getenv("NELM_MULTIPART_KUBECONFIG")
+	if kubeconfig == "" {
+		t.Skip("NELM_MULTIPART_KUBECONFIG is not set")
+	}
+
+	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	require.NoError(t, err)
+	client, err := kubernetes.NewForConfig(config)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	for _, backend := range []string{"secret", "configmap"} {
+		t.Run(backend, func(t *testing.T) {
+			namespace, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-rescue-"}}, metav1.CreateOptions{})
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				require.NoError(t, client.CoreV1().Namespaces().Delete(ctx, namespace.Name, metav1.DeleteOptions{}))
+			})
+
+			connection := common.KubeConnectionOptions{KubeConfigPaths: []string{kubeconfig}}
+			chart := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte("apiVersion: v2\nname: app\nversion: 0.1.0\n"), 0o600))
+
+			payload := make([]byte, 1600000)
+			_, err = rand.NewChaCha8([32]byte{42}).Read(payload)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(chart, "payload.bin"), payload, 0o600))
+			actionCtx := newStuckRevisionContext(t)
+			installOptions := ReleaseInstallOptions{Chart: chart, KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, NoCreateNamespace: true, NoShowNotes: true, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, TempDirPath: t.TempDir()}
+			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
+			require.NoError(t, err)
+			kc, err := kube.NewKubeConfig(ctx, kube.KubeConfigOptions{KubeConnectionOptions: connection, KubeContextNamespace: namespace.Name})
+			require.NoError(t, err)
+			factory, err := kube.NewClientFactory(ctx, kc)
+			require.NoError(t, err)
+			storage, err := release.NewReleaseStorage(ctx, namespace.Name, backend, factory, release.ReleaseStorageOptions{})
+			require.NoError(t, err)
+			source, err := storage.GetRelease(ctx, "probe", 1)
+			require.NoError(t, err)
+			foreign, err := release.ReleaserToV1Release(source.Releaser())
+			require.NoError(t, err)
+
+			foreign.Version = 2
+			foreign.Chart.Files, foreign.Chart.Templates = nil, nil
+			body, err := json.Marshal(foreign)
+			require.NoError(t, err)
+
+			encoded := base64.StdEncoding.EncodeToString(body)
+
+			meta := metav1.ObjectMeta{Name: "sh.helm.release.v1.probe.v2", Namespace: namespace.Name, Labels: map[string]string{"owner": "helm", "name": "probe", "version": "2", "status": "deployed"}}
+			if backend == "secret" {
+				_, err = client.CoreV1().Secrets(namespace.Name).Create(ctx, &corev1.Secret{ObjectMeta: meta, Type: "helm.sh/release.v1", Data: map[string][]byte{"release": []byte(encoded)}}, metav1.CreateOptions{})
+			} else {
+				_, err = client.CoreV1().ConfigMaps(namespace.Name).Create(ctx, &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"release": encoded}}, metav1.CreateOptions{})
+			}
+
+			require.NoError(t, err)
+			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
+			require.ErrorContains(t, err, "automatic reconciliation is unsupported")
+			require.NoError(t, ReleaseRollback(actionCtx, "probe", namespace.Name, ReleaseRollbackOptions{Revision: 1, KubeConnectionOptions: connection, ReleaseStorageDriver: backend, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, TempDirPath: t.TempDir()}))
+
+			latest, err := storage.GetRelease(ctx, "probe", 0)
+			require.NoError(t, err)
+			assert.Equal(t, 3, latest.Version(), "explicit rescue must publish a native revision even with no resource changes")
+
+			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
+			require.NoError(t, err, "successful rescue closes the unsupported history prefix")
+			require.NoError(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, ReleaseUninstallOptions{KubeConnectionOptions: connection, ReleaseStorageDriver: backend, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, TempDirPath: t.TempDir()}))
+		})
+	}
+}
 
 func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 	kubeconfig := os.Getenv("NELM_MULTIPART_KUBECONFIG")

@@ -248,6 +248,10 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("build release history: %w", err)
 	}
 
+	if _, err := history.CheckMutation(ctx, 0); err != nil {
+		return nil, fmt.Errorf("check release history: %w", err)
+	}
+
 	revisions := history.Revisions()
 
 	prevRelease, _, err := loadPreviousPublishedRelease(ctx, history, revisions)
@@ -372,11 +376,6 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build resources")
 
-	lastDeployedOnlyResSpecs, err = buildMultipartDeleteOnlyResSpecs(ctx, history, releaseNamespace, append(append([]*spec.ResourceSpec{}, prevRelResSpecs...), newRelResSpecs...), lastDeployedOnlyResSpecs)
-	if err != nil {
-		return nil, fmt.Errorf("build multipart cleanup resources: %w", err)
-	}
-
 	instResources, delResources, err := resource.BuildResources(ctx, deployType, releaseNamespace, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 		spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
 		spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
@@ -460,12 +459,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	releaseIsUpToDate := result.UpToDate
 
-	hasMultipartCleanup, err := planHasMultipartCleanup(ctx, history, releaseNamespace, newRelease, installPlan)
-	if err != nil {
-		return nil, fmt.Errorf("check historical resource cleanup: %w", err)
-	}
-
-	installPlanIsUseless := !plan.PlanTriggersRelease(installPlan) && !hasMultipartCleanup
+	installPlanIsUseless := !plan.PlanTriggersRelease(installPlan)
 
 	installPlanIsEmpty := lo.NoneBy(installPlan.Operations(), func(op *plan.Operation) bool {
 		switch op.Category {
