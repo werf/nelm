@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"sort"
 	"strconv"
 	"testing"
 
@@ -453,6 +454,68 @@ func newTestStoredObject(t *testing.T, rls *helmrelease.Release) *storedObject {
 	require.NoError(t, err)
 
 	return obj
+}
+
+func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*storedObject) *pagedMetadataClient {
+	t.Helper()
+
+	objects, err := s.backend.multipartMetadata(context.Background(), testNamespace, heads[0].Labels[storageLabelName])
+	require.NoError(t, err)
+
+	objects = append(objects, heads...)
+	sort.Slice(objects, func(i, j int) bool {
+		left := lo.Must(strconv.Atoi(objects[i].Labels[storageLabelVersion]))
+
+		right := lo.Must(strconv.Atoi(objects[j].Labels[storageLabelVersion]))
+		if left != right {
+			return left < right
+		}
+
+		return objects[i].Key < objects[j].Key
+	})
+
+	var items []metav1.PartialObjectMetadata
+	for _, obj := range objects {
+		items = append(items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
+			Name: obj.Key, Namespace: obj.Namespace, Labels: maps.Clone(obj.Labels), Annotations: maps.Clone(obj.Annotations),
+		}})
+	}
+
+	middle := len(items) / 2
+	metadataClient := &pagedMetadataClient{pages: map[string]*metav1.PartialObjectMetadataList{
+		"":     {ListMeta: metav1.ListMeta{Continue: "next"}, Items: items[:middle]},
+		"next": {Items: items[middle:]},
+	}}
+	s.backend.metadataClient = metadataClient
+	s.client.PrependReactor("list", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		opts := action.(k8stesting.ListActionImpl).GetListOptions()
+		assert.EqualValues(t, kubeStoragePageSize, opts.Limit)
+
+		page, next := heads[:1], "next"
+		if opts.Continue != "" {
+			require.Equal(t, "next", opts.Continue)
+
+			page, next = heads[1:], ""
+		}
+
+		if s.backend.kind == kubeStorageKindSecret {
+			list := &corev1.SecretList{ListMeta: metav1.ListMeta{Continue: next}}
+			for _, obj := range page {
+				list.Items = append(list.Items, *newKubeSecret(obj))
+			}
+
+			return true, list, nil
+		}
+
+		list := &corev1.ConfigMapList{ListMeta: metav1.ListMeta{Continue: next}}
+		for _, obj := range page {
+			list.Items = append(list.Items, *newKubeConfigMap(obj))
+		}
+
+		return true, list, nil
+	})
+
+	return metadataClient
 }
 
 func putTestCopiedMultipartHead(t *testing.T, s *testKubeStorage, name string, source, target int) {

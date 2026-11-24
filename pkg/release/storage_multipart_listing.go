@@ -241,7 +241,7 @@ func (s *releaseStorage) latestKubeSummaries(ctx context.Context, b *kubeStorage
 
 		id := obj.Namespace + "/" + revision.Name
 		if current, ok := latest[id]; !ok || current.Revision.Version < revision.Version {
-			latest[id] = b.summarizeLogicalObject(ctx, obj)
+			latest[id] = RevisionSummary{Revision: revision}
 		}
 	}
 
@@ -275,6 +275,11 @@ func (s *releaseStorage) latestKubeSummaries(ctx context.Context, b *kubeStorage
 
 	result := make([]RevisionSummary, 0, len(latest))
 	for _, summary := range latest {
+		if summary.Revision.Multipart {
+			obj := states[summary.Revision.Namespace+"/"+storageKey(summary.Revision.Name, summary.Revision.Version)]
+			summary = b.summarizeLogicalObject(ctx, obj)
+		}
+
 		result = append(result, summary)
 	}
 

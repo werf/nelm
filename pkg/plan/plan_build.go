@@ -186,10 +186,8 @@ func addFailureReleaseOperations(failedPlan, plan *Plan, releaseInfos []*Release
 			continue
 		}
 
-		relID := releaseID(info.Revision.Namespace, info.Revision.Name, info.Revision.Version)
-		if info.State == nil {
-			relID = releaseID(info.Release.Accessor.Namespace(), info.Release.Accessor.Name(), info.Release.Accessor.Version())
-		}
+		namespace, name, version := updateReleaseIdentity(info.Revision, info.State, info.Release)
+		relID := releaseID(namespace, name, version)
 
 		releaseOpIDs := []string{
 			OperationID(OperationTypeCreateRelease, OperationVersionCreateRelease, 0, relID),

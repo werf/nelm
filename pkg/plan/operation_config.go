@@ -184,19 +184,15 @@ type OperationConfigUpdateRelease struct {
 }
 
 func (c *OperationConfigUpdateRelease) ID() string {
-	if c.State != nil {
-		return releaseID(c.Revision.Namespace, c.Revision.Name, c.Revision.Version)
-	}
+	namespace, name, version := updateReleaseIdentity(c.Revision, c.State, c.Release)
 
-	return releaseID(c.Release.Accessor.Namespace(), c.Release.Accessor.Name(), c.Release.Accessor.Version())
+	return releaseID(namespace, name, version)
 }
 
 func (c *OperationConfigUpdateRelease) IDHuman() string {
-	if c.State != nil {
-		return releaseIDHuman(c.Revision.Namespace, c.Revision.Name, c.Revision.Version)
-	}
+	namespace, name, version := updateReleaseIdentity(c.Revision, c.State, c.Release)
 
-	return releaseIDHuman(c.Release.Accessor.Namespace(), c.Release.Accessor.Name(), c.Release.Accessor.Version())
+	return releaseIDHuman(namespace, name, version)
 }
 
 type OperationConfigDeleteRelease struct {
@@ -219,4 +215,12 @@ func releaseID(namespace, name string, revision int) string {
 
 func releaseIDHuman(namespace, name string, revision int) string {
 	return fmt.Sprintf("%s/%d (namespace=%s)", name, revision, namespace)
+}
+
+func updateReleaseIdentity(revision release.Revision, state *release.RevisionState, full *release.VersionedRelease) (string, string, int) {
+	if state != nil {
+		return revision.Namespace, revision.Name, revision.Version
+	}
+
+	return full.Accessor.Namespace(), full.Accessor.Name(), full.Accessor.Version()
 }
