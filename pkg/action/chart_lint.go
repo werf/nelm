@@ -253,24 +253,14 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("build release history: %w", err)
 	}
 
-	revisions := history.Revisions()
-
-	newRevision, deployType := resolveDeployState(revisions)
-
-	var (
-		prevRelease       helmrel.Accessor
-		prevReleaseFailed bool
-	)
-
-	if lastRevision, found := lo.Last(revisions); found {
-		prevReleaseFailed = lastRevision.Status == helmreleasestatus.StatusFailed.String()
-
-		prevRelease, err = history.Release(ctx, lastRevision.Version)
-		if err != nil {
-			return fmt.Errorf("get previous release: %w", err)
-		}
+	prevRelease, prevReleaseFound, err := history.LastRelease(ctx)
+	if err != nil {
+		return fmt.Errorf("get previous release: %w", err)
 	}
 
+	prevReleaseFailed := prevReleaseFound && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
+	revisions := history.Revisions()
+	newRevision, deployType := resolveDeployState(revisions)
 	deployedRevisions := release.DeployedRevisions(revisions)
 
 	var prevDeployedRelease helmrel.Accessor

@@ -196,43 +196,22 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 		return fmt.Errorf("not found release %q (namespace: %q)", releaseName, releaseNamespace)
 	}
 
-	prevRelease, _, err := loadPreviousPublishedRelease(ctx, history, revisions)
+	prevRelease, prevReleaseFound, err := history.LastRelease(ctx)
 	if err != nil {
 		return fmt.Errorf("get previous release: %w", err)
 	}
 
-	if prevRelease == nil {
+	if !prevReleaseFound {
 		return fmt.Errorf("release %q has no published revision to roll back", releaseName)
 	}
 
-	deployedRevisions := release.DeployedRevisions(revisions)
+	deployedRevisions := release.DeployedRevisions(history.Revisions())
 	lastRevision, _ := lo.Last(revisions)
 	lastDeployedRevision, lastDeployedFound := lo.Last(deployedRevisions)
 
-	var rollbackRevision release.Revision
-	if opts.Revision == 0 {
-		if !lastDeployedFound {
-			return fmt.Errorf("not found successfully deployed release %q (namespace: %q)", releaseName, releaseNamespace)
-		}
-
-		if lastDeployedRevision.Version != lastRevision.Version {
-			rollbackRevision = lastDeployedRevision
-		} else {
-			if len(deployedRevisions) < 2 {
-				return fmt.Errorf("not found successfully deployed (except last) release %q (namespace: %q)", releaseName, releaseNamespace)
-			}
-
-			rollbackRevision = deployedRevisions[len(deployedRevisions)-2]
-		}
-	} else {
-		var found bool
-
-		rollbackRevision, found = lo.Find(revisions, func(rev release.Revision) bool {
-			return rev.Version == opts.Revision
-		})
-		if !found {
-			return fmt.Errorf("not found revision %d for release %q (namespace: %q)", opts.Revision, releaseName, releaseNamespace)
-		}
+	rollbackRevision, err := history.RollbackRevision(ctx, opts.Revision)
+	if err != nil {
+		return fmt.Errorf("select rollback revision: %w", err)
 	}
 
 	rollbackRelease := prevRelease
@@ -259,7 +238,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 	}
 
 	newRevision := lastRevision.Version + 1
-	prevReleaseFailed := lastRevision.Status == helmreleasestatus.StatusFailed.String()
+	prevReleaseFailed := prevRelease.Status() == helmreleasestatus.StatusFailed.String()
 
 	deployType := common.DeployTypeRollback
 

@@ -252,15 +252,14 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("check release history: %w", err)
 	}
 
-	revisions := history.Revisions()
-
-	prevRelease, _, err := loadPreviousPublishedRelease(ctx, history, revisions)
+	prevRelease, prevReleaseFound, err := history.LastRelease(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get previous release: %w", err)
 	}
 
-	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
+	prevReleaseFailed := prevReleaseFound && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
 
+	revisions := history.Revisions()
 	newRevision, deployType := resolveDeployState(revisions)
 
 	var prevDeployedRelease helmrel.Accessor

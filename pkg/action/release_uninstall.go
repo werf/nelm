@@ -245,7 +245,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return nil
 		}
 
-		projection, publishedFound, err := loadUninstallRevision(ctx, history, revisions)
+		projection, publishedFound, err := history.LoadLastRevision(ctx, release.LoadRevisionOptions{Resources: true})
 		if err != nil {
 			if stderrors.Is(err, release.ErrReleaseUndecodable) {
 				return fmt.Errorf("get last release: %w; its resources cannot be determined; check the stored revision before retrying", err)
@@ -254,6 +254,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return fmt.Errorf("get last release: %w", err)
 		}
 
+		revisions = history.Revisions()
 		if !publishedFound {
 			for _, revision := range revisions {
 				if err := history.DeleteRelease(ctx, releaseName, revision.Version); err != nil {

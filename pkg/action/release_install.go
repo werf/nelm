@@ -388,18 +388,17 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, re
 		return nil, fmt.Errorf("check release history: %w", err)
 	}
 
-	revisions := history.Revisions()
-
-	prevRelease, _, err := loadPreviousPublishedRelease(ctx, history, revisions)
+	prevRelease, prevReleaseFound, err := history.LastRelease(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get previous release: %w", err)
 	}
 
+	revisions := history.Revisions()
 	newRevision, deployType := resolveDeployState(revisions)
 
 	var prevDeployedRelease helmrel.Accessor
 	if lastDeployedRevision, found := lo.Last(release.DeployedRevisions(revisions)); found {
-		if prevRelease != nil && prevRelease.Version() == lastDeployedRevision.Version {
+		if prevReleaseFound && prevRelease.Version() == lastDeployedRevision.Version {
 			prevDeployedRelease = prevRelease
 		} else if prevDeployedRelease, err = history.Release(ctx, lastDeployedRevision.Version); err != nil {
 			return nil, fmt.Errorf("get previous deployed release: %w", err)

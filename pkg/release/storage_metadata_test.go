@@ -59,8 +59,8 @@ func TestReleaseStorage_PruningStillRejectsInvalidVersions(t *testing.T) {
 	obj := newTestStoredObject(t, newTestRelease(testNamespace, "app", 1, common.StatusDeployed))
 	obj.Labels[storageLabelVersion] = "garbage"
 	require.NoError(t, backend.create(ctx, obj))
-	storage := newReleaseStorage(testNamespace, backend, 0)
-	require.Error(t, storage.removeOldestRevisions(ctx, "app", 0))
+	storage := newReleaseStorage(testNamespace, backend, 1)
+	require.Error(t, storage.Create(ctx, newTestReleaseAccessor(t, "app", 2, common.StatusPendingUpgrade)))
 	_, err := backend.get(ctx, testNamespace, obj.Key)
 	require.NoError(t, err)
 }

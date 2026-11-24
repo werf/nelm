@@ -455,6 +455,22 @@ func newTestStoredObject(t *testing.T, rls *helmrelease.Release) *storedObject {
 	return obj
 }
 
+func putTestCopiedMultipartHead(t *testing.T, s *testKubeStorage, name string, source, target int) {
+	t.Helper()
+
+	ctx := context.Background()
+	head, err := s.backend.get(ctx, testNamespace, storageKey(name, source))
+	require.NoError(t, err)
+	rls, err := decodeStoredObject(head)
+	require.NoError(t, err)
+
+	rls.Version, rls.Info.Status = target, helmreleasecommon.StatusPendingRollback
+	obj, err := newStoredObject(testNamespace, rls, storageLabelCreatedAt)
+	require.NoError(t, err)
+	delete(obj.Annotations, storageAnnotationReleaseVersion)
+	require.NoError(t, s.backend.create(ctx, obj))
+}
+
 // The typed and metadata fakes share no state.
 func putTestKubeObject(t *testing.T, s *testKubeStorage, obj *storedObject) {
 	t.Helper()

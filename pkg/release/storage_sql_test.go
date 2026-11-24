@@ -200,6 +200,16 @@ func TestSQLStorageBackend_CreateLegacyWithoutAnnotations(t *testing.T) {
 	require.NoError(t, backend.create(context.Background(), obj))
 }
 
+func TestSQLStorageBackend_CreatePreflightReadsNoAnnotations(t *testing.T) {
+	backend, mock := newTestSQLBackend(t)
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+		WithArgs("helm", testNamespace, "myrel").
+		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
+			AddRow(storageKey("myrel", 1), testNamespace, "myrel", 1, "deployed", "helm", 100, 0))
+
+	require.ErrorIs(t, newReleaseStorage(testNamespace, backend, 1).Create(context.Background(), newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusDeployed)), ErrReleaseExists)
+}
+
 func TestSQLStorageBackend_DeleteMissing(t *testing.T) {
 	backend, mock := newTestSQLBackend(t)
 
@@ -622,16 +632,6 @@ func TestSQLStorageBackend_MetadataAnnotations(t *testing.T) {
 	assert.Nil(t, objects[0].Body)
 	assert.Nil(t, objects[1].Annotations)
 	assert.Nil(t, objects[1].Body)
-}
-
-func TestSQLStorageBackend_PruningReadsNoAnnotations(t *testing.T) {
-	backend, mock := newTestSQLBackend(t)
-	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
-		WithArgs("helm", testNamespace, "myrel").
-		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
-			AddRow(storageKey("myrel", 1), testNamespace, "myrel", 1, "deployed", "helm", 100, 0))
-
-	require.NoError(t, newReleaseStorage(testNamespace, backend, 0).removeOldestRevisions(context.Background(), "myrel", 1))
 }
 
 func TestSQLStorageBackend_RevisionsOfRelease(t *testing.T) {

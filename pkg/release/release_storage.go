@@ -132,7 +132,9 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 
 	var write *multipartWrite
 
-	if backend, ok := s.backend.(*kubeStorageBackend); ok && len(obj.Body) > multipartObjectLimit {
+	backend, kubeBackend := s.backend.(*kubeStorageBackend)
+
+	if kubeBackend && len(obj.Body) > multipartObjectLimit {
 		if _, err := backend.get(ctx, namespace, obj.Key); err == nil {
 			return ErrReleaseExists
 		} else if !errors.Is(err, ErrReleaseNotFound) {
@@ -145,7 +147,7 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 		}
 	}
 
-	revisions, err := s.revisions(ctx, rls.Name, false)
+	revisions, err := s.revisions(ctx, rls.Name, kubeBackend)
 	if err != nil {
 		return err
 	}
@@ -157,13 +159,13 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 	}
 
 	if s.historyLimit > 0 {
-		if err := s.removeOldestRevisions(ctx, rls.Name, s.historyLimit-1); err != nil {
+		if err := s.removeOldestRevisions(ctx, rls.Name, s.historyLimit-1, revisions); err != nil {
 			return fmt.Errorf("remove oldest revisions of release %q: %w", rls.Name, err)
 		}
 	}
 
 	if write != nil {
-		return s.backend.(*kubeStorageBackend).publishMultipart(ctx, write, nil)
+		return backend.publishMultipart(ctx, write, nil)
 	}
 
 	if err := s.backend.create(ctx, obj); err != nil {
@@ -547,43 +549,15 @@ func (s *releaseStorage) Update(ctx context.Context, rel helmrel.Accessor) error
 		}
 
 		if stateErr == nil && state.Phase == multipartPhasePublished {
-			if state.Deleting {
-				return ErrRevisionDeleting
-			}
-
 			return backend.updateMultipart(ctx, rls, obj, base, state)
 		}
 
 		if stateErr != nil && !errors.Is(stateErr, ErrReleaseNotFound) {
 			return stateErr
 		}
-
-		if len(obj.Body) > multipartObjectLimit {
-			predecessor, err := backend.get(ctx, namespace, obj.Key)
-			if err != nil {
-				return err
-			}
-
-			if stateErr == nil {
-				return fmt.Errorf("multipart promotion for revision %d is unfinished; recover it before updating", rls.Version)
-			}
-
-			state = newMultipartState(rls)
-			state.Predecessor = &multipartPredecessor{
-				UID:             predecessor.UID,
-				ResourceVersion: predecessor.ResourceVersion,
-				SHA256:          fmt.Sprintf("%x", sha256.Sum256(predecessor.Body)),
-			}
-
-			return backend.updateMultipart(ctx, rls, obj, nil, state)
-		}
 	}
 
-	if err := s.backend.update(ctx, obj); err != nil {
-		return fmt.Errorf("update release object %q (namespace: %q): %w", obj.Key, namespace, err)
-	}
-
-	return nil
+	return s.updateOrdinaryRelease(ctx, rls, obj, nil)
 }
 
 func (s *releaseStorage) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
@@ -592,52 +566,7 @@ func (s *releaseStorage) UpdateLabels(ctx context.Context, name string, version 
 		return err
 	}
 
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		obj, state, err := backend.readMultipartState(ctx, Revision{Name: name, Namespace: namespace, Version: version})
-		if err == nil {
-			if state.Deleting {
-				return ErrRevisionDeleting
-			}
-
-			if state.Phase != multipartPhasePublished {
-				return ErrRevisionUnpublished
-			}
-
-			for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartGenerationLabel, multipartPhaseLabel} {
-				if _, found := labels[key]; found {
-					return fmt.Errorf("release label %q conflicts with multipart storage metadata", key)
-				}
-			}
-
-			maps.Copy(obj.Labels, withoutSystemLabels(labels))
-
-			if err := backend.validateMultipartProjection(state, obj); err != nil {
-				return err
-			}
-
-			next, err := backend.changeMultipartState(ctx, obj, state)
-			if err != nil {
-				return err
-			}
-
-			if err := backend.syncMultipartStub(ctx, state, next); err != nil {
-				return fmt.Errorf("release metadata was saved, but its Helm projection is incomplete: %w", err)
-			}
-
-			return nil
-		}
-
-		if !errors.Is(err, ErrReleaseNotFound) {
-			return err
-		}
-	}
-
-	key := storageKey(name, version)
-	if err := s.backend.updateLabels(ctx, namespace, key, withoutSystemLabels(labels)); err != nil {
-		return fmt.Errorf("update labels of release object %q (namespace: %q): %w", key, namespace, err)
-	}
-
-	return nil
+	return s.updateRevisionMetadata(ctx, Revision{Name: name, Namespace: namespace, Version: version}, revisionMetadataUpdate{labels: labels})
 }
 
 func (s *releaseStorage) readableRevisions(ctx context.Context, namespace, name string) ([]Revision, error) {
@@ -671,23 +600,23 @@ func (s *releaseStorage) readableRevisions(ctx context.Context, namespace, name 
 	return revisions, nil
 }
 
-func (s *releaseStorage) removeOldestRevisions(ctx context.Context, name string, maximum int) error {
+func (s *releaseStorage) removeOldestRevisions(ctx context.Context, name string, maximum int, revisions []Revision) error {
 	if maximum < 0 {
 		return nil
-	}
-
-	revisions, err := s.revisions(ctx, name, false)
-	if err != nil {
-		return err
 	}
 
 	if len(revisions) <= maximum {
 		return nil
 	}
 
+	// Retain the evidence of external changes until a native revision succeeds.
+	if _, externalSuccess := nativeRecoveryRevision(revisions); externalSuccess {
+		return nil
+	}
+
 	lastDeployed, lastDeployedFound := 0, false
 	for _, revision := range revisions {
-		if revision.Status == helmreleasecommon.StatusDeployed.String() {
+		if !revision.PayloadAbsent && !revision.Deleting && revision.Status == helmreleasecommon.StatusDeployed.String() {
 			lastDeployed, lastDeployedFound = revision.Version, true
 		}
 	}
@@ -769,6 +698,38 @@ func (s *releaseStorage) revisions(ctx context.Context, name string, withAnnotat
 	sort.Slice(revisions, func(i, j int) bool { return revisions[i].Version < revisions[j].Version })
 
 	return revisions, nil
+}
+
+func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject) error {
+	if err := s.backend.validate(obj); err != nil {
+		return fmt.Errorf("validate release object %q: %w", obj.Key, err)
+	}
+
+	if backend, ok := s.backend.(*kubeStorageBackend); ok && len(obj.Body) > multipartObjectLimit {
+		if predecessor == nil {
+			var err error
+
+			predecessor, err = backend.get(ctx, obj.Namespace, obj.Key)
+			if err != nil {
+				return err
+			}
+		}
+
+		state := newMultipartState(rls)
+		state.Predecessor = &multipartPredecessor{
+			UID:             predecessor.UID,
+			ResourceVersion: predecessor.ResourceVersion,
+			SHA256:          fmt.Sprintf("%x", sha256.Sum256(predecessor.Body)),
+		}
+
+		return backend.updateMultipart(ctx, rls, obj, nil, state)
+	}
+
+	if err := s.backend.update(ctx, obj); err != nil {
+		return fmt.Errorf("update release object %q (namespace: %q): %w", obj.Key, obj.Namespace, err)
+	}
+
+	return nil
 }
 
 func NewReleaseStorage(ctx context.Context, namespace, storageDriver string, clientFactory kube.ClientFactorier, opts ReleaseStorageOptions) (ReleaseStorager, error) {

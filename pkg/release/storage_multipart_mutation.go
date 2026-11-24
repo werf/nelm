@@ -6,126 +6,24 @@ import (
 	"fmt"
 	"maps"
 	"sort"
+	"strconv"
+	"time"
 
 	"k8s.io/apimachinery/pkg/labels"
-
-	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
+type revisionMetadataUpdate struct {
+	annotations map[string]string
+	labels      map[string]string
+	state       *RevisionState
+}
+
 func (s *releaseStorage) UpdateAnnotations(ctx context.Context, revision Revision, annotations map[string]string) error {
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		obj, state, err := backend.readMultipartState(ctx, revision)
-		if err == nil {
-			if state.Phase != multipartPhasePublished {
-				return ErrRevisionUnpublished
-			}
-
-			if state.Deleting {
-				return ErrRevisionDeleting
-			}
-
-			if value, found := annotations[storageAnnotationReleaseVersion]; found && value != storageAnnotationReleaseVersionV1 {
-				return fmt.Errorf("annotation %q is reserved for %q", storageAnnotationReleaseVersion, storageAnnotationReleaseVersionV1)
-			}
-
-			if obj.Annotations == nil {
-				obj.Annotations = map[string]string{}
-			}
-
-			maps.Copy(obj.Annotations, annotations)
-
-			if err := backend.validateMultipartProjection(state, obj); err != nil {
-				return err
-			}
-
-			next, err := backend.changeMultipartState(ctx, obj, state)
-			if err != nil {
-				return err
-			}
-
-			if err := backend.syncMultipartStub(ctx, state, next); err != nil {
-				return fmt.Errorf("release annotations were saved, but its Helm projection is incomplete: %w", err)
-			}
-
-			return nil
-		}
-
-		if err != nil && !errors.Is(err, ErrReleaseNotFound) {
-			return err
-		}
-	}
-
-	rel, err := s.GetRelease(ctx, revision.Name, revision.Version)
-	if err != nil {
-		return err
-	}
-
-	rls := rel.Releaser().(*helmrelease.Release)
-	if rls.Info.Annotations == nil {
-		rls.Info.Annotations = map[string]string{}
-	}
-
-	maps.Copy(rls.Info.Annotations, annotations)
-
-	return s.Update(ctx, rel)
+	return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{annotations: annotations})
 }
 
 func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState) error {
-	if revision.Name == "" || revision.Namespace == "" || revision.Version <= 0 {
-		return errors.New("release name, namespace and a positive revision are required")
-	}
-
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		obj, stored, err := backend.readMultipartState(ctx, revision)
-		if err == nil {
-			if stored.Phase != multipartPhasePublished {
-				return ErrRevisionUnpublished
-			}
-
-			if stored.Deleting {
-				return ErrRevisionDeleting
-			}
-
-			stored.Info = state
-
-			if err := backend.validateMultipartProjection(stored, obj); err != nil {
-				return err
-			}
-
-			next, err := backend.changeMultipartState(ctx, obj, stored)
-			if err != nil {
-				return err
-			}
-
-			if err := backend.syncMultipartStub(ctx, stored, next); err != nil {
-				return fmt.Errorf("release state was saved, but its Helm projection is incomplete: %w", err)
-			}
-
-			return nil
-		}
-
-		if err != nil && !errors.Is(err, ErrReleaseNotFound) {
-			return err
-		}
-
-		if err == nil && stored.Predecessor == nil {
-			return ErrRevisionUnpublished
-		}
-	}
-
-	rel, err := s.GetRelease(ctx, revision.Name, revision.Version)
-	if err != nil {
-		return err
-	}
-
-	rls, err := ReleaserToV1Release(rel.Releaser())
-	if err != nil {
-		return err
-	}
-
-	rls.Info.Status, rls.Info.FirstDeployed, rls.Info.LastDeployed, rls.Info.Deleted, rls.Info.Description = state.Status, state.FirstDeployed, state.LastDeployed, state.Deleted, state.Description
-
-	return s.Update(ctx, rel)
+	return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{state: &state})
 }
 
 func (b *kubeStorageBackend) deleteMultipartRevision(ctx context.Context, obj *storedObject, state *multipartState) error {
@@ -230,6 +128,138 @@ func (b *kubeStorageBackend) snapshotMultipartParts(ctx context.Context, state *
 	}
 
 	return parts, nil
+}
+
+func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Revision, update revisionMetadataUpdate) error {
+	if revision.Name == "" || revision.Namespace == "" || revision.Version <= 0 {
+		return errors.New("release name, namespace and a positive revision are required")
+	}
+
+	namespace, err := s.requireNamespace()
+	if err != nil {
+		return err
+	}
+
+	if revision.Namespace != namespace {
+		return fmt.Errorf("release namespace %q differs from storage namespace %q", revision.Namespace, namespace)
+	}
+
+	if value, found := update.annotations[storageAnnotationReleaseVersion]; found && value != storageAnnotationReleaseVersionV1 {
+		return fmt.Errorf("annotation %q is reserved for %q", storageAnnotationReleaseVersion, storageAnnotationReleaseVersionV1)
+	}
+
+	if backend, ok := s.backend.(*kubeStorageBackend); ok {
+		obj, stored, err := backend.readMultipartState(ctx, revision)
+		if err == nil {
+			if stored.Deleting {
+				return ErrRevisionDeleting
+			}
+
+			if stored.Phase != multipartPhasePublished {
+				return ErrRevisionUnpublished
+			}
+
+			for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartGenerationLabel, multipartPhaseLabel} {
+				if _, found := update.labels[key]; found {
+					return fmt.Errorf("release label %q conflicts with multipart storage metadata", key)
+				}
+			}
+
+			if update.state != nil {
+				stored.Info = *update.state
+			}
+
+			if obj.Annotations == nil {
+				obj.Annotations = map[string]string{}
+			}
+
+			maps.Copy(obj.Annotations, update.annotations)
+			maps.Copy(obj.Labels, withoutSystemLabels(update.labels))
+
+			if err := backend.validateMultipartProjection(stored, obj); err != nil {
+				return err
+			}
+
+			next, err := backend.changeMultipartState(ctx, obj, stored)
+			if err != nil {
+				return err
+			}
+
+			if err := backend.syncMultipartStub(ctx, stored, next); err != nil {
+				return fmt.Errorf("release metadata was saved, but its Helm projection is incomplete: %w", err)
+			}
+
+			return nil
+		}
+
+		if !errors.Is(err, ErrReleaseNotFound) {
+			return err
+		}
+	}
+
+	key := storageKey(revision.Name, revision.Version)
+	if update.state == nil && update.annotations == nil {
+		if err := s.backend.updateLabels(ctx, namespace, key, withoutSystemLabels(update.labels)); err != nil {
+			return fmt.Errorf("update labels of release object %q: %w", key, err)
+		}
+
+		return nil
+	}
+
+	head, err := s.backend.get(ctx, namespace, key)
+	if err != nil {
+		return err
+	}
+
+	rls, err := decodeStoredObject(head)
+	if err != nil {
+		return err
+	}
+
+	if rls.Manifest == multipartManifest {
+		origin, err := multipartStubOrigin(rls)
+		if err != nil {
+			return err
+		}
+
+		if origin.Name != revision.Name || origin.Namespace != namespace || origin.Revision != revision.Version {
+			return fmt.Errorf("%w: revision %d of release %q is a copied Helm multipart stub", ErrRevisionUnpublished, revision.Version, revision.Name)
+		}
+
+		return fmt.Errorf("%w: multipart state for release %q revision %d is unavailable", ErrReleaseUndecodable, revision.Name, revision.Version)
+	}
+
+	if update.state != nil {
+		state := update.state
+		rls.Info.Status, rls.Info.FirstDeployed, rls.Info.LastDeployed, rls.Info.Deleted, rls.Info.Description = state.Status, state.FirstDeployed, state.LastDeployed, state.Deleted, state.Description
+	}
+
+	next := *head
+
+	next.Labels, next.Annotations = maps.Clone(head.Labels), maps.Clone(head.Annotations)
+	if next.Labels == nil {
+		next.Labels = map[string]string{}
+	}
+
+	if next.Annotations == nil {
+		next.Annotations = map[string]string{}
+	}
+
+	if rls.Info.Annotations == nil {
+		rls.Info.Annotations = map[string]string{}
+	}
+
+	maps.Copy(next.Annotations, update.annotations)
+	maps.Copy(rls.Info.Annotations, update.annotations)
+	next.Labels[storageLabelStatus] = rls.Info.Status.String()
+	next.Labels[storageLabelModifiedAt] = strconv.FormatInt(time.Now().Unix(), 10)
+
+	next.Body, err = encodeRelease(rls)
+	if err != nil {
+		return fmt.Errorf("encode release metadata: %w", err)
+	}
+
+	return s.updateOrdinaryRelease(ctx, rls, &next, head)
 }
 
 func (b *kubeStorageBackend) validateMultipartProjection(state *multipartState, obj *storedObject) error {

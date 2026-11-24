@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -41,23 +42,16 @@ type History struct {
 // CheckMutation returns whether a recovery rollback must publish a native revision, even
 // when its resources already match the cluster. Other mutations reject that history.
 func (h *History) CheckMutation(ctx context.Context, rollbackRevision int) (bool, error) {
-	multipartSeen, externalSuccess, recoveryRevision := false, false, 0
-	for _, revision := range h.Revisions() {
-		multipartSeen = multipartSeen || revision.Multipart
+	revisions := h.Revisions()
+	for _, revision := range revisions {
 		if revision.HeadStatus == helmreleasecommon.StatusUninstalling.String() && revision.Status != revision.HeadStatus {
 			log.Default.Warn(ctx, "Release %q revision %d: ignored an unsuccessful Helm uninstall; using saved Nelm state", revision.Name, revision.Version)
 		}
+	}
 
-		success := revision.Status == helmreleasecommon.StatusDeployed.String() || revision.Status == helmreleasecommon.StatusSuperseded.String()
-		if !success {
-			continue
-		}
-
-		if revision.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 || revision.Multipart {
-			recoveryRevision, externalSuccess = revision.Version, false
-		} else if multipartSeen {
-			externalSuccess = true
-		}
+	recoveryRevision, externalSuccess := nativeRecoveryRevision(revisions)
+	if externalSuccess && recoveryRevision == 0 {
+		return false, fmt.Errorf("release %q has successful external revisions after Nelm multipart storage, but no confirmed native recovery revision; inspect release history and cluster resources before manual recovery", h.releaseName)
 	}
 
 	if externalSuccess && (rollbackRevision == 0 || rollbackRevision != recoveryRevision) {
@@ -113,6 +107,64 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	return nil
 }
 
+// LastRelease loads the full payload selected by LoadLastRevision, rather than
+// substituting data for an explicitly requested revision in Release.
+func (h *History) LastRelease(ctx context.Context) (helmrel.Accessor, bool, error) {
+	data, found, err := h.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	if err != nil || !found {
+		return nil, false, err
+	}
+
+	rls, err := revisionDataRelease(data)
+	if err != nil {
+		return nil, false, fmt.Errorf("assemble last release: %w", err)
+	}
+
+	rel, err := helmrel.NewAccessor(rls)
+	if err != nil {
+		return nil, false, fmt.Errorf("wrap last release: %w", err)
+	}
+
+	return rel, true, nil
+}
+
+// LoadLastRevision skips unpublished attempts, retaining their occupied numbers in
+// Revisions. A false result means no revision has published data; corruption is an error.
+func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions) (*RevisionData, bool, error) {
+	revisions := h.Revisions()
+	for i := len(revisions) - 1; i >= 0; i-- {
+		revision := revisions[i]
+		if revision.Deleting {
+			return nil, false, ErrRevisionDeleting
+		}
+
+		// Phase labels cannot prove that an unpublished state is intact or not deleting.
+		if !revision.PayloadAbsent || revision.Multipart {
+			data, err := h.LoadRevision(ctx, revision, opts)
+			if err == nil && data.Published {
+				return data, true, nil
+			}
+
+			if err != nil && !errors.Is(err, ErrRevisionUnpublished) {
+				return nil, false, err
+			}
+
+			h.updateLock.Lock()
+			for j := range h.revisions {
+				if h.revisions[j].Version == revision.Version {
+					h.revisions[j].PayloadAbsent = true
+					break
+				}
+			}
+			h.updateLock.Unlock()
+		}
+
+		log.Default.Warn(ctx, "Skipped revision %d of release %q without its own published payload", revision.Version, revision.Name)
+	}
+
+	return nil, false, nil
+}
+
 func (h *History) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
 	data, err := h.storage.LoadRevision(ctx, revision, opts)
 	if err != nil {
@@ -136,6 +188,41 @@ func (h *History) Revisions() []Revision {
 	defer h.updateLock.Unlock()
 
 	return slices.Clone(h.revisions)
+}
+
+// RollbackRevision selects metadata only; payload availability is checked when loaded.
+// Version zero selects the latest successful revision other than the occupied tail.
+func (h *History) RollbackRevision(ctx context.Context, version int) (Revision, error) {
+	revisions := h.Revisions()
+	if version != 0 {
+		revision, found := lo.Find(revisions, func(revision Revision) bool { return revision.Version == version })
+		if !found {
+			return Revision{}, fmt.Errorf("%w: revision %d of release %q", ErrReleaseNotFound, version, h.releaseName)
+		}
+
+		if revision.Deleting {
+			return Revision{}, ErrRevisionDeleting
+		}
+
+		if revision.PayloadAbsent {
+			return Revision{}, ErrRevisionUnpublished
+		}
+
+		return revision, nil
+	}
+
+	deployed := DeployedRevisions(revisions)
+
+	last, found := lo.Last(revisions)
+	if found {
+		for i := len(deployed) - 1; i >= 0; i-- {
+			if deployed[i].Version != last.Version {
+				return deployed[i], nil
+			}
+		}
+	}
+
+	return Revision{}, fmt.Errorf("%w: no previous successfully deployed revision for release %q", ErrReleaseNotFound, h.releaseName)
 }
 
 func (h *History) UpdateRelease(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseOptions) error {

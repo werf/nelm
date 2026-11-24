@@ -257,7 +257,9 @@ func TestSQLStorageBackend_AnnotationsPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, latest, 1)
 	require.Equal(t, annotations, latest[0].Annotations)
-	require.NoError(t, storage.removeOldestRevisions(ctx, "app", 1))
+
+	storage.historyLimit = 1
+	require.ErrorIs(t, storage.Create(ctx, multipartTestAccessor(t, rls)), ErrReleaseExists)
 	stored, err = b.get(ctx, namespace, obj.Key)
 	require.NoError(t, err)
 	require.Equal(t, annotations, stored.Annotations)
