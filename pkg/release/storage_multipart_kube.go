@@ -63,14 +63,22 @@ func (b *kubeStorageBackend) deleteMultipartObject(ctx context.Context, obj *sto
 		panic(fmt.Sprintf("unexpected kube storage kind %q", b.kind))
 	}
 
-	if err == nil || apierrors.IsNotFound(err) {
+	if apierrors.IsNotFound(err) {
 		return nil
 	}
 
-	if apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) {
+	if err == nil || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) {
 		_, readErr := b.getObjectMetadata(ctx, obj.Namespace, obj.Key)
 		if errors.Is(readErr, ErrReleaseNotFound) {
 			return nil
+		}
+
+		if err == nil {
+			if readErr != nil {
+				return fmt.Errorf("confirm deletion of storage object %q; remaining data retained: %w", obj.Key, readErr)
+			}
+
+			return fmt.Errorf("%w: storage object %q still exists after deletion; inspect its finalizers and the remaining storage objects", ErrRevisionDeleting, obj.Key)
 		}
 	}
 

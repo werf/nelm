@@ -134,6 +134,26 @@ func TestMultipartLabelsCannotResurrectDeletingHead(t *testing.T) {
 	}
 }
 
+func TestMultipartLargeDescriptionStaysInState(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := multipartTestRelease(t, 1)
+			rls.Info.Description = rls.Config["large"].(string)[:multipartObjectLimit-2000]
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, rls.Info.Description, data.State.Description)
+			head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
+			require.NoError(t, err)
+			stub, err := decodeStoredObject(head)
+			require.NoError(t, err)
+			assert.Equal(t, multipartMessage, stub.Info.Description)
+		})
+	}
+}
+
 func TestMultipartMetadataPartialCompletionAndRepair(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
@@ -209,24 +229,6 @@ func TestMultipartOriginAnnotationAloneDoesNotAuthorizeOverwrite(t *testing.T) {
 	observed, err := s.backend.get(ctx, testNamespace, head.Key)
 	require.NoError(t, err)
 	assert.Equal(t, replacement.Body, observed.Body)
-}
-
-func TestMultipartOversizedHeadIsRejectedBeforeReservation(t *testing.T) {
-	ctx := context.Background()
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			s := newTestMultipartStorage(t, kind)
-			rls := multipartTestRelease(t, 1)
-			rls.Info.Description = rls.Config["large"].(string)[:multipartObjectLimit-2000]
-			err := s.storage.Create(ctx, multipartTestAccessor(t, rls))
-			require.ErrorContains(t, err, "exceeding")
-			require.ErrorContains(t, err, storageKey(rls.Name, 1))
-
-			for _, action := range s.client.Actions() {
-				assert.NotContains(t, []string{"create", "update", "delete"}, action.GetVerb())
-			}
-		})
-	}
 }
 
 func TestMultipartOversizedStateAndReservedLabelsAreNotPublished(t *testing.T) {

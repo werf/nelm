@@ -102,32 +102,6 @@ func TestDeleteRelease_ErrorIncludesNameAndRevision(t *testing.T) {
 	assert.Contains(t, delErr.Error(), "revision: 3")
 }
 
-func TestHistoryFullUpdatePreservesPayloadChanges(t *testing.T) {
-	ctx := context.Background()
-	s := newTestMultipartStorage(t, kubeStorageKindSecret)
-	rls := multipartTestRelease(t, 1)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
-	history, err := BuildHistory(ctx, rls.Name, s.storage)
-	require.NoError(t, err)
-
-	rls.Manifest = "changed manifest"
-	rls.Config = map[string]any{"changed": true}
-	require.NoError(t, history.UpdateRelease(ctx, multipartTestAccessor(t, rls), UpdateReleaseOptions{KeepDeployedTimestamps: true}))
-	full, err := s.storage.GetRelease(ctx, rls.Name, 1)
-	require.NoError(t, err)
-	assert.Equal(t, rls.Manifest, full.Manifest())
-	assert.Equal(t, rls.Config, full.Config())
-	s.client.ClearActions()
-	full.SetStatus(helmreleasecommon.StatusFailed)
-	require.NoError(t, history.UpdateReleaseState(ctx, NewRevisionFromAccessor(full), revisionStateFromRelease(full.Releaser().(*helmrelease.Release)), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
-
-	for _, action := range s.client.Actions() {
-		if action.GetVerb() == "get" {
-			assert.NotContains(t, action.(k8stesting.GetAction).GetName(), ".part-")
-		}
-	}
-}
-
 func TestHistoryLastRevisionDoesNotSkipCorruption(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
@@ -396,6 +370,32 @@ func TestHistoryRollbackRevisionSelection(t *testing.T) {
 	}
 }
 
+func TestHistoryStateUpdatePreservesFullStorageUpdate(t *testing.T) {
+	ctx := context.Background()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	rls := multipartTestRelease(t, 1)
+	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	history, err := BuildHistory(ctx, rls.Name, s.storage)
+	require.NoError(t, err)
+
+	rls.Manifest = "changed manifest"
+	rls.Config = map[string]any{"changed": true}
+	require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, rls)))
+	full, err := s.storage.GetRelease(ctx, rls.Name, 1)
+	require.NoError(t, err)
+	assert.Equal(t, rls.Manifest, full.Manifest())
+	assert.Equal(t, rls.Config, full.Config())
+	s.client.ClearActions()
+	full.SetStatus(helmreleasecommon.StatusFailed)
+	require.NoError(t, history.UpdateReleaseState(ctx, NewRevisionFromAccessor(full), revisionStateFromRelease(full.Releaser().(*helmrelease.Release)), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+
+	for _, action := range s.client.Actions() {
+		if action.GetVerb() == "get" {
+			assert.NotContains(t, action.(k8stesting.GetAction).GetName(), ".part-")
+		}
+	}
+}
+
 func TestHistoryUnknownRecoveryTargetDoesNotRecommendZero(t *testing.T) {
 	history, err := BuildHistory(context.Background(), "app", &stubStorager{revisions: []Revision{
 		{Version: 1, Multipart: true, Status: "failed"},
@@ -472,12 +472,12 @@ func TestHistory_RevisionsStayConsistentAfterMutations(t *testing.T) {
 	assert.Equal(t, helmreleasecommon.StatusPendingUpgrade.String(), revisions[1].Status)
 
 	newRel.SetStatus(helmreleasecommon.StatusDeployed)
-	require.NoError(t, history.UpdateRelease(ctx, newRel, UpdateReleaseOptions{}))
+	require.NoError(t, history.UpdateReleaseState(ctx, NewRevisionFromAccessor(newRel), RevisionState{Status: helmreleasecommon.StatusDeployed}, UpdateReleaseStateOptions{}))
 
 	revisions = history.Revisions()
 	require.Len(t, revisions, 2)
 	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), revisions[1].Status,
-		"UpdateRelease must refresh the cached revision status")
+		"UpdateReleaseState must refresh the cached revision status")
 
 	require.NoError(t, history.DeleteRelease(ctx, "myrelease", 1))
 
@@ -498,6 +498,6 @@ func TestHistory_WritesAfterCancellation(t *testing.T) {
 	rls, err := helmrel.NewAccessor(newTestReleaseWithStatus("myrelease", 1, helmreleasecommon.StatusFailed))
 	require.NoError(t, err)
 	require.NoError(t, history.CreateRelease(ctx, rls))
-	require.NoError(t, history.UpdateRelease(ctx, rls, UpdateReleaseOptions{}))
+	require.NoError(t, history.UpdateReleaseState(ctx, NewRevisionFromAccessor(rls), RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{}))
 	assert.Equal(t, []error{nil, nil}, storage.writeErrs)
 }

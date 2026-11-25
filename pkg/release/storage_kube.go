@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiValidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/selection"
@@ -368,6 +369,10 @@ func (b *kubeStorageBackend) updateLabels(ctx context.Context, namespace, key st
 }
 
 func (b *kubeStorageBackend) validate(obj *storedObject) error {
+	if err := metav1validation.ValidateLabels(obj.Labels, field.NewPath("metadata", "labels")).ToAggregate(); err != nil {
+		return fmt.Errorf("validate labels: %w", err)
+	}
+
 	if err := apiValidation.ValidateAnnotations(obj.Annotations, field.NewPath("metadata", "annotations")).ToAggregate(); err != nil {
 		return fmt.Errorf("validate annotations: %w", err)
 	}

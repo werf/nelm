@@ -41,7 +41,6 @@ var (
 // Disabling the action lock requires equivalent external serialization.
 type ReleaseStorager interface {
 	LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
-	UpdateAnnotations(ctx context.Context, revision Revision, annotations map[string]string) error
 	UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState) error
 	Create(ctx context.Context, rel helmrel.Accessor) error
 	Update(ctx context.Context, rel helmrel.Accessor) error

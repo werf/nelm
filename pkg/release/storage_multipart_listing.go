@@ -447,6 +447,10 @@ func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {
 		return Revision{}, false, nil
 	}
 
+	if !strings.HasPrefix(obj.Key, "nelm.release.v1.") && obj.Labels[multipartRoleLabel] == "" {
+		return Revision{}, false, nil
+	}
+
 	name := obj.Labels[storageLabelName]
 
 	version, err := strconv.Atoi(obj.Labels[storageLabelVersion])

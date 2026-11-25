@@ -17,16 +17,13 @@ import (
 
 var _ Historier = (*History)(nil)
 
-type UpdateReleaseStateOptions = UpdateReleaseOptions
-
 type Historier interface {
 	CreateRelease(ctx context.Context, rel helmrel.Accessor) error
-	UpdateRelease(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseOptions) error
 	UpdateReleaseState(ctx context.Context, revision Revision, state RevisionState, opts UpdateReleaseStateOptions) error
 	DeleteRelease(ctx context.Context, name string, revision int) error
 }
 
-type UpdateReleaseOptions struct {
+type UpdateReleaseStateOptions struct {
 	// KeepDeployedTimestamps leaves the first and last deployed times of the release as they are
 	// instead of setting them to now.
 	KeepDeployedTimestamps bool
@@ -223,30 +220,6 @@ func (h *History) RollbackRevision(ctx context.Context, version int) (Revision, 
 	}
 
 	return Revision{}, fmt.Errorf("%w: no previous successfully deployed revision for release %q", ErrReleaseNotFound, h.releaseName)
-}
-
-func (h *History) UpdateRelease(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseOptions) error {
-	h.updateLock.Lock()
-	defer h.updateLock.Unlock()
-
-	if !opts.KeepDeployedTimestamps {
-		now := time.Now()
-		rel.SetFirstDeployed(now)
-		rel.SetLastDeployed(now)
-	}
-
-	if err := h.storage.Update(context.WithoutCancel(ctx), rel); err != nil {
-		return fmt.Errorf("update release: %w", err)
-	}
-
-	revisions, err := h.storage.Revisions(context.WithoutCancel(ctx), h.releaseName)
-	if err != nil {
-		return fmt.Errorf("refresh release history: %w", err)
-	}
-
-	h.revisions = revisions
-
-	return nil
 }
 
 func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, state RevisionState, opts UpdateReleaseStateOptions) error {

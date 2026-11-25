@@ -205,6 +205,7 @@ func newMultipartStub(state *multipartState, obj *storedObject) (*storedObject, 
 	}
 
 	info := releaseFromRevisionState(state.Info)
+	info.Description = multipartMessage
 	info.Notes = multipartMessage
 	info.Annotations = maps.Clone(obj.Annotations)
 	rls := &helmrelease.Release{
@@ -385,12 +386,7 @@ func revisionResourcesFromRelease(rls *helmrelease.Release) *RevisionResources {
 			continue
 		}
 
-		var data []byte
-		if len(file.Data) != 0 {
-			data = file.Data
-		}
-
-		resources.Patches = []RevisionPatchFile{{ChartScope: rls.Chart.Name(), Data: data}}
+		resources.Patches = []RevisionPatchFile{{ChartScope: rls.Chart.Name(), Data: file.Data}}
 
 		break
 	}

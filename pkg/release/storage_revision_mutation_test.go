@@ -122,7 +122,7 @@ func TestOrdinaryStateUpdateReusesReadObjects(t *testing.T) {
 func TestRevisionMetadataPublicationPartialCompletion(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		for _, operation := range []string{"state", "labels", "annotations"} {
+		for _, operation := range []string{"state", "labels"} {
 			t.Run(string(kind)+"/"+operation, func(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 				rls := multipartTestRelease(t, 1)
@@ -140,8 +140,6 @@ func TestRevisionMetadataPublicationPartialCompletion(t *testing.T) {
 						return s.storage.UpdateRevisionState(ctx, revision, state)
 					case "labels":
 						return s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "new"})
-					case "annotations":
-						return s.storage.UpdateAnnotations(ctx, revision, map[string]string{"user": "new"})
 					default:
 						panic(operation)
 					}
@@ -172,8 +170,6 @@ func TestRevisionMetadataPublicationPartialCompletion(t *testing.T) {
 					assert.Equal(t, helmreleasecommon.StatusFailed, data.State.Status)
 				case "labels":
 					assert.Equal(t, "new", data.Labels["team"])
-				case "annotations":
-					assert.Equal(t, "new", data.Revision.Annotations["user"])
 				}
 
 				head, err := s.backend.get(ctx, testNamespace, before.Key)
@@ -196,8 +192,6 @@ func TestRevisionMetadataPublicationPartialCompletion(t *testing.T) {
 					assert.Equal(t, helmreleasecommon.StatusFailed, decoded.Info.Status)
 				case "labels":
 					assert.Equal(t, "new", head.Labels["team"])
-				case "annotations":
-					assert.Equal(t, "new", head.Annotations["user"])
 				}
 			})
 		}
@@ -215,6 +209,5 @@ func TestRevisionMetadataRejectsNamespaceMismatch(t *testing.T) {
 	state := revisionStateFromRelease(rls)
 	state.Status = helmreleasecommon.StatusFailed
 	require.Error(t, s.storage.UpdateRevisionState(ctx, revision, state))
-	require.Error(t, s.storage.UpdateAnnotations(ctx, revision, map[string]string{"user": "value"}))
 	assert.Empty(t, s.client.Actions())
 }

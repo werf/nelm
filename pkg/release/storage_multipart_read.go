@@ -29,6 +29,10 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
 		obj, state, err := backend.readMultipartState(ctx, revision)
 		if err == nil {
+			if state.Deleting {
+				return nil, ErrRevisionDeleting
+			}
+
 			if state.Phase == multipartPhasePublished || state.Predecessor == nil {
 				return backend.loadMultipartData(ctx, obj, state, head, opts)
 			}
@@ -91,7 +95,13 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 	}
 
 	if opts.Archive {
-		data.Archive, data.ArchiveResources = rls.Chart, rls.Info.Resources
+		if rls.Chart != nil {
+			chart := *rls.Chart
+			chart.Values = nil
+			data.Archive = &chart
+		}
+
+		data.ArchiveResources = rls.Info.Resources
 	}
 
 	return data, nil
@@ -167,10 +177,6 @@ func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision
 }
 
 func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, head *storedObject, opts LoadRevisionOptions) (*RevisionData, error) {
-	if state.Deleting {
-		return nil, ErrRevisionDeleting
-	}
-
 	if state.Phase != multipartPhasePublished && (opts.Resources || opts.Config || opts.Defaults || opts.Archive) {
 		return nil, fmt.Errorf("%w: release %q revision %d (%s)", ErrRevisionUnpublished, state.Name, state.Revision, state.Phase)
 	}
@@ -213,16 +219,23 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 		switch name {
 		case "resources":
 			data.Resources = &RevisionResources{}
+
 			err = decodeMultipartGroup(body, descriptor, data.Resources)
+			if len(data.Resources.Hooks) == 0 {
+				data.Resources.Hooks = nil
+			}
 		case "config":
 			err = decodeMultipartGroup(body, descriptor, &data.Config)
+			if len(data.Config) == 0 {
+				data.Config = nil
+			}
 		case "defaults":
 			err = decodeMultipartGroup(body, descriptor, &data.Defaults)
 		case "archive":
 			var archive multipartArchive
 			if err = decodeMultipartGroup(body, descriptor, &archive); err == nil {
 				data.Archive = archive.Chart
-				if archive.Resources != nil {
+				if len(archive.Resources) != 0 {
 					data.ArchiveResources = make(map[string][]runtime.Object, len(archive.Resources))
 					for kind, objects := range archive.Resources {
 						if objects == nil {

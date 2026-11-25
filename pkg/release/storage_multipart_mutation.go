@@ -13,13 +13,8 @@ import (
 )
 
 type revisionMetadataUpdate struct {
-	annotations map[string]string
-	labels      map[string]string
-	state       *RevisionState
-}
-
-func (s *releaseStorage) UpdateAnnotations(ctx context.Context, revision Revision, annotations map[string]string) error {
-	return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{annotations: annotations})
+	labels map[string]string
+	state  *RevisionState
 }
 
 func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState) error {
@@ -28,7 +23,7 @@ func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revis
 
 func (b *kubeStorageBackend) deleteMultipartRevision(ctx context.Context, obj *storedObject, state *multipartState) error {
 	if state.Deleting {
-		return fmt.Errorf("%w: interrupted deletion requires checking the remaining storage objects", ErrRevisionDeleting)
+		return fmt.Errorf("%w: release %q revision %d has interrupted deletion; inspect state object %q and the remaining storage objects", ErrRevisionDeleting, state.Name, state.Revision, obj.Key)
 	}
 
 	candidates, err := b.multipartDeletionCandidates(ctx, obj.Namespace, state)
@@ -144,10 +139,6 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		return fmt.Errorf("release namespace %q differs from storage namespace %q", revision.Namespace, namespace)
 	}
 
-	if value, found := update.annotations[storageAnnotationReleaseVersion]; found && value != storageAnnotationReleaseVersionV1 {
-		return fmt.Errorf("annotation %q is reserved for %q", storageAnnotationReleaseVersion, storageAnnotationReleaseVersionV1)
-	}
-
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
 		obj, stored, err := backend.readMultipartState(ctx, revision)
 		if err == nil {
@@ -169,11 +160,6 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 				stored.Info = *update.state
 			}
 
-			if obj.Annotations == nil {
-				obj.Annotations = map[string]string{}
-			}
-
-			maps.Copy(obj.Annotations, update.annotations)
 			maps.Copy(obj.Labels, withoutSystemLabels(update.labels))
 
 			if err := backend.validateMultipartProjection(stored, obj); err != nil {
@@ -198,7 +184,7 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	}
 
 	key := storageKey(revision.Name, revision.Version)
-	if update.state == nil && update.annotations == nil {
+	if update.state == nil {
 		if err := s.backend.updateLabels(ctx, namespace, key, withoutSystemLabels(update.labels)); err != nil {
 			return fmt.Errorf("update labels of release object %q: %w", key, err)
 		}
@@ -241,16 +227,6 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		next.Labels = map[string]string{}
 	}
 
-	if next.Annotations == nil {
-		next.Annotations = map[string]string{}
-	}
-
-	if rls.Info.Annotations == nil {
-		rls.Info.Annotations = map[string]string{}
-	}
-
-	maps.Copy(next.Annotations, update.annotations)
-	maps.Copy(rls.Info.Annotations, update.annotations)
 	next.Labels[storageLabelStatus] = rls.Info.Status.String()
 	next.Labels[storageLabelModifiedAt] = strconv.FormatInt(time.Now().Unix(), 10)
 
