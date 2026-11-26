@@ -102,6 +102,16 @@ func TestDeleteRelease_ErrorIncludesNameAndRevision(t *testing.T) {
 	assert.Contains(t, delErr.Error(), "revision: 3")
 }
 
+func TestHistoryAllowsExternalSuccessAfterFailedMultipart(t *testing.T) {
+	history, err := BuildHistory(context.Background(), "app", &stubStorager{revisions: []Revision{
+		{Version: 1, Multipart: true, Status: "failed"},
+		{Version: 2, Status: "deployed"},
+	}})
+	require.NoError(t, err)
+	_, err = history.CheckMutation(context.Background(), CheckMutationOptions{})
+	require.NoError(t, err)
+}
+
 func TestHistoryLastRevisionDoesNotSkipCorruption(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
@@ -262,94 +272,6 @@ func TestHistoryPruningKeepsPublishedDeployed(t *testing.T) {
 	require.NoError(t, err, "an unpublished deployed-looking reservation cannot displace published deployed data")
 }
 
-func TestHistoryPruningKeepsRescueAnchorUntilSuccess(t *testing.T) {
-	ctx := context.Background()
-	s := newTestMultipartStorage(t, kubeStorageKindSecret)
-	s.storage.historyLimit = 1
-	rls := multipartTestRelease(t, 1)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
-	foreign := newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed)
-	obj, err := newStoredObject(testNamespace, foreign, storageLabelCreatedAt)
-	require.NoError(t, err)
-	delete(obj.Annotations, storageAnnotationReleaseVersion)
-	require.NoError(t, s.backend.create(ctx, obj))
-	s.client.PrependReactor("create", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		obj := multipartActionObject(t, kubeStorageKindSecret, action)
-		if obj.Key == multipartStateName(rls.Name, 3) {
-			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, obj.Key, assert.AnError)
-		}
-
-		return false, nil, nil
-	})
-
-	rescue := multipartTestRelease(t, 3)
-	rescue.Info.Status = helmreleasecommon.StatusPendingRollback
-	require.Error(t, s.storage.Create(ctx, multipartTestAccessor(t, rescue)))
-	s.client.ReactionChain = s.client.ReactionChain[1:]
-	_, err = s.storage.GetRelease(ctx, rls.Name, 1)
-	require.NoError(t, err)
-	history, err := BuildHistory(ctx, rls.Name, s.storage)
-	require.NoError(t, err)
-	_, err = history.CheckMutation(ctx, 0)
-	require.ErrorContains(t, err, "revision 1")
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rescue)))
-	history, err = BuildHistory(ctx, rls.Name, s.storage)
-	require.NoError(t, err)
-	_, err = history.CheckMutation(ctx, 0)
-	require.ErrorContains(t, err, "revision 1", "publishing a pending rescue is not a successful rescue")
-
-	state := revisionStateFromRelease(rescue)
-	state.Status = helmreleasecommon.StatusDeployed
-	require.NoError(t, s.storage.UpdateRevisionState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 3}, state))
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 4, helmreleasecommon.StatusPendingUpgrade))))
-	_, err = s.storage.GetRelease(ctx, rls.Name, 1)
-	require.ErrorIs(t, err, ErrReleaseNotFound, "a successful native rescue releases the old anchor")
-}
-
-func TestHistoryPruningRetainsMultipartEvidenceForOrdinaryAnchor(t *testing.T) {
-	ctx := context.Background()
-	s := newTestMultipartStorage(t, kubeStorageKindSecret)
-	rls := multipartTestRelease(t, 1)
-	rls.Info.Status = helmreleasecommon.StatusSuperseded
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusSuperseded))))
-
-	for _, version := range []int{3, 4} {
-		status := helmreleasecommon.StatusSuperseded
-		if version == 4 {
-			status = helmreleasecommon.StatusDeployed
-		}
-
-		obj, err := newStoredObject(testNamespace, newTestReleaseWithStatus(rls.Name, version, status), storageLabelCreatedAt)
-		require.NoError(t, err)
-		delete(obj.Annotations, storageAnnotationReleaseVersion)
-		require.NoError(t, s.backend.create(ctx, obj))
-	}
-
-	history, err := BuildHistory(ctx, rls.Name, s.storage)
-	require.NoError(t, err)
-	recovering, err := history.CheckMutation(ctx, 2)
-	require.NoError(t, err)
-	require.True(t, recovering)
-
-	s.storage.historyLimit = 1
-	rescue := newTestReleaseWithStatus(rls.Name, 5, helmreleasecommon.StatusPendingRollback)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rescue)))
-	history, err = BuildHistory(ctx, rls.Name, s.storage)
-	require.NoError(t, err)
-	_, err = history.CheckMutation(ctx, 0)
-	require.ErrorContains(t, err, "revision 2", "pending rescue cannot erase the evidence of external changes")
-	_, err = s.storage.GetRelease(ctx, rls.Name, 1)
-	require.NoError(t, err)
-
-	state := revisionStateFromRelease(rescue)
-	state.Status = helmreleasecommon.StatusDeployed
-	require.NoError(t, s.storage.UpdateRevisionState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 5}, state))
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 6, helmreleasecommon.StatusPendingUpgrade))))
-	_, err = s.storage.GetRelease(ctx, rls.Name, 1)
-	require.ErrorIs(t, err, ErrReleaseNotFound)
-}
-
 func TestHistoryRollbackRevisionSelection(t *testing.T) {
 	ctx := context.Background()
 	for _, test := range []struct {
@@ -396,17 +318,6 @@ func TestHistoryStateUpdatePreservesFullStorageUpdate(t *testing.T) {
 			assert.NotContains(t, action.(k8stesting.GetAction).GetName(), ".part-")
 		}
 	}
-}
-
-func TestHistoryUnknownRecoveryTargetDoesNotRecommendZero(t *testing.T) {
-	history, err := BuildHistory(context.Background(), "app", &stubStorager{revisions: []Revision{
-		{Version: 1, Multipart: true, Status: "failed"},
-		{Version: 2, Status: "deployed"},
-	}})
-	require.NoError(t, err)
-	_, err = history.CheckMutation(context.Background(), 0)
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "revision 0")
 }
 
 func TestHistory_ReleaseLoadsBodyOnDemand(t *testing.T) {

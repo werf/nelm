@@ -2,7 +2,6 @@ package release
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,48 +66,6 @@ func TestMultipartHistoryKeepsCreatedRevisionIdentity(t *testing.T) {
 	revisions := history.Revisions()
 	require.Len(t, revisions, 1)
 	assert.True(t, revisions[0].Multipart)
-}
-
-func TestMultipartHistoryRejectsExternalSuccessAndAllowsExplicitRescue(t *testing.T) {
-	ctx := context.Background()
-	for _, pending := range []bool{false, true} {
-		t.Run(fmt.Sprint(pending), func(t *testing.T) {
-			s := newTestMultipartStorage(t, kubeStorageKindSecret)
-			rls := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
-
-			if pending {
-				foreign := newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusPendingRollback)
-				obj, err := newStoredObject(testNamespace, foreign, storageLabelCreatedAt)
-				require.NoError(t, err)
-				delete(obj.Annotations, storageAnnotationReleaseVersion)
-				require.NoError(t, s.backend.create(ctx, obj))
-			}
-
-			foreign := newTestReleaseWithStatus(rls.Name, 3, helmreleasecommon.StatusDeployed)
-			obj, err := newStoredObject(testNamespace, foreign, storageLabelCreatedAt)
-			require.NoError(t, err)
-			delete(obj.Annotations, storageAnnotationReleaseVersion)
-			require.NoError(t, s.backend.create(ctx, obj))
-			s.client.ClearActions()
-			history, err := BuildHistory(ctx, rls.Name, s.storage)
-			require.NoError(t, err)
-			_, err = history.CheckMutation(ctx, 0)
-			require.ErrorContains(t, err, "revision 1")
-			_, err = history.CheckMutation(ctx, 3)
-			require.Error(t, err)
-			recovering, err := history.CheckMutation(ctx, 1)
-			require.NoError(t, err)
-			assert.True(t, recovering)
-			assert.Empty(t, s.client.Actions())
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 4, helmreleasecommon.StatusDeployed))))
-			history, err = BuildHistory(ctx, rls.Name, s.storage)
-			require.NoError(t, err)
-			recovering, err = history.CheckMutation(ctx, 0)
-			require.NoError(t, err)
-			assert.False(t, recovering)
-		})
-	}
 }
 
 func TestMultipartInvalidCreatePreservesHistory(t *testing.T) {

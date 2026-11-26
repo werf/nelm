@@ -262,6 +262,7 @@ func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
 	}
 
 	var annotations map[string]string
+
 	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
 		annotations = maps.Clone(obj.Annotations)
 	}

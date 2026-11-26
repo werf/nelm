@@ -82,25 +82,3 @@ func DeployedRevisions(revisions []Revision) []Revision {
 			r.Status == helmreleasecommon.StatusSuperseded.String()
 	})
 }
-
-func nativeRecoveryRevision(revisions []Revision) (int, bool) {
-	multipartSeen, externalSuccess, recoveryRevision := false, false, 0
-	for _, revision := range revisions {
-		if revision.PayloadAbsent || revision.Deleting {
-			continue
-		}
-
-		multipartSeen = multipartSeen || revision.Multipart
-		if revision.Status != helmreleasecommon.StatusDeployed.String() && revision.Status != helmreleasecommon.StatusSuperseded.String() {
-			continue
-		}
-
-		if revision.Multipart || revision.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-			recoveryRevision, externalSuccess = revision.Version, false
-		} else if multipartSeen {
-			externalSuccess = true
-		}
-	}
-
-	return recoveryRevision, externalSuccess
-}

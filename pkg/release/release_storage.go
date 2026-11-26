@@ -146,23 +146,12 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 		}
 	}
 
-	var (
-		revisions []Revision
-		orphans   []*storedObject
-	)
-	if kubeBackend {
-		var objects []*storedObject
-
-		objects, orphans, err = backend.logicalRevisionObjects(ctx, namespace, rls.Name)
-		if err != nil {
-			return err
-		}
-
-		revisions, err = objectRevisions(ctx, objects, true, true)
-	} else {
-		revisions, err = s.revisions(ctx, rls.Name, false)
+	objects, orphans, err := s.revisionSnapshot(ctx, rls.Name, false)
+	if err != nil {
+		return err
 	}
 
+	revisions, err := objectRevisions(ctx, objects, false, true)
 	if err != nil {
 		return err
 	}
@@ -527,7 +516,12 @@ func (s *releaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 }
 
 func (s *releaseStorage) Revisions(ctx context.Context, name string) ([]Revision, error) {
-	return s.revisions(ctx, name, true)
+	objects, _, err := s.revisionSnapshot(ctx, name, true)
+	if err != nil {
+		return nil, err
+	}
+
+	return objectRevisions(ctx, objects, true, true)
 }
 
 func (s *releaseStorage) Update(ctx context.Context, rel helmrel.Accessor) error {
@@ -633,11 +627,6 @@ func (s *releaseStorage) removeOldestRevisions(ctx context.Context, name string,
 		return nil
 	}
 
-	// Retain the evidence of external changes until a native revision succeeds.
-	if _, externalSuccess := nativeRecoveryRevision(revisions); externalSuccess {
-		return nil
-	}
-
 	lastDeployed, lastDeployedFound := 0, false
 	for _, revision := range revisions {
 		if !revision.PayloadAbsent && !revision.Deleting && revision.Status == helmreleasecommon.StatusDeployed.String() {
@@ -677,51 +666,28 @@ func (s *releaseStorage) requireNamespace() (string, error) {
 	return s.namespace, nil
 }
 
-func (s *releaseStorage) revisions(ctx context.Context, name string, withAnnotations bool) ([]Revision, error) {
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		namespace, err := s.requireNamespace()
-		if err != nil {
-			return nil, err
-		}
-
-		if name == "" {
-			return nil, errors.New("release name is required")
-		}
-
-		return s.kubeRevisions(ctx, backend, namespace, name, withAnnotations, true)
-	}
-
+func (s *releaseStorage) revisionSnapshot(ctx context.Context, name string, withAnnotations bool) ([]*storedObject, []*storedObject, error) {
 	namespace, err := s.requireNamespace()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if name == "" {
-		return nil, errors.New("release name is required")
+		return nil, nil, errors.New("release name is required")
 	}
 
-	objects, err := s.backend.listMetadata(ctx, namespace, name, withAnnotations)
+	var objects, orphans []*storedObject
+	if b, ok := s.backend.(*kubeStorageBackend); ok {
+		objects, orphans, err = b.logicalRevisionObjects(ctx, namespace, name)
+	} else {
+		objects, err = s.backend.listMetadata(ctx, namespace, name, withAnnotations)
+	}
+
 	if err != nil {
-		return nil, fmt.Errorf("list storage metadata of release %q (namespace: %q): %w", name, namespace, err)
+		return nil, nil, fmt.Errorf("list revision metadata for release %q: %w", name, err)
 	}
 
-	revisions := make([]Revision, 0, len(objects))
-	for _, obj := range objects {
-		revision, ok, err := revisionFromStoredObject(obj)
-		if err != nil {
-			return nil, fmt.Errorf("list revisions of release %q: %w", name, err)
-		}
-
-		if !ok {
-			continue
-		}
-
-		revisions = append(revisions, revision)
-	}
-
-	sort.Slice(revisions, func(i, j int) bool { return revisions[i].Version < revisions[j].Version })
-
-	return revisions, nil
+	return objects, orphans, nil
 }
 
 func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject) error {

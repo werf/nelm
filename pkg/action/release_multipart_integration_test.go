@@ -29,6 +29,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/werf/nelm/v2/pkg/common"
+	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/release"
 )
@@ -76,28 +77,41 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 			foreign, err := release.ReleaserToV1Release(source.Releaser())
 			require.NoError(t, err)
 
-			foreign.Version = 2
 			foreign.Chart.Files, foreign.Chart.Templates = nil, nil
-			body, err := json.Marshal(foreign)
-			require.NoError(t, err)
+			for _, status := range []string{"pending-rollback", "deployed"} {
+				foreign.Version++
+				foreign.Info.Status = helmreleasecommon.Status(status)
+				body, err := json.Marshal(foreign)
+				require.NoError(t, err)
 
-			encoded := base64.StdEncoding.EncodeToString(body)
+				encoded := base64.StdEncoding.EncodeToString(body)
 
-			meta := metav1.ObjectMeta{Name: "sh.helm.release.v1.probe.v2", Namespace: namespace.Name, Labels: map[string]string{"owner": "helm", "name": "probe", "version": "2", "status": "deployed"}}
-			if backend == "secret" {
-				_, err = client.CoreV1().Secrets(namespace.Name).Create(ctx, &corev1.Secret{ObjectMeta: meta, Type: "helm.sh/release.v1", Data: map[string][]byte{"release": []byte(encoded)}}, metav1.CreateOptions{})
-			} else {
-				_, err = client.CoreV1().ConfigMaps(namespace.Name).Create(ctx, &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"release": encoded}}, metav1.CreateOptions{})
+				meta := metav1.ObjectMeta{Name: fmt.Sprintf("sh.helm.release.v1.probe.v%d", foreign.Version), Namespace: namespace.Name, Labels: map[string]string{"owner": "helm", "name": "probe", "version": fmt.Sprint(foreign.Version), "status": status}}
+				if backend == "secret" {
+					_, err = client.CoreV1().Secrets(namespace.Name).Create(ctx, &corev1.Secret{ObjectMeta: meta, Type: "helm.sh/release.v1", Data: map[string][]byte{"release": []byte(encoded)}}, metav1.CreateOptions{})
+				} else {
+					_, err = client.CoreV1().ConfigMaps(namespace.Name).Create(ctx, &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"release": encoded}}, metav1.CreateOptions{})
+				}
+
+				require.NoError(t, err)
+
+				if status == "pending-rollback" {
+					_, err = ReleasePlanInstall(actionCtx, "probe", namespace.Name, ReleasePlanInstallOptions{Chart: chart, KubeConnectionOptions: connection, ReleaseInstallRuntimeOptions: installOptions.ReleaseInstallRuntimeOptions, TempDirPath: t.TempDir()})
+					require.NoError(t, err)
+					revs, err := storage.Revisions(ctx, "probe")
+					require.NoError(t, err)
+					require.Len(t, revs, 2)
+					assert.Equal(t, "pending-rollback", revs[1].Status)
+				}
 			}
 
-			require.NoError(t, err)
 			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
-			require.ErrorContains(t, err, "automatic reconciliation is unsupported")
+			require.ErrorContains(t, err, "roll back explicitly to revision 1")
 			require.NoError(t, ReleaseRollback(actionCtx, "probe", namespace.Name, ReleaseRollbackOptions{Revision: 1, KubeConnectionOptions: connection, ReleaseStorageDriver: backend, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, TempDirPath: t.TempDir()}))
 
 			latest, err := storage.GetRelease(ctx, "probe", 0)
 			require.NoError(t, err)
-			assert.Equal(t, 3, latest.Version(), "explicit rescue must publish a native revision even with no resource changes")
+			assert.Equal(t, 4, latest.Version(), "explicit rescue must publish a native revision even with no resource changes")
 
 			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
 			require.NoError(t, err, "successful rescue closes the unsupported history prefix")
