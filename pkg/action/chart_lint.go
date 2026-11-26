@@ -253,25 +253,20 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("build release history: %w", err)
 	}
 
-	prevRelease, prevReleaseFound, err := history.LastRelease(ctx)
-	if err != nil {
-		return fmt.Errorf("get previous release: %w", err)
-	}
-
-	prevReleaseFailed := prevReleaseFound && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
-	revisions := history.Revisions()
-	newRevision, deployType := resolveDeployState(revisions)
-	deployedRevisions := release.DeployedRevisions(revisions)
-
-	var prevDeployedRelease helmrel.Accessor
-	if lastDeployedRevision, found := lo.Last(deployedRevisions); found {
-		if prevRelease != nil && prevRelease.Version() == lastDeployedRevision.Version {
-			prevDeployedRelease = prevRelease
-		} else if prevDeployedRelease, err = history.Release(ctx, lastDeployedRevision.Version); err != nil {
-			return fmt.Errorf("get previous deployed release: %w", err)
+	if opts.Remote {
+		if _, err := history.CheckMutation(ctx, release.CheckMutationOptions{ReadOnly: true}); err != nil {
+			return fmt.Errorf("check release history: %w", err)
 		}
 	}
 
+	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{needDeployed: true})
+	if err != nil {
+		return fmt.Errorf("load release predecessors: %w", err)
+	}
+
+	revisions := history.Revisions()
+	newRevision, deployType := resolveDeployState(revisions)
+	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
 	chartTreeOptions := chart.RenderChartOptions{
 		ChartRepoConnectionOptions:      opts.ChartRepoConnectionOptions,
 		ValuesOptions:                   opts.ValuesOptions,
@@ -429,7 +424,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
 	if err != nil {
 		return fmt.Errorf("load deployed and pending releases: %w", err)
 	}

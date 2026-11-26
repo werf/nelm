@@ -107,6 +107,11 @@ type runFailurePlanResult struct {
 	FailedResourceOps    []*plan.Operation
 }
 
+type previousReleaseOptions struct {
+	artifact   bool
+	skipPruned bool
+}
+
 // Chart-shipped rules are scoped to their own chart subtree, rules from patches files and
 // programmatically supplied ones are not.
 // All kinds are compiled right away, so an invalid rule fails before anything is applied.
@@ -183,26 +188,6 @@ func handleBuildPlanErr(ctx context.Context, installPlan *plan.Plan, planErr err
 	}
 
 	log.Default.Warn(ctx, "Plan graph saved to %q for debugging", graphPath)
-}
-
-// loadDeployedAndPendingReleases loads the bodies of the revisions BuildReleaseInfos acts on: the
-// ones with status exactly "deployed", to be superseded, and the "pending-*" ones an interrupted
-// deploy left behind, to be marked failed. release.DeployedRevisions is deliberately not used here:
-// it also returns superseded revisions, which would turn into extra supersede operations.
-// Bodies the caller already holds are passed in preloaded and reused instead of being fetched
-// again; this never changes which revisions are returned, only where their bodies come from.
-// A deployed revision whose body cannot be read is an error: it would otherwise stay deployed
-// forever. A pending one is skipped with a warning: it only stays pending, as it did before.
-func loadDeployedAndPendingReleases(ctx context.Context, history *release.History, preloaded []helmrel.Accessor) ([]helmrel.Accessor, error) {
-	return loadDeployedAndPendingReleasesWith(ctx, history, preloaded, false)
-}
-
-// loadDeployedAndPendingReleasesSkippingPruned is loadDeployedAndPendingReleases for the one reader
-// that runs after plan execution: a revision the history limit pruned meanwhile no longer exists
-// and has nothing left to supersede, so ErrReleaseNotFound is skipped. An undecodable deployed body
-// is still an error.
-func loadDeployedAndPendingReleasesSkippingPruned(ctx context.Context, history *release.History) ([]helmrel.Accessor, error) {
-	return loadDeployedAndPendingReleasesWith(ctx, history, nil, true)
 }
 
 // resolveDiffPatches compiles only the diff rules, for rollback, uninstall, install from a
@@ -341,7 +326,7 @@ func collectPatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles 
 	return patches, nil
 }
 
-func loadDeployedAndPendingReleasesWith(ctx context.Context, history *release.History, preloaded []helmrel.Accessor, skipPruned bool) ([]helmrel.Accessor, error) {
+func loadDeployedAndPendingReleases(ctx context.Context, history *release.History, preloaded []helmrel.Accessor, opts previousReleaseOptions) ([]helmrel.Accessor, error) {
 	revisions := lo.Filter(history.Revisions(), func(r release.Revision, _ int) bool {
 		status := helmreleasestatus.Status(r.Status)
 
@@ -358,9 +343,23 @@ func loadDeployedAndPendingReleasesWith(ctx context.Context, history *release.Hi
 			continue
 		}
 
-		rel, err := history.Release(ctx, revision.Version)
+		var (
+			rel helmrel.Accessor
+			err error
+		)
+		if revision.Multipart && !opts.artifact {
+			var data *release.RevisionData
+
+			data, err = history.LoadRevision(ctx, revision, release.LoadRevisionOptions{})
+			if err == nil {
+				rel, err = planningAccessor(ctx, data)
+			}
+		} else {
+			rel, err = history.Release(ctx, revision.Version)
+		}
+
 		if err != nil {
-			if stderrors.Is(err, release.ErrRevisionUnpublished) || (skipPruned && stderrors.Is(err, release.ErrReleaseNotFound)) {
+			if stderrors.Is(err, release.ErrRevisionUnpublished) || (opts.skipPruned && stderrors.Is(err, release.ErrReleaseNotFound)) {
 				continue
 			}
 

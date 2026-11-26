@@ -59,14 +59,14 @@ func (b *kubeStorageBackend) create(ctx context.Context, obj *storedObject) erro
 
 		created, err = b.client.CoreV1().Secrets(obj.Namespace).Create(ctx, newKubeSecret(obj), metav1.CreateOptions{})
 		if err == nil {
-			obj.kubeMeta, obj.UID, obj.ResourceVersion = &created.ObjectMeta, string(created.UID), created.ResourceVersion
+			*obj = *storedObjectFromKubeSecret(created)
 		}
 	case kubeStorageKindConfigMap:
 		var created *corev1.ConfigMap
 
 		created, err = b.client.CoreV1().ConfigMaps(obj.Namespace).Create(ctx, newKubeConfigMap(obj), metav1.CreateOptions{})
 		if err == nil {
-			obj.kubeMeta, obj.UID, obj.ResourceVersion = &created.ObjectMeta, string(created.UID), created.ResourceVersion
+			*obj = *storedObjectFromKubeConfigMap(created)
 		}
 	default:
 		panic(fmt.Sprintf("unexpected kube storage kind %q", b.kind))
@@ -315,14 +315,14 @@ func (b *kubeStorageBackend) update(ctx context.Context, obj *storedObject) erro
 
 		updated, err = b.client.CoreV1().Secrets(obj.Namespace).Update(ctx, newKubeSecret(obj), metav1.UpdateOptions{})
 		if err == nil {
-			obj.kubeMeta, obj.UID, obj.ResourceVersion = &updated.ObjectMeta, string(updated.UID), updated.ResourceVersion
+			*obj = *storedObjectFromKubeSecret(updated)
 		}
 	case kubeStorageKindConfigMap:
 		var updated *corev1.ConfigMap
 
 		updated, err = b.client.CoreV1().ConfigMaps(obj.Namespace).Update(ctx, newKubeConfigMap(obj), metav1.UpdateOptions{})
 		if err == nil {
-			obj.kubeMeta, obj.UID, obj.ResourceVersion = &updated.ObjectMeta, string(updated.UID), updated.ResourceVersion
+			*obj = *storedObjectFromKubeConfigMap(updated)
 		}
 	default:
 		panic(fmt.Sprintf("unexpected kube storage kind %q", b.kind))

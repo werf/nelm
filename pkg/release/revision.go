@@ -1,6 +1,7 @@
 package release
 
 import (
+	"fmt"
 	"maps"
 	"time"
 
@@ -81,4 +82,8 @@ func DeployedRevisions(revisions []Revision) []Revision {
 		return r.Status == helmreleasecommon.StatusDeployed.String() ||
 			r.Status == helmreleasecommon.StatusSuperseded.String()
 	})
+}
+
+func deletingRevisionError(r Revision) error {
+	return fmt.Errorf("%w: release %s/%s revision %d, state object %q", ErrRevisionDeleting, r.Namespace, r.Name, r.Version, multipartStateName(r.Name, r.Version))
 }

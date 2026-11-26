@@ -145,13 +145,15 @@ func TestReleaseStorage_CreateExistingRevision(t *testing.T) {
 }
 
 func TestReleaseStorage_CreatePrunesAfterHeadClassification(t *testing.T) {
-	s := newTestKubeStorage(t, kubeStorageKindSecret, testNamespace, 3)
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	s.storage.historyLimit = 3
 
 	putTestKubeObject(t, s, newUndecodableTestStoredObject(t, testNamespace, "myrel", 1, helmreleasecommon.StatusSuperseded))
 	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 2, helmreleasecommon.StatusSuperseded))
 	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 3, helmreleasecommon.StatusSuperseded))
 	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 4, helmreleasecommon.StatusDeployed))
 
+	s.client.ClearActions()
 	require.NoError(t, s.storage.Create(context.Background(), newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade)))
 
 	actions := s.client.Actions()
@@ -290,7 +292,11 @@ func TestReleaseStorage_GetReleaseLatestRelistsWhenLatestIsRemoved(t *testing.T)
 	listings := [][]int{{1, 2, 3}, {1, 2, 4}}
 
 	var calls int
-	s.metadataClient.PrependReactor("list", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+	s.metadataClient.PrependReactor("list", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if strings.Contains(action.(k8stesting.ListAction).GetListRestrictions().Labels.String(), "owner=nelm") {
+			return true, &metav1.List{}, nil
+		}
+
 		require.Less(t, calls, len(listings))
 
 		list := &metav1.List{}
@@ -368,11 +374,11 @@ func TestReleaseStorage_LatestRevisionsPaginates(t *testing.T) {
 		{Name: "a", Namespace: testNamespace, Status: "deployed", Version: 2},
 		{Name: "b", Namespace: testNamespace, Status: "failed", Version: 1},
 	}, revisions)
-	assert.Equal(t, []string{"", "page-1", "page-2"}, lo.Map(client.requests, func(opts metav1.ListOptions, _ int) string { return opts.Continue }))
+	assert.Equal(t, []string{"", "page-1", "page-2", "", "page-1", "page-2"}, lo.Map(client.requests, func(opts metav1.ListOptions, _ int) string { return opts.Continue }))
 
 	for _, opts := range client.requests {
 		assert.Equal(t, int64(kubeStoragePageSize), opts.Limit)
-		assert.Equal(t, "owner in (helm,nelm)", opts.LabelSelector)
+		assert.Contains(t, []string{"owner=helm", "owner=nelm," + multipartRoleLabel + "!=part"}, opts.LabelSelector)
 	}
 }
 
@@ -391,7 +397,7 @@ func TestReleaseStorage_LatestRevisionsSameNameInManyNamespaces(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, revisions, namespaces)
 
-	assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "list"))
+	assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"))
 	assert.Empty(t, s.client.Actions(), "listing reads no release bodies")
 
 	for i, revision := range revisions {
@@ -443,6 +449,10 @@ func TestReleaseStorage_ListRevisionSummariesPaginates(t *testing.T) {
 		{version: 2},
 	}
 	pageByContinue := map[string]int{"": 0, "page-1": 1}
+
+	for _, page := range pages {
+		putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", page.version, helmreleasecommon.StatusSuperseded))
+	}
 
 	var calls int
 	s.client.PrependReactor("list", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {

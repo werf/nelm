@@ -115,6 +115,8 @@ type ReleasePlanInstallOptions struct {
 	// Defaults to DockerConfig/config.json if not set.
 	// Used for authenticating to OCI registries when pulling charts.
 	RegistryCredentialsPath string
+	// SkipPlanArtifact omits the returned artifact when no artifact file is requested.
+	SkipPlanArtifact bool
 	// TempDirPath is the directory for temporary files during the operation.
 	// A temporary directory is created automatically if not specified.
 	TempDirPath string
@@ -252,24 +254,16 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("check release history: %w", err)
 	}
 
-	prevRelease, prevReleaseFound, err := history.LastRelease(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("get previous release: %w", err)
-	}
+	needArtifact := !opts.SkipPlanArtifact || opts.PlanArtifactPath != ""
 
-	prevReleaseFailed := prevReleaseFound && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
+	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{compareConfig: true, artifact: needArtifact, needDeployed: true})
+	if err != nil {
+		return nil, fmt.Errorf("load release predecessors: %w", err)
+	}
 
 	revisions := history.Revisions()
 	newRevision, deployType := resolveDeployState(revisions)
-
-	var prevDeployedRelease helmrel.Accessor
-	if lastDeployedRevision, found := lo.Last(release.DeployedRevisions(revisions)); found {
-		if prevRelease != nil && prevRelease.Version() == lastDeployedRevision.Version {
-			prevDeployedRelease = prevRelease
-		} else if prevDeployedRelease, err = history.Release(ctx, lastDeployedRevision.Version); err != nil {
-			return nil, fmt.Errorf("get previous deployed release: %w", err)
-		}
-	}
+	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
 
 	log.Default.Debug(ctx, "Render chart")
 
@@ -424,7 +418,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease}, previousReleaseOptions{artifact: needArtifact})
 	if err != nil {
 		return nil, fmt.Errorf("load deployed and pending releases: %w", err)
 	}
@@ -513,6 +507,10 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		if err := WritePlanArtifact(ctx, planArtifact, opts.PlanArtifactPath, opts.SecretKey, opts.SecretWorkDir); err != nil {
 			return nil, fmt.Errorf("save install plan to %q: %w", opts.PlanArtifactPath, err)
 		}
+	}
+
+	if !needArtifact {
+		planArtifact = nil
 	}
 
 	if opts.ErrorIfChangesPlanned {

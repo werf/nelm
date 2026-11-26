@@ -23,22 +23,23 @@ import (
 )
 
 const (
-	multipartChunkKey         = "chunk"
-	multipartGenerationLabel  = "werf.io/nelm-storage-generation"
-	multipartGroupLabel       = "werf.io/nelm-storage-group"
-	multipartManifest         = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`
-	multipartMessage          = "This release uses Nelm multipart storage. Manage it with Nelm."
-	multipartObjectLimit      = 1 << 20
-	multipartOriginAnnotation = "werf.io/nelm-release-origin"
-	multipartOwner            = "nelm"
-	multipartPhaseAborted     = "aborted"
-	multipartPhaseDeleting    = "deleting"
-	multipartPhaseLabel       = "werf.io/nelm-storage-phase"
-	multipartPhasePreparing   = "preparing"
-	multipartPhasePublished   = "published"
-	multipartRoleLabel        = "werf.io/nelm-storage-role"
-	multipartStateKey         = "state.json"
-	multipartStateUIDLabel    = "werf.io/nelm-storage-state-uid"
+	multipartChunkKey             = "chunk"
+	multipartGenerationLabel      = "werf.io/nelm-storage-generation"
+	multipartGroupLabel           = "werf.io/nelm-storage-group"
+	multipartManifest             = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`
+	multipartMessage              = "This release uses Nelm multipart storage. Manage it with Nelm."
+	multipartObjectLimit          = 1 << 20
+	multipartOriginAnnotation     = "werf.io/nelm-release-origin"
+	multipartOwner                = "nelm"
+	multipartPhaseAborted         = "aborted"
+	multipartPhaseDeleting        = "deleting"
+	multipartPhaseLabel           = "werf.io/nelm-storage-phase"
+	multipartPhasePreparing       = "preparing"
+	multipartPhasePublished       = "published"
+	multipartProjectionAnnotation = "werf.io/nelm-storage-projection"
+	multipartRoleLabel            = "werf.io/nelm-storage-role"
+	multipartStateKey             = "state.json"
+	multipartStateUIDLabel        = "werf.io/nelm-storage-state-uid"
 )
 
 var multipartGroups = []string{"resources", "config", "defaults", "archive"}
@@ -52,10 +53,16 @@ type RevisionState struct {
 }
 
 type LoadRevisionOptions struct {
-	Archive   bool
-	Config    bool
-	Defaults  bool
-	Resources bool
+	Archive bool
+	// CompareDeployed loads resources and config for comparison when the stored revision is deployed.
+	CompareDeployed bool
+	Config          bool
+	Defaults        bool
+	// FullForVersions loads all groups for selected revisions needed for rollback or export.
+	FullForVersions []int
+	Resources       bool
+
+	ordinary *ordinarySnapshot
 }
 
 // RevisionData is a read projection. Loaded distinguishes unrequested groups from empty ones;
@@ -89,7 +96,14 @@ type RevisionPatchFile struct {
 	Data       []byte `json:"data"`
 }
 
+type stubMetadataRemoval struct {
+	Token       string   `json:"token"`
+	Labels      []string `json:"labels,omitempty"`
+	Annotations []string `json:"annotations,omitempty"`
+}
+
 type multipartState struct {
+	Removed       *stubMetadataRemoval      `json:"removedStubMetadata,omitempty"`
 	FormatVersion string                    `json:"formatVersion"`
 	Name          string                    `json:"name"`
 	Namespace     string                    `json:"namespace"`
@@ -303,7 +317,7 @@ func decodeMultipartGroup(body []byte, descriptor multipartGroup, target any) er
 
 	decoder := json.NewDecoder(reader)
 	if err := decoder.Decode(target); err != nil {
-		return fmt.Errorf("decode group: %w", err)
+		return errors.New("invalid group JSON")
 	}
 
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
@@ -311,7 +325,7 @@ func decodeMultipartGroup(body []byte, descriptor multipartGroup, target any) er
 			return errors.New("read group trailer: unexpected trailing data")
 		}
 
-		return fmt.Errorf("read group trailer: %w", err)
+		return errors.New("invalid group trailer")
 	}
 
 	return nil

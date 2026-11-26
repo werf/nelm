@@ -75,7 +75,7 @@ func TestLoadDeployedAndPendingReleases_FetchesWhatIsNotPreloaded(t *testing.T) 
 	require.NoError(t, err)
 
 	storage := &countingStorager{}
-	rels, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, storage, revisions), []helmrel.Accessor{prevRelease})
+	rels, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, storage, revisions), []helmrel.Accessor{prevRelease}, previousReleaseOptions{})
 	require.NoError(t, err)
 
 	require.Len(t, rels, 2)
@@ -92,7 +92,7 @@ func TestLoadDeployedAndPendingReleases_IgnoresNilAndIrrelevantPreloaded(t *test
 	require.NoError(t, err)
 
 	storage := &countingStorager{}
-	rels, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, storage, revisions), []helmrel.Accessor{nil, unrelated})
+	rels, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, storage, revisions), []helmrel.Accessor{nil, unrelated}, previousReleaseOptions{})
 	require.NoError(t, err)
 
 	require.Len(t, rels, 1)
@@ -106,7 +106,7 @@ func TestLoadDeployedAndPendingReleases_PreloadingDoesNotChangeTheSet(t *testing
 	for name, revisions := range loadDeployedAndPendingReleasesTestCases() {
 		t.Run(name, func(t *testing.T) {
 			coldStorage := &countingStorager{}
-			cold, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, coldStorage, revisions), nil)
+			cold, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, coldStorage, revisions), nil, previousReleaseOptions{})
 			require.NoError(t, err)
 
 			lastRevision, _ := lo.Last(revisions)
@@ -114,7 +114,7 @@ func TestLoadDeployedAndPendingReleases_PreloadingDoesNotChangeTheSet(t *testing
 			require.NoError(t, err)
 
 			warmStorage := &countingStorager{}
-			warm, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, warmStorage, revisions), []helmrel.Accessor{prevRelease})
+			warm, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, warmStorage, revisions), []helmrel.Accessor{prevRelease}, previousReleaseOptions{})
 			require.NoError(t, err)
 
 			assert.Equal(t,
@@ -135,7 +135,7 @@ func TestLoadDeployedAndPendingReleases_ReusesPreloadedBodyInsteadOfFetching(t *
 	require.NoError(t, err)
 
 	storage := &countingStorager{}
-	rels, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, storage, revisions), []helmrel.Accessor{prevRelease})
+	rels, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, storage, revisions), []helmrel.Accessor{prevRelease}, previousReleaseOptions{})
 	require.NoError(t, err)
 
 	require.Len(t, rels, 1)

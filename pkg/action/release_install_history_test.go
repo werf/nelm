@@ -97,7 +97,7 @@ func TestLoadDeployedAndPendingReleases_KeepsOnlyDeployedAndPendingStatuses(t *t
 	history, err := release.BuildHistory(ctx, "myrelease", storage)
 	require.NoError(t, err)
 
-	rels, err := loadDeployedAndPendingReleases(ctx, history, nil)
+	rels, err := loadDeployedAndPendingReleases(ctx, history, nil, previousReleaseOptions{})
 	require.NoError(t, err)
 
 	assert.Equal(t, []int{2, 4, 6, 7}, lo.Map(rels, func(r helmrel.Accessor, _ int) int { return r.Version() }))
@@ -116,7 +116,7 @@ func TestLoadDeployedAndPendingReleases_PropagatesOtherErrors(t *testing.T) {
 	history, err := release.BuildHistory(ctx, "myrelease", storage)
 	require.NoError(t, err)
 
-	_, err = loadDeployedAndPendingReleases(ctx, history, nil)
+	_, err = loadDeployedAndPendingReleases(ctx, history, nil, previousReleaseOptions{})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, assert.AnError)
 }
@@ -135,13 +135,13 @@ func TestLoadDeployedAndPendingReleases_SkipsPrunedRevision(t *testing.T) {
 	history, err := release.BuildHistory(ctx, "myrelease", storage)
 	require.NoError(t, err)
 
-	rels, err := loadDeployedAndPendingReleasesSkippingPruned(ctx, history)
+	rels, err := loadDeployedAndPendingReleases(ctx, history, nil, previousReleaseOptions{skipPruned: true})
 	require.NoError(t, err)
 
 	require.Len(t, rels, 1)
 	assert.Equal(t, 2, rels[0].Version())
 
-	_, err = loadDeployedAndPendingReleases(ctx, history, nil)
+	_, err = loadDeployedAndPendingReleases(ctx, history, nil, previousReleaseOptions{})
 	require.ErrorIs(t, err, release.ErrReleaseNotFound, "the strict loader does not tolerate a vanished revision")
 }
 
@@ -161,11 +161,11 @@ func TestLoadDeployedAndPendingReleases_SkipsUnreadablePendingRevision(t *testin
 	history, err := release.BuildHistory(ctx, "myrelease", storage)
 	require.NoError(t, err)
 
-	rels, err := loadDeployedAndPendingReleases(ctx, history, nil)
+	rels, err := loadDeployedAndPendingReleases(ctx, history, nil, previousReleaseOptions{})
 	require.NoError(t, err, "a stuck pending revision that cannot be read must not block the deploy")
 	assert.Equal(t, []int{1}, lo.Map(rels, func(r helmrel.Accessor, _ int) int { return r.Version() }))
 
-	rels, err = loadDeployedAndPendingReleasesSkippingPruned(ctx, history)
+	rels, err = loadDeployedAndPendingReleases(ctx, history, nil, previousReleaseOptions{skipPruned: true})
 	require.NoError(t, err)
 	assert.Equal(t, []int{1}, lo.Map(rels, func(r helmrel.Accessor, _ int) int { return r.Version() }))
 }
@@ -184,10 +184,10 @@ func TestLoadDeployedAndPendingReleases_UndecodableRevisionIsAnError(t *testing.
 	history, err := release.BuildHistory(ctx, "myrelease", storage)
 	require.NoError(t, err)
 
-	_, err = loadDeployedAndPendingReleases(ctx, history, nil)
+	_, err = loadDeployedAndPendingReleases(ctx, history, nil, previousReleaseOptions{})
 	require.ErrorIs(t, err, release.ErrReleaseUndecodable, "a deployed revision that cannot be read must fail, not be silently left deployed")
 
-	_, err = loadDeployedAndPendingReleasesSkippingPruned(ctx, history)
+	_, err = loadDeployedAndPendingReleases(ctx, history, nil, previousReleaseOptions{skipPruned: true})
 	require.ErrorIs(t, err, release.ErrReleaseUndecodable, "the pruned-tolerant loader skips only revisions that no longer exist")
 }
 

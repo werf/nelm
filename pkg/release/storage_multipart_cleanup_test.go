@@ -1,0 +1,449 @@
+package release
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stesting "k8s.io/client-go/testing"
+
+	helmstatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+)
+
+func TestMultipartCleanupFencesAnUncertainPublication(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+
+			var delayed *storedObject
+
+			rel.Config = map[string]any{"late": "update"}
+
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+				delayed = multipartActionObject(t, kind, action)
+
+				return true, nil, apierrors.NewTimeoutError("publication pending", 1)
+			})
+			require.ErrorContains(t, s.storage.Update(ctx, multipartTestAccessor(t, rel)), "unconfirmed")
+			s.client.ReactionChain = s.client.ReactionChain[1:]
+
+			require.NotNil(t, delayed)
+
+			before, err := s.storage.GetRelease(ctx, rel.Name, 1)
+			require.NoError(t, err)
+			s.client.ClearActions()
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmstatus.StatusDeployed))))
+			assert.Equal(t, 1, countActions(s.client.Actions(), "update"))
+			require.True(t, apierrors.IsConflict(s.backend.update(ctx, delayed)))
+			after, err := s.storage.GetRelease(ctx, rel.Name, 1)
+			require.NoError(t, err)
+			assert.Equal(t, before.Config(), after.Config())
+			s.client.ClearActions()
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 3, helmstatus.StatusDeployed))))
+			assert.Zero(t, countActions(s.client.Actions(), "update"))
+		})
+	}
+}
+
+func TestMultipartConfigDiagnosticsAndReadErrors(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			literal := strings.Repeat("7319", 100)
+			rel.Config["private"] = json.Number(literal)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			_, err := s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
+			require.ErrorIs(t, err, ErrReleaseUndecodable)
+			require.ErrorContains(t, err, "config")
+			assert.NotContains(t, err.Error(), literal)
+
+			for _, failure := range []error{context.Canceled, assert.AnError, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, "part", assert.AnError)} {
+				s.client.PrependReactor("get", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if strings.Contains(action.(k8stesting.GetAction).GetName(), ".config.") {
+						return true, nil, failure
+					}
+
+					return false, nil, nil
+				})
+				_, err := s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
+				require.ErrorIs(t, err, failure)
+				require.NotErrorIs(t, err, ErrReleaseUndecodable)
+				require.NotErrorIs(t, err, ErrReleaseNotFound)
+
+				s.client.ReactionChain = s.client.ReactionChain[1:]
+			}
+		})
+	}
+}
+
+func TestMultipartCreateRejectsGuardBeforeCleanup(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+			require.NoError(t, err)
+			guard, err := decodeStoredObject(head)
+			require.NoError(t, err)
+			require.NoError(t, s.backend.delete(ctx, testNamespace, head.Key))
+
+			guard.Version++
+			s.storage.historyLimit = 1
+			s.client.ClearActions()
+			s.metadataClient.ClearActions()
+			require.ErrorContains(t, s.storage.Create(ctx, multipartTestAccessor(t, guard)), "diagnostic multipart stub")
+			assert.Empty(t, s.client.Actions())
+			assert.Empty(t, s.metadataClient.Actions())
+		})
+	}
+}
+
+func TestMultipartReaderOfCollectedGeneration(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			old, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
+			require.NoError(t, err)
+
+			rel.Config = map[string]any{"updated": true}
+			require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmstatus.StatusDeployed))))
+			_, err = s.backend.loadMultipartData(ctx, old, state, LoadRevisionOptions{Config: true})
+			require.ErrorContains(t, err, "retry the read")
+			require.NotErrorIs(t, err, ErrReleaseUndecodable)
+			data, err := s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
+			require.NoError(t, err)
+			assert.Equal(t, rel.Config, data.Config)
+		})
+	}
+}
+
+func TestMultipartRescueRetainsSourceThroughReservationFailure(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, headKind := range []string{"linked", "missing", "ordinary"} {
+			for _, adapter := range []string{"direct", "embedded"} {
+				t.Run(string(kind)+"/"+adapter+"/"+headKind, func(t *testing.T) {
+					s := newTestMultipartStorage(t, kind)
+
+					var storage ReleaseStorager = s.storage
+					if adapter == "embedded" {
+						storage = struct{ ReleaseStorager }{ReleaseStorager: storage}
+					}
+
+					source := multipartTestRelease(t, 2)
+					require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, source)))
+					obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(source))
+					require.NoError(t, err)
+
+					if headKind != "linked" {
+						require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(source.Name, 2)))
+
+						if headKind == "ordinary" {
+							require.NoError(t, s.backend.create(ctx, newTestStoredObject(t, newTestReleaseWithStatus(source.Name, 2, helmstatus.StatusFailed))))
+						}
+					}
+
+					for v, status := range []helmstatus.Status{helmstatus.StatusSuperseded, helmstatus.StatusFailed} {
+						rel := newTestReleaseWithStatus(source.Name, 3+v, status)
+						rel.Info.Description = "Rollback to 1"
+						head := newTestStoredObject(t, rel)
+						head.Annotations = nil
+						require.NoError(t, s.backend.create(ctx, head))
+					}
+
+					s.storage.historyLimit = 1
+
+					next := multipartTestRelease(t, 5)
+					for _, denied := range []bool{true, false} {
+						h, err := BuildHistory(ctx, source.Name, storage)
+						require.NoError(t, err)
+						_, err = h.CheckMutation(ctx, CheckMutationOptions{ReadOnly: true})
+						require.ErrorContains(t, err, "explicitly to revision 2")
+						rescue, err := h.CheckMutation(ctx, CheckMutationOptions{ReleaseLocked: true, RollbackRevision: 2})
+						require.NoError(t, err)
+						require.Equal(t, source.Config, rescue.Config())
+
+						if denied {
+							s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+								return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, multipartStateName(source.Name, 5), fmt.Errorf("quota"))
+							})
+						}
+
+						err = h.CreateRelease(ctx, multipartTestAccessor(t, next))
+						if denied {
+							require.ErrorContains(t, err, "quota")
+
+							s.client.ReactionChain = s.client.ReactionChain[1:]
+						} else {
+							require.NoError(t, err)
+						}
+
+						got, current, err := s.backend.readMultipartState(ctx, revisionFromRelease(source))
+						require.NoError(t, err)
+						assert.Equal(t, obj.UID, got.UID)
+						assert.Equal(t, state.Groups, current.Groups)
+
+						pinned, err := s.backend.loadRecoverySource(ctx, got)
+						require.NoError(t, err)
+						assert.Equal(t, source.Config, pinned.Config())
+
+						if headKind == "ordinary" {
+							head, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(source.Name, 2))
+							require.NoError(t, err)
+							assert.Empty(t, head.Labels[multipartStateUIDLabel])
+						}
+					}
+
+					require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(source.Name, 6, helmstatus.StatusDeployed))))
+					_, err = s.backend.getObjectMetadata(ctx, testNamespace, obj.Key)
+					require.ErrorIs(t, err, ErrReleaseNotFound)
+				})
+			}
+		}
+	}
+}
+
+func TestMultipartStubMetadataAfterInterruptedSync(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			rel.Labels = map[string]string{"retired": "yes"}
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+			require.NoError(t, err)
+
+			head.Labels["external"] = "yes"
+			head.Annotations["audit.example/id"] = "keep"
+			head.kubeMeta.Finalizers = []string{"external.example/hold"}
+			head.kubeMeta.OwnerReferences = []metav1.OwnerReference{{Name: "owner", UID: "owner-id"}}
+			require.NoError(t, s.backend.update(ctx, head))
+			delete(rel.Labels, "retired")
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if multipartActionObject(t, kind, action).Key == head.Key {
+					return true, nil, assert.AnError
+				}
+
+				return false, nil, nil
+			})
+			require.Error(t, s.storage.Update(ctx, multipartTestAccessor(t, rel)))
+			s.client.ReactionChain = s.client.ReactionChain[1:]
+			state := revisionStateFromRelease(rel)
+			state.Status = helmstatus.StatusSuperseded
+			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rel), state))
+			got, err := s.backend.get(ctx, testNamespace, head.Key)
+			require.NoError(t, err)
+			assert.NotContains(t, got.Labels, "retired")
+			assert.Equal(t, "yes", got.Labels["external"])
+			assert.Equal(t, "keep", got.Annotations["audit.example/id"])
+			assert.Equal(t, head.kubeMeta.Finalizers, got.kubeMeta.Finalizers)
+			assert.Equal(t, head.kubeMeta.OwnerReferences, got.kubeMeta.OwnerReferences)
+		})
+	}
+}
+
+func TestMultipartUninstallFinalizesHeadlessObjects(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			for version := 1; version <= 3; version++ {
+				rel := multipartTestRelease(t, version)
+				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			}
+
+			for version := 1; version <= 3; version++ {
+				require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey("multipart", version)))
+			}
+
+			require.NoError(t, s.backend.delete(ctx, testNamespace, multipartStateName("multipart", 2)))
+			revs, err := s.storage.Revisions(ctx, "multipart")
+			require.NoError(t, err)
+			assert.Empty(t, revs)
+			s.client.ClearActions()
+			require.NoError(t, s.storage.FinalizeUninstall(ctx, "multipart"))
+			assert.Zero(t, countActions(s.client.Actions(), "get"))
+			assert.Zero(t, countActions(s.client.Actions(), "list"))
+			objects, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 0)
+			require.NoError(t, err)
+			assert.Empty(t, objects)
+		})
+	}
+}
+
+func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, operation := range []string{"create", "read", "stale", "unseen"} {
+			for _, adapter := range []string{"direct", "embedded"} {
+				t.Run(string(kind)+"/"+adapter+"/"+operation, func(t *testing.T) {
+					s := newTestMultipartStorage(t, kind)
+
+					var storage ReleaseStorager = s.storage
+					if adapter == "embedded" {
+						storage = struct{ ReleaseStorager }{ReleaseStorager: storage}
+					}
+
+					rel := newTestReleaseWithStatus("ordinary", 1, helmstatus.StatusDeployed)
+					rel.Config = map[string]any{"exact": json.Number("9007199254740993")}
+					h, err := BuildHistory(ctx, rel.Name, storage)
+					require.NoError(t, err)
+
+					// Model an admission controller modifying metadata before the API records the object.
+					s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+						object := action.(k8stesting.CreateAction).GetObject().(metav1.Object)
+						annotations := object.GetAnnotations()
+						annotations["admission.example/keep"] = "yes"
+						object.SetAnnotations(annotations)
+						object.SetFinalizers([]string{"example/hold"})
+
+						return false, nil, nil
+					})
+					require.NoError(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)))
+
+					if operation != "create" {
+						h, err = BuildHistory(ctx, rel.Name, storage)
+						require.NoError(t, err)
+
+						if operation != "unseen" {
+							_, found, err := h.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
+							require.NoError(t, err)
+							require.True(t, found)
+						}
+					}
+
+					if operation == "stale" {
+						head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+						require.NoError(t, err)
+
+						head.Annotations["changed"] = "after-read"
+						require.NoError(t, s.backend.update(ctx, head))
+					}
+
+					s.client.ClearActions()
+
+					state := revisionStateFromRelease(rel)
+					state.Status = helmstatus.StatusSuperseded
+					require.NoError(t, h.UpdateReleaseState(ctx, revisionFromRelease(rel), state, UpdateReleaseStateOptions{}))
+
+					want := 0
+					if operation == "stale" || operation == "unseen" {
+						want = 1
+					}
+
+					assert.Equal(t, want, countActions(s.client.Actions(), "get"))
+					s.client.ClearActions()
+					require.NoError(t, h.UpdateReleaseState(ctx, revisionFromRelease(rel), state, UpdateReleaseStateOptions{}))
+					loaded, err := h.Release(ctx, 1)
+					require.NoError(t, err)
+					assert.Equal(t, "superseded", loaded.Labels()["status"])
+					loaded.Config()["exact"] = "caller modification"
+					again, err := h.Release(ctx, 1)
+					require.NoError(t, err)
+					assert.Equal(t, json.Number("9007199254740993"), again.Config()["exact"])
+					assert.Zero(t, countActions(s.client.Actions(), "get"))
+
+					saved, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+					require.NoError(t, err)
+					assert.Equal(t, "yes", saved.Annotations["admission.example/keep"])
+					assert.Equal(t, []string{"example/hold"}, saved.kubeMeta.Finalizers)
+
+					if operation == "stale" {
+						assert.Equal(t, "after-read", saved.Annotations["changed"])
+					}
+
+					var raw struct{ Config map[string]json.RawMessage }
+					require.NoError(t, decodeReleaseBody(saved.Body, &raw))
+					assert.Equal(t, "9007199254740993", string(raw.Config["exact"]))
+				})
+			}
+		}
+	}
+}
+
+func TestPreparingMultipartCannotAuthorizeTailCleanup(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
+			require.NoError(t, err)
+
+			state.Phase, state.Groups = multipartPhasePreparing, nil
+			_, err = s.backend.changeMultipartState(ctx, obj, state)
+			require.NoError(t, err)
+			putTestCopiedMultipartHead(t, s, rel.Name, 1, 2)
+			s.client.ClearActions()
+			result, err := s.storage.CheckMutation(ctx, rel.Name, CheckMutationOptions{ReleaseLocked: true})
+			require.NoError(t, err)
+			assert.Zero(t, result.IgnoredRevision)
+			assert.Empty(t, s.client.Actions())
+		})
+	}
+}
+
+func TestSupersededRollbackRequiresEvidenceInMiddleRevision(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 2)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			terminal := newTestStoredObject(t, newTestReleaseWithStatus(rel.Name, 4, helmstatus.StatusFailed))
+			terminal.Annotations = nil
+			require.NoError(t, s.backend.create(ctx, terminal))
+
+			for _, tc := range []struct {
+				info string
+				want bool
+			}{
+				{info: `{"description":"Rollback to 1"}`, want: true},
+				{info: `{"description":"Custom","rollback_revision":1}`, want: true},
+				{info: `{"description":"Rollback to 1","rollback_revision":0}`},
+				{info: `{"description":"Rollback to 2"}`},
+				{info: `{"description":"Rollback to 01"}`},
+				{info: `{"description":"Upgrade complete"}`},
+			} {
+				head := newTestStoredObject(t, newTestReleaseWithStatus(rel.Name, 3, helmstatus.StatusSuperseded))
+				head.Annotations = nil
+				head.Body = []byte(base64.StdEncoding.EncodeToString([]byte(`{"info":` + tc.info + `}`)))
+				require.NoError(t, s.backend.create(ctx, head))
+				s.client.ClearActions()
+
+				_, err := s.storage.CheckMutation(ctx, rel.Name, CheckMutationOptions{ReadOnly: true})
+				if tc.want {
+					require.ErrorContains(t, err, "explicitly to revision 2")
+				} else {
+					require.NoError(t, err)
+				}
+
+				require.Len(t, s.client.Actions(), 1)
+				assert.Equal(t, head.Key, s.client.Actions()[0].(k8stesting.GetAction).GetName())
+				require.NoError(t, s.backend.delete(ctx, testNamespace, head.Key))
+			}
+		})
+	}
+}

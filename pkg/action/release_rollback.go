@@ -230,7 +230,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 		switch {
 		case lastDeployedRevision.Version == prevRelease.Version():
 			prevDeployedRelease = prevRelease
-		case recoverySource == nil && lastDeployedRevision.Version == rollbackRelease.Version():
+		case lastDeployedRevision.Version == rollbackRelease.Version() && (recoverySource == nil || lastDeployedRevision.Multipart):
 			prevDeployedRelease = rollbackRelease
 		default:
 			prevDeployedRelease, err = history.Release(ctx, lastDeployedRevision.Version)
@@ -373,7 +373,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 		loaded = append(loaded, rollbackRelease)
 	}
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, loaded)
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, loaded, previousReleaseOptions{})
 	if err != nil {
 		return fmt.Errorf("load deployed and pending releases: %w", err)
 	}

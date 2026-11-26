@@ -304,7 +304,7 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 					}
 
 					cm.Kind, cm.APIVersion = "ConfigMap", "v1"
-					cm.Namespace, cm.ResourceVersion = "progress-ns", "1"
+					cm.Namespace, cm.ResourceVersion, cm.UID = "progress-ns", fmt.Sprint(len(s.requests)), types.UID("uid-"+cm.Name)
 
 					if r.Method == http.MethodPut && s.failConfigMaps[cm.Name] {
 						delete(s.failConfigMaps, cm.Name)
@@ -673,7 +673,7 @@ func addProgressPhaseRevisionWithStatus(t *testing.T, api *progressPhasesAPI, re
 	api.state.RWTransaction(func(s *progressPhasesAPIState) {
 		s.configMaps[key] = corev1.ConfigMap{
 			TypeMeta: metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
-			ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: "progress-ns", Labels: map[string]string{
+			ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: "progress-ns", UID: types.UID("uid-" + key), ResourceVersion: "1", Labels: map[string]string{
 				"owner": "helm", "name": "progress-release", "version": fmt.Sprint(revision), "status": status.String(),
 			}},
 			Data: map[string]string{"release": base64.StdEncoding.EncodeToString(body)},

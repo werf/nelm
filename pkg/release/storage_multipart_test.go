@@ -589,7 +589,11 @@ func TestMultipartStateUpdateAndUnchangedGroups(t *testing.T) {
 				count += descriptor.PartCount
 			}
 
-			assert.Greater(t, len(parts), count, "old generations remain until the revision is deleted")
+			assert.Len(t, parts, count)
+
+			got, err := s.storage.GetRelease(ctx, rls.Name, 1)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Config, got.Config())
 			require.NoError(t, s.storage.Delete(ctx, rls.Name, 1))
 			parts, err = s.backend.snapshotMultipartParts(ctx, after, testNamespace)
 			require.NoError(t, err)

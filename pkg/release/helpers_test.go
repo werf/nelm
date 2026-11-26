@@ -145,7 +145,9 @@ type pagedMetadataClient struct {
 }
 
 func (c *pagedMetadataClient) List(ctx context.Context, opts metav1.ListOptions) (*metav1.PartialObjectMetadataList, error) {
-	if lo.ContainsBy(c.requests, func(previous metav1.ListOptions) bool { return previous.Continue == opts.Continue }) {
+	if lo.ContainsBy(c.requests, func(previous metav1.ListOptions) bool {
+		return previous.Continue == opts.Continue && previous.LabelSelector == opts.LabelSelector
+	}) {
 		return nil, fmt.Errorf("page with continue token %q requested twice", opts.Continue)
 	}
 
@@ -156,7 +158,15 @@ func (c *pagedMetadataClient) List(ctx context.Context, opts metav1.ListOptions)
 		return nil, fmt.Errorf("unexpected continue token %q", opts.Continue)
 	}
 
-	return page, nil
+	sel, err := labels.Parse(opts.LabelSelector)
+	if err != nil {
+		return nil, fmt.Errorf("parse test selector: %w", err)
+	}
+
+	result := page.DeepCopy()
+	result.Items = lo.Filter(result.Items, func(i metav1.PartialObjectMetadata, _ int) bool { return sel.Matches(labels.Set(i.Labels)) })
+
+	return result, nil
 }
 
 func (c *pagedMetadataClient) Namespace(string) metadata.ResourceInterface {
@@ -474,7 +484,7 @@ func newTestStoredObject(t *testing.T, rls *helmrelease.Release) *storedObject {
 func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*storedObject) *pagedMetadataClient {
 	t.Helper()
 
-	objects, err := s.backend.multipartMetadata(context.Background(), testNamespace, heads[0].Labels[storageLabelName])
+	objects, err := s.backend.multipartMetadata(context.Background(), testNamespace, heads[0].Labels[storageLabelName], 0)
 	require.NoError(t, err)
 
 	objects = append(objects, heads...)
@@ -497,7 +507,7 @@ func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*sto
 	}
 
 	middle := len(items) / 2
-	metadataClient := &pagedMetadataClient{pages: map[string]*metav1.PartialObjectMetadataList{
+	metadataClient := &pagedMetadataClient{ResourceInterface: s.metadataClient.Resource(s.backend.gvr()).Namespace(testNamespace), pages: map[string]*metav1.PartialObjectMetadataList{
 		"":     {ListMeta: metav1.ListMeta{Continue: "next"}, Items: items[:middle]},
 		"next": {Items: items[middle:]},
 	}}

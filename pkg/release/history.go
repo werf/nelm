@@ -29,7 +29,10 @@ type UpdateReleaseStateOptions struct {
 }
 
 type History struct {
+	ordinary    map[int]ordinarySnapshot
+	readOnly    bool
 	releaseName string
+	rescueUID   string
 	revisions   []Revision
 	storage     ReleaseStorager
 	updateLock  sync.Mutex
@@ -49,6 +52,9 @@ func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) 
 		h.revisions = slices.DeleteFunc(h.revisions, func(r Revision) bool { return r.Version == result.IgnoredRevision })
 	}
 
+	h.readOnly = opts.ReadOnly
+	h.rescueUID = result.rescueUID
+
 	return result.RecoverySource, nil
 }
 
@@ -61,8 +67,15 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	rel.SetLastDeployed(now)
 
 	// A failed plan cancels ctx but must still record the revision.
-	if err := h.storage.Create(context.WithoutCancel(ctx), rel); err != nil {
+	snapshot := &ordinarySnapshot{}
+
+	writeCtx := context.WithValue(context.WithoutCancel(ctx), historyCallKey{name: rel.Name(), version: rel.Version()}, historyCall{ordinary: snapshot, rescueUID: h.rescueUID})
+	if err := h.storage.Create(writeCtx, rel); err != nil {
 		return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), err)
+	}
+
+	if snapshot.object != nil {
+		h.ordinary[rel.Version()] = *snapshot
 	}
 
 	if err := h.refresh(context.WithoutCancel(ctx)); err != nil {
@@ -91,6 +104,7 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 		return nil
 	}
 
+	delete(h.ordinary, revision)
 	h.revisions = slices.Delete(h.revisions, i, i+1)
 
 	return nil
@@ -104,14 +118,9 @@ func (h *History) LastRelease(ctx context.Context) (helmrel.Accessor, bool, erro
 		return nil, false, err
 	}
 
-	rls, err := revisionDataRelease(data)
+	rel, err := FullRevisionAccessor(ctx, data)
 	if err != nil {
-		return nil, false, fmt.Errorf("assemble last release: %w", err)
-	}
-
-	rel, err := helmrel.NewAccessor(rls)
-	if err != nil {
-		return nil, false, fmt.Errorf("wrap last release: %w", err)
+		return nil, false, err
 	}
 
 	return rel, true, nil
@@ -124,7 +133,7 @@ func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions
 	for i := len(revisions) - 1; i >= 0; i-- {
 		revision := revisions[i]
 		if revision.Deleting {
-			return nil, false, ErrRevisionDeleting
+			return nil, false, deletingRevisionError(revision)
 		}
 
 		// Phase labels cannot prove that an unpublished state is intact or not deleting.
@@ -155,19 +164,30 @@ func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions
 }
 
 func (h *History) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+	opts.ordinary = h.readSnapshot(revision.Version)
+
 	data, err := h.storage.LoadRevision(ctx, revision, opts)
 	if err != nil {
 		return nil, fmt.Errorf("load revision data: %w", err)
 	}
 
+	h.rememberReadSnapshot(data.Revision.Version, opts.ordinary)
+
 	return data, nil
 }
 
 func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, error) {
+	snapshot := h.readSnapshot(version)
+	if snapshot != nil {
+		ctx = context.WithValue(ctx, historyCallKey{name: h.releaseName, version: version}, historyCall{ordinary: snapshot})
+	}
+
 	rel, err := h.storage.GetRelease(ctx, h.releaseName, version)
 	if err != nil {
 		return nil, fmt.Errorf("get release %q (revision: %d): %w", h.releaseName, version, err)
 	}
+
+	h.rememberReadSnapshot(rel.Version(), snapshot)
 
 	return rel, nil
 }
@@ -190,7 +210,7 @@ func (h *History) RollbackRevision(ctx context.Context, version int) (Revision, 
 		}
 
 		if revision.Deleting {
-			return Revision{}, ErrRevisionDeleting
+			return Revision{}, deletingRevisionError(revision)
 		}
 
 		if revision.PayloadAbsent {
@@ -223,8 +243,15 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 		state.LastDeployed = state.FirstDeployed
 	}
 
-	if err := h.storage.UpdateRevisionState(context.WithoutCancel(ctx), revision, state); err != nil {
+	snapshot := h.ordinary[revision.Version]
+
+	writeCtx := context.WithValue(context.WithoutCancel(ctx), historyCallKey{name: revision.Name, version: revision.Version}, historyCall{ordinary: &snapshot})
+	if err := h.storage.UpdateRevisionState(writeCtx, revision, state); err != nil {
 		return fmt.Errorf("update release state: %w", err)
+	}
+
+	if snapshot.object != nil && snapshot.object.UID != "" {
+		h.ordinary[revision.Version] = snapshot
 	}
 
 	for i := range h.revisions {
@@ -238,6 +265,23 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 	return fmt.Errorf("revision %d not found in release history", revision.Version)
 }
 
+func (h *History) readSnapshot(version int) *ordinarySnapshot {
+	h.updateLock.Lock()
+	defer h.updateLock.Unlock()
+
+	if h.readOnly {
+		return nil
+	}
+
+	if version == 0 && len(h.revisions) > 0 {
+		version = h.revisions[len(h.revisions)-1].Version
+	}
+
+	snapshot := h.ordinary[version]
+
+	return &snapshot
+}
+
 func (h *History) refresh(ctx context.Context) error {
 	revisions, err := h.storage.Revisions(ctx, h.releaseName)
 	if err != nil {
@@ -245,13 +289,45 @@ func (h *History) refresh(ctx context.Context) error {
 	}
 
 	h.revisions = revisions
+	if len(h.ordinary) > 0 {
+		active := lo.SliceToMap(revisions, func(r Revision) (int, bool) { return r.Version, true })
+		for version := range h.ordinary {
+			if !active[version] {
+				delete(h.ordinary, version)
+			}
+		}
+	}
 
 	return nil
+}
+
+func (h *History) rememberReadSnapshot(version int, snapshot *ordinarySnapshot) {
+	if snapshot == nil || snapshot.object == nil || snapshot.release.Version != version {
+		return
+	}
+
+	h.updateLock.Lock()
+	defer h.updateLock.Unlock()
+
+	h.ordinary[version] = *snapshot
+}
+
+// The key scopes a History call to one revision as it passes through storage decorators.
+type historyCallKey struct {
+	name    string
+	version int
+}
+
+type historyCall struct {
+	ordinary  *ordinarySnapshot
+	rescueUID string
 }
 
 type CheckMutationResult struct {
 	IgnoredRevision int
 	RecoverySource  helmrel.Accessor
+
+	rescueUID string
 }
 
 type CheckMutationOptions struct {
@@ -261,7 +337,7 @@ type CheckMutationOptions struct {
 }
 
 func BuildHistory(ctx context.Context, releaseName string, historyStorage ReleaseStorager) (*History, error) {
-	h := &History{releaseName: releaseName, storage: historyStorage}
+	h := &History{ordinary: map[int]ordinarySnapshot{}, releaseName: releaseName, storage: historyStorage}
 
 	err := h.refresh(ctx)
 	if err != nil {
@@ -269,4 +345,10 @@ func BuildHistory(ctx context.Context, releaseName string, historyStorage Releas
 	}
 
 	return h, nil
+}
+
+func storageHistoryCall(ctx context.Context, name string, version int) historyCall {
+	call, _ := ctx.Value(historyCallKey{name: name, version: version}).(historyCall)
+
+	return call
 }

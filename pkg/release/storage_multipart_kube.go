@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -78,7 +79,12 @@ func (b *kubeStorageBackend) deleteMultipartObject(ctx context.Context, obj *sto
 				return fmt.Errorf("confirm deletion of storage object %q; remaining data retained: %w", obj.Key, readErr)
 			}
 
-			return fmt.Errorf("%w: storage object %q still exists after deletion; inspect its finalizers and the remaining storage objects", ErrRevisionDeleting, obj.Key)
+			version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
+			if err != nil {
+				return fmt.Errorf("identify retained object %q: %w", obj.Key, err)
+			}
+
+			return fmt.Errorf("%w: storage object %q still exists after deletion; inspect its finalizers", deletingRevisionError(Revision{Name: obj.Labels[storageLabelName], Namespace: obj.Namespace, Version: version}), obj.Key)
 		}
 	}
 
@@ -129,7 +135,7 @@ func (b *kubeStorageBackend) linkedMultipartState(ctx context.Context, head *sto
 	}
 
 	if state.Deleting {
-		return nil, nil, fmt.Errorf("%w: state object %q", ErrRevisionDeleting, obj.Key)
+		return nil, nil, deletingRevisionError(revision)
 	}
 
 	return obj, state, nil
@@ -161,6 +167,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 
 	next := *newMultipartState(rls)
 	next.Phase, next.Predecessor = multipartPhasePublished, state.Predecessor
+	next.Removed = state.Removed
 	next.Groups = make(map[string]multipartGroup, len(multipartGroups))
 
 	var parts []*storedObject
@@ -272,16 +279,16 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 		return err
 	}
 
-	if err := b.syncMultipartStub(ctx, state, nextObject); err != nil {
+	if err := b.syncMultipartStub(ctx, state, nextObject, base); err != nil {
 		return fmt.Errorf("multipart release %q revision %d was saved, but its Helm projection is incomplete: %w", state.Name, state.Revision, err)
 	}
 
 	return nil
 }
 
-func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multipartState, stateObj *storedObject) error {
+func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multipartState, stateObj, previous *storedObject) error {
 	if state.Deleting {
-		return ErrRevisionDeleting
+		return deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision})
 	}
 
 	if state.Phase != multipartPhasePublished {
@@ -291,6 +298,10 @@ func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multi
 	stub, err := newMultipartStub(state, stateObj)
 	if err != nil {
 		return err
+	}
+
+	if state.Removed != nil {
+		stub.Annotations[multipartProjectionAnnotation] = state.Removed.Token
 	}
 
 	head, err := b.get(ctx, stateObj.Namespace, stub.Key)
@@ -304,6 +315,38 @@ func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multi
 
 	if !linkedMultipartHead(head, stateObj) && !multipartMatchesPredecessor(head, state.Predecessor) {
 		return fmt.Errorf("conflicting real Helm release at %q; preserving both sources", head.Key)
+	}
+
+	for k, v := range head.Labels {
+		if _, managed := previous.Labels[k]; !managed {
+			if _, found := stub.Labels[k]; !found {
+				stub.Labels[k] = v
+			}
+		}
+	}
+
+	for k, v := range head.Annotations {
+		if _, managed := previous.Annotations[k]; !managed {
+			if _, found := stub.Annotations[k]; !found {
+				stub.Annotations[k] = v
+			}
+		}
+	}
+
+	if removed := state.Removed; removed != nil {
+		if head.Annotations[multipartProjectionAnnotation] != removed.Token {
+			for _, key := range removed.Labels {
+				if _, present := stateObj.Labels[key]; !present {
+					delete(stub.Labels, key)
+				}
+			}
+
+			for _, key := range removed.Annotations {
+				if _, present := stateObj.Annotations[key]; !present {
+					delete(stub.Annotations, key)
+				}
+			}
+		}
 	}
 
 	if bytes.Equal(head.Body, stub.Body) && reflect.DeepEqual(head.Labels, stub.Labels) && reflect.DeepEqual(head.Annotations, stub.Annotations) {
@@ -394,4 +437,31 @@ func multipartStateObject(state *multipartState, base *storedObject) (*storedObj
 	obj.Labels[storageLabelStatus] = state.Info.Status.String()
 
 	return &obj, nil
+}
+
+func removedStubMetadata(head, previous, next *storedObject, pending *stubMetadataRemoval) *stubMetadataRemoval {
+	var removed stubMetadataRemoval
+	if pending != nil && head.Annotations[multipartProjectionAnnotation] != pending.Token {
+		removed = *pending
+	}
+
+	for key := range multipartUserLabels(previous.Labels) {
+		if _, found := next.Labels[key]; !found && !slices.Contains(removed.Labels, key) {
+			removed.Labels = append(removed.Labels, key)
+		}
+	}
+
+	for key := range previous.Annotations {
+		if _, found := next.Annotations[key]; !found && !slices.Contains(removed.Annotations, key) {
+			removed.Annotations = append(removed.Annotations, key)
+		}
+	}
+
+	if len(removed.Labels)+len(removed.Annotations) == 0 {
+		return nil
+	}
+
+	removed.Token = multipartToken()
+
+	return &removed
 }

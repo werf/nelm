@@ -25,6 +25,7 @@ type releasePlanInstallConfig struct {
 
 func newReleasePlanInstallCommand(ctx context.Context, afterAllCommandsBuiltFuncs map[*cobra.Command]func(cmd *cobra.Command) error) *cobra.Command {
 	cfg := &releasePlanInstallConfig{}
+	cfg.SkipPlanArtifact = true
 
 	use := "install [options...] [-n namespace] [-r release]"
 	use += " [chart-dir|chart-repo-name/chart-name|chart-archive|chart-archive-url]"

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -21,19 +23,56 @@ type helmHeadDiagnostic struct {
 	Namespace string `json:"namespace"`
 	Version   int    `json:"version"`
 	Manifest  string `json:"manifest"`
-	Chart     *struct {
+	Info      *struct {
+		Annotations      map[string]string `json:"annotations"`
+		LastDeployed     json.RawMessage   `json:"last_deployed"`
+		Description      string            `json:"description"`
+		RollbackRevision *int              `json:"rollback_revision"`
+	} `json:"info"`
+	Chart *struct {
 		Metadata *struct {
+			ReleaseSummaryChart
+
 			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
 	} `json:"chart"`
 }
 
 func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+	if revision.Version == 0 && revision.Name != "" && revision.Namespace != "" {
+		revisions, err := s.readableRevisions(ctx, revision.Namespace, revision.Name)
+		if err != nil {
+			return nil, err
+		}
+
+		if len(revisions) == 0 {
+			return nil, ErrReleaseNotFound
+		}
+
+		revision = revisions[len(revisions)-1]
+	}
+
+	if revision.Deleting {
+		return nil, deletingRevisionError(revision)
+	}
+
 	if revision.Name == "" || revision.Namespace == "" || revision.Version <= 0 {
 		return nil, errors.New("release name, namespace and a positive revision are required")
 	}
 
-	head, err := s.backend.get(ctx, revision.Namespace, storageKey(revision.Name, revision.Version))
+	var snapshot *ordinarySnapshot
+	if _, ok := s.backend.(*kubeStorageBackend); ok {
+		snapshot = opts.ordinary
+	}
+
+	metadataHead := revision.Multipart || snapshot != nil && snapshot.object != nil
+
+	readHead := s.backend.get
+	if backend, ok := s.backend.(*kubeStorageBackend); ok && metadataHead {
+		readHead = backend.getObjectMetadata
+	}
+
+	head, err := readHead(ctx, revision.Namespace, storageKey(revision.Name, revision.Version))
 	if err != nil {
 		return nil, err
 	}
@@ -45,11 +84,26 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		}
 
 		if state != nil {
-			return b.loadMultipartData(ctx, obj, state, opts)
+			return b.loadMultipartData(ctx, obj, state, opts.selected(revision.Version, state.Info.Status.String()))
 		}
 	}
 
-	rls, err := decodeStoredObject(head)
+	var rls *helmrelease.Release
+
+	cached := snapshot.matches(head)
+	if cached {
+		rls, err = copyOrdinaryRelease(snapshot.release)
+	} else {
+		if head.Body == nil && metadataHead {
+			head, err = s.backend.get(ctx, revision.Namespace, head.Key)
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		rls, err = decodeStoredRelease(head, snapshot != nil)
+	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +121,8 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		return nil, fmt.Errorf("%w: revision %d of release %q has a multipart stub but its state is unavailable; retry reading and check the storage objects", ErrReleaseUndecodable, revision.Version, revision.Name)
 	}
 
+	opts = opts.selected(revision.Version, rls.Info.Status.String())
+
 	data := &RevisionData{
 		Revision:  revisionFromRelease(rls),
 		State:     revisionStateFromRelease(rls),
@@ -74,6 +130,12 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		Loaded:    opts,
 		Published: true,
 	}
+	if snapshot != nil && !cached {
+		if err := snapshot.capture(rls, head); err != nil {
+			return nil, err
+		}
+	}
+
 	if rls.Chart != nil && rls.Chart.Metadata != nil {
 		data.Chart = &ReleaseSummaryChart{
 			Name:       rls.Chart.Metadata.Name,
@@ -107,43 +169,9 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 	return data, nil
 }
 
-func (b *kubeStorageBackend) classifyMultipartHeadSummary(ctx context.Context, obj *storedObject, revision Revision) (RevisionSummary, error) {
-	var diagnostic helmHeadDiagnostic
-	if err := decodeReleaseBody(obj.Body, &diagnostic); err != nil {
-		return RevisionSummary{}, fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, obj.Key, err)
-	}
-
-	if diagnostic.Manifest != multipartManifest {
-		return RevisionSummary{}, nil
-	}
-
-	if diagnostic.Name != revision.Name || diagnostic.Namespace != revision.Namespace || diagnostic.Version != revision.Version {
-		return RevisionSummary{}, fmt.Errorf("%w: multipart head %q has inconsistent release identity", ErrReleaseUndecodable, obj.Key)
-	}
-
-	if diagnostic.Chart == nil || diagnostic.Chart.Metadata == nil {
-		return RevisionSummary{}, fmt.Errorf("%w: multipart guard at %q has no chart origin", ErrReleaseUndecodable, obj.Key)
-	}
-
-	origin, err := decodeMultipartOrigin(diagnostic.Chart.Metadata.Annotations)
-	if err != nil {
-		return RevisionSummary{}, err
-	}
-
-	if origin.Name == revision.Name && origin.Namespace == revision.Namespace && origin.Revision == revision.Version {
-		return RevisionSummary{}, fmt.Errorf("%w: multipart release %q revision %d has unavailable state; retry reading and check storage objects", ErrReleaseUndecodable, revision.Name, revision.Version)
-	}
-
-	log.Default.Warn(ctx, "Release %q revision %d is a copied Helm multipart stub without its own payload", revision.Name, revision.Version)
-
-	revision.PayloadAbsent = true
-	summary, err := decodeStoredSummary(obj)
-
-	return RevisionSummary{Revision: revision, Summary: summary, DecodeErr: err}, nil
-}
-
-func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision) (helmrel.Accessor, error) {
+func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision, snapshot *ordinarySnapshot) (helmrel.Accessor, error) {
 	data, err := s.LoadRevision(ctx, revision, LoadRevisionOptions{
+		ordinary:  snapshot,
 		Resources: true,
 		Config:    true,
 		Defaults:  true,
@@ -153,7 +181,7 @@ func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision
 		return nil, err
 	}
 
-	return fullRevisionAccessor(data)
+	return FullRevisionAccessor(ctx, data)
 }
 
 func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
@@ -163,6 +191,7 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 
 	data := &RevisionData{
 		Revision: Revision{
+			Multipart:   true,
 			Name:        state.Name,
 			Namespace:   state.Namespace,
 			Version:     state.Revision,
@@ -176,8 +205,6 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 		Multipart: true,
 		Published: state.Phase == multipartPhasePublished,
 	}
-
-	var groupErr error
 	for _, name := range multipartGroups {
 		wanted := map[string]bool{
 			"resources": opts.Resources,
@@ -189,10 +216,9 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 			continue
 		}
 
-		body, err := b.readMultipartGroup(ctx, obj.Namespace, state, name)
+		body, err := b.readMultipartGroup(ctx, obj, state, name)
 		if err != nil {
-			groupErr = err
-			break
+			return nil, fmt.Errorf("release %q revision %d group %q: %w", state.Name, state.Revision, name, err)
 		}
 
 		descriptor := state.Groups[name]
@@ -248,19 +274,15 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 		}
 
 		if err != nil {
-			groupErr = fmt.Errorf("decode group %q: %w", name, err)
-			break
+			return nil, fmt.Errorf("%w: release %q revision %d group %q: %w", ErrReleaseUndecodable, state.Name, state.Revision, name, err)
 		}
-	}
-
-	if groupErr != nil {
-		return nil, fmt.Errorf("%w: release %q revision %d: %w", ErrReleaseUndecodable, state.Name, state.Revision, groupErr)
 	}
 
 	return data, nil
 }
 
-func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, namespace string, state *multipartState, name string) ([]byte, error) {
+func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *storedObject, state *multipartState, name string) ([]byte, error) {
+	namespace := obj.Namespace
 	descriptor := state.Groups[name]
 
 	var body bytes.Buffer
@@ -269,7 +291,27 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, namespace s
 
 		part, err := b.get(ctx, namespace, key)
 		if errors.Is(err, ErrReleaseNotFound) {
-			return nil, fmt.Errorf("part %q is missing", key)
+			current, checkErr := b.get(ctx, namespace, obj.Key)
+			if errors.Is(checkErr, ErrReleaseNotFound) || checkErr == nil && (current.UID != obj.UID) {
+				return nil, fmt.Errorf("multipart state %q changed while reading part %q; retry the read", obj.Key, key)
+			}
+
+			if checkErr != nil {
+				return nil, fmt.Errorf("check state for missing part %q: %w", key, checkErr)
+			}
+
+			if current.ResourceVersion != obj.ResourceVersion {
+				active, err := decodeMultipartState(current)
+				if err != nil {
+					return nil, err
+				}
+
+				if active.Groups[name].Generation != descriptor.Generation {
+					return nil, fmt.Errorf("multipart group %q changed while reading part %q; retry the read", name, key)
+				}
+			}
+
+			return nil, fmt.Errorf("%w: part %q is missing", ErrReleaseUndecodable, key)
 		}
 
 		if err != nil {
@@ -277,19 +319,19 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, namespace s
 		}
 
 		if part.Namespace != namespace || part.Key != key || part.DataKey != multipartChunkKey || part.Labels[storageLabelOwner] != multipartOwner || part.Labels[storageLabelName] != state.Name || part.Labels[storageLabelVersion] != fmt.Sprint(state.Revision) || part.Labels[multipartRoleLabel] != "part" || part.Labels[multipartGroupLabel] != name || part.Labels[multipartGenerationLabel] != descriptor.Generation {
-			return nil, fmt.Errorf("part %q has invalid ownership or identity", key)
+			return nil, fmt.Errorf("%w: part %q has invalid ownership or identity", ErrReleaseUndecodable, key)
 		}
 
 		chunk := part.Body
 		if b.multipartBase64 {
 			chunk, err = base64.StdEncoding.DecodeString(string(chunk))
 			if err != nil {
-				return nil, fmt.Errorf("decode part %q: %w", key, err)
+				return nil, fmt.Errorf("%w: decode part %q: %w", ErrReleaseUndecodable, key, err)
 			}
 		}
 
 		if len(chunk) == 0 || body.Len()+len(chunk) > descriptor.CompressedSize {
-			return nil, fmt.Errorf("part %q exceeds declared group size or is empty", key)
+			return nil, fmt.Errorf("%w: part %q exceeds declared group size or is empty", ErrReleaseUndecodable, key)
 		}
 
 		body.Write(chunk)
@@ -298,7 +340,21 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, namespace s
 	return body.Bytes(), nil
 }
 
-func fullRevisionAccessor(data *RevisionData) (helmrel.Accessor, error) {
+func (opts LoadRevisionOptions) selected(version int, status string) LoadRevisionOptions {
+	if slices.Contains(opts.FullForVersions, version) {
+		opts.Resources, opts.Config, opts.Defaults, opts.Archive = true, true, true, true
+	} else if opts.CompareDeployed && status == "deployed" {
+		opts.Resources, opts.Config = true, true
+	}
+
+	opts.CompareDeployed = false
+	opts.FullForVersions = nil
+	opts.ordinary = nil
+
+	return opts
+}
+
+func FullRevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
 	rls, err := revisionDataRelease(data)
 	if err != nil {
 		return nil, err
@@ -310,6 +366,35 @@ func fullRevisionAccessor(data *RevisionData) (helmrel.Accessor, error) {
 	}
 
 	return acc, nil
+}
+
+func classifyMultipartHead(ctx context.Context, diagnostic *helmHeadDiagnostic, obj *storedObject, revision Revision) (Revision, error) {
+	if diagnostic.Manifest != multipartManifest {
+		return revision, nil
+	}
+
+	if diagnostic.Name != revision.Name || diagnostic.Namespace != revision.Namespace || diagnostic.Version != revision.Version {
+		return revision, fmt.Errorf("%w: multipart head %q has inconsistent release identity", ErrReleaseUndecodable, obj.Key)
+	}
+
+	if diagnostic.Chart == nil || diagnostic.Chart.Metadata == nil {
+		return revision, fmt.Errorf("%w: multipart guard at %q has no chart origin", ErrReleaseUndecodable, obj.Key)
+	}
+
+	origin, err := decodeMultipartOrigin(diagnostic.Chart.Metadata.Annotations)
+	if err != nil {
+		return revision, err
+	}
+
+	if origin.Name == revision.Name && origin.Namespace == revision.Namespace && origin.Revision == revision.Version {
+		return revision, fmt.Errorf("%w: multipart release %q revision %d has unavailable state; retry reading and check storage objects", ErrReleaseUndecodable, revision.Name, revision.Version)
+	}
+
+	log.Default.Warn(ctx, "Release %q revision %d is a copied Helm multipart stub without its own payload", revision.Name, revision.Version)
+
+	revision.PayloadAbsent = true
+
+	return revision, nil
 }
 
 func revisionDataRelease(data *RevisionData) (*helmrelease.Release, error) {

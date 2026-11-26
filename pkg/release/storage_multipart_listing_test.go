@@ -11,6 +11,34 @@ import (
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
 
+func TestKubeHistoryReusesListedBodiesWithoutMetadataClient(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			for v := 1; v <= 3; v++ {
+				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus("ordinary", v, helmreleasecommon.StatusDeployed))))
+			}
+
+			s.backend.metadataClient = nil
+			for _, limit := range []int{-1, 0, 2} {
+				s.client.ClearActions()
+				result, err := s.storage.ListRevisionSummaries(ctx, "ordinary", ListRevisionSummariesOptions{Limit: limit})
+				require.NoError(t, err)
+
+				expected := []int{1, 2, 3}
+				if limit == 2 {
+					expected = expected[1:]
+				}
+
+				assert.Equal(t, expected, summaryVersions(t, result))
+				assert.Equal(t, 2, countActions(s.client.Actions(), "list"))
+				assert.Zero(t, countActions(s.client.Actions(), "get"))
+			}
+		})
+	}
+}
+
 func TestMultipartLatestSummariesReadOnlyWinningState(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
@@ -69,13 +97,24 @@ func TestMultipartLatestSummariesReadOnlyWinningState(t *testing.T) {
 				s.client.ClearActions()
 				summaries, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{LabelSelector: test.selector})
 				require.NoError(t, err)
-				require.Len(t, metadataClient.requests, 2)
-				assert.Equal(t, 2, countActions(s.client.Actions(), "list"))
-				assert.Equal(t, test.stateReads, countActions(s.client.Actions(), "get"))
+				require.Len(t, metadataClient.requests, 4)
+				assert.Zero(t, countActions(s.client.Actions(), "list"))
+
+				expectedReads := test.stateReads
+				if test.selector == "" && !test.native[3] {
+					expectedReads++
+				}
+
+				assert.Equal(t, expectedReads, countActions(s.client.Actions(), "get"))
 
 				for _, action := range s.client.Actions() {
 					if action.GetVerb() == "get" {
-						assert.Equal(t, multipartStateName("multipart", 3), action.(k8stesting.GetAction).GetName())
+						expected := storageKey("multipart", 3)
+						if test.native[3] {
+							expected = multipartStateName("multipart", 3)
+						}
+
+						assert.Equal(t, expected, action.(k8stesting.GetAction).GetName())
 					}
 				}
 

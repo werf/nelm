@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
@@ -40,7 +42,7 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 		}
 
 		latest = max(latest, r.Version)
-		if r.Multipart && r.Status == helmreleasecommon.StatusDeployed.String() {
+		if r.Multipart && r.StoragePhase == multipartPhasePublished && !r.Deleting && r.Status == helmreleasecommon.StatusDeployed.String() {
 			sources[r.Version] = obj
 		}
 
@@ -71,15 +73,23 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 		}
 
 		status := heads[version].Labels[storageLabelStatus]
-		if (status != helmreleasecommon.StatusDeployed.String() && status != helmreleasecommon.StatusFailed.String()) || !pendingAfterMultipart(version-1) {
+
+		head := heads[version-1]
+		if head == nil || sources[version-2] == nil {
 			continue
 		}
 
-		head := heads[version-1]
+		superseded := head.Labels[storageLabelStatus] == helmreleasecommon.StatusSuperseded.String() && status == helmreleasecommon.StatusFailed.String()
+		if !superseded && (!pendingAfterMultipart(version-1) || (status != helmreleasecommon.StatusDeployed.String() && status != helmreleasecommon.StatusFailed.String())) {
+			continue
+		}
 
-		body, err := b.get(ctx, head.Namespace, head.Key)
-		if err != nil {
-			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", version-1, err)
+		body := head
+		if body.Body == nil {
+			body, err = b.get(ctx, head.Namespace, head.Key)
+			if err != nil {
+				return result, fmt.Errorf("inspect Helm rollback revision %d: %w", version-1, err)
+			}
 		}
 
 		var diagnostic helmHeadDiagnostic
@@ -97,6 +107,28 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 			}
 		}
 
+		if superseded {
+			if diagnostic.Info == nil {
+				continue
+			}
+
+			var target int
+			if diagnostic.Info.RollbackRevision != nil {
+				target = *diagnostic.Info.RollbackRevision
+			} else {
+				k, err := strconv.Atoi(strings.TrimPrefix(diagnostic.Info.Description, "Rollback to "))
+				if err != nil || diagnostic.Info.Description != "Rollback to "+strconv.Itoa(k) {
+					continue
+				}
+
+				target = k
+			}
+
+			if target < 1 || target >= version-2 {
+				continue
+			}
+		}
+
 		if opts.RollbackRevision != version-2 {
 			return result, fmt.Errorf("release %q has an interrupted Helm rollback followed by revision %d; use Nelm to roll back explicitly to revision %d", name, version, version-2)
 		}
@@ -105,6 +137,8 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 		if err != nil {
 			return result, fmt.Errorf("load multipart rollback source revision %d: %w", version-2, err)
 		}
+
+		result.rescueUID = sources[version-2].UID
 
 		return result, nil
 	}
@@ -143,7 +177,7 @@ func (b *kubeStorageBackend) loadRecoverySource(ctx context.Context, source *sto
 	}
 
 	if state.Deleting {
-		return nil, ErrRevisionDeleting
+		return nil, deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision})
 	}
 
 	data, err := b.loadMultipartData(ctx, obj, state, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
@@ -151,5 +185,5 @@ func (b *kubeStorageBackend) loadRecoverySource(ctx context.Context, source *sto
 		return nil, err
 	}
 
-	return fullRevisionAccessor(data)
+	return FullRevisionAccessor(ctx, data)
 }

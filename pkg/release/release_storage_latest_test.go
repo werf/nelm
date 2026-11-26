@@ -22,8 +22,8 @@ import (
 
 func TestReleaseStorage_AnnotationsSurviveStorageAndListing(t *testing.T) {
 	ctx := context.Background()
-	s := newTestKubeStorage(t, kubeStorageKindSecret, "ns", 0)
-	rls := newTestRelease("ns", "myrel", 1, helmreleasecommon.StatusDeployed)
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	rls := newTestRelease(testNamespace, "myrel", 1, helmreleasecommon.StatusDeployed)
 	rls.Info.Annotations = map[string]string{"packages.deckhouse.io/managed-by": "deckhouse"}
 	acc, err := helmrel.NewAccessor(rls)
 	require.NoError(t, err)

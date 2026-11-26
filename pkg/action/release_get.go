@@ -127,24 +127,8 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 	log.Default.Debug(ctx, "Get release")
 
 	revision := release.Revision{Name: releaseName, Namespace: releaseNamespace, Version: opts.Revision}
-	if revision.Version == 0 {
-		revisions, listErr := releaseStorage.Revisions(ctx, releaseName)
-		if listErr != nil {
-			return nil, fmt.Errorf("list release revisions: %w", listErr)
-		}
 
-		if len(revisions) == 0 {
-			err = release.ErrReleaseNotFound
-		} else {
-			revision = revisions[len(revisions)-1]
-		}
-	}
-
-	var projection *release.RevisionData
-	if err == nil {
-		projection, err = releaseStorage.LoadRevision(ctx, revision, release.LoadRevisionOptions{Resources: true, Config: !opts.SkipValues, Defaults: !opts.SkipValues})
-	}
-
+	projection, err := releaseStorage.LoadRevision(ctx, revision, release.LoadRevisionOptions{Resources: true, Config: !opts.SkipValues, Defaults: !opts.SkipValues})
 	if err != nil {
 		if errors.Is(err, release.ErrReleaseUndecodable) {
 			return nil, fmt.Errorf("read release data: %w; check the stored revision before retrying", err)

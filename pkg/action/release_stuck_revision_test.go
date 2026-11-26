@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/werf/logboek"
 	"github.com/werf/nelm/v2/pkg/common"
@@ -233,7 +234,7 @@ func addStuckRevisionWithFullBody(t *testing.T, api *progressPhasesAPI, revision
 	api.state.RWTransaction(func(s *progressPhasesAPIState) {
 		s.configMaps[key] = corev1.ConfigMap{
 			TypeMeta: metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
-			ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: "progress-ns", Annotations: map[string]string{
+			ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: "progress-ns", UID: types.UID("uid-" + key), ResourceVersion: "1", Annotations: map[string]string{
 				"werf.io/release-version": "v1", "example.com/team": "platform",
 			}, Labels: map[string]string{
 				"owner": "helm", "name": "progress-release", "version": strconv.Itoa(revision), "status": helmreleasestatus.StatusPendingUpgrade.String(),

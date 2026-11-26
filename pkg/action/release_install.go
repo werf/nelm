@@ -388,22 +388,13 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, re
 		return nil, fmt.Errorf("check release history: %w", err)
 	}
 
-	prevRelease, prevReleaseFound, err := history.LastRelease(ctx)
+	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{compareConfig: true, autoRollback: opts.AutoRollback, needDeployed: !usePlan || opts.AutoRollback})
 	if err != nil {
-		return nil, fmt.Errorf("get previous release: %w", err)
+		return nil, fmt.Errorf("load release predecessors: %w", err)
 	}
 
 	revisions := history.Revisions()
 	newRevision, deployType := resolveDeployState(revisions)
-
-	var prevDeployedRelease helmrel.Accessor
-	if lastDeployedRevision, found := lo.Last(release.DeployedRevisions(revisions)); found {
-		if prevReleaseFound && prevRelease.Version() == lastDeployedRevision.Version {
-			prevDeployedRelease = prevRelease
-		} else if prevDeployedRelease, err = history.Release(ctx, lastDeployedRevision.Version); err != nil {
-			return nil, fmt.Errorf("get previous deployed release: %w", err)
-		}
-	}
 
 	// Like release rollback, auto-rollback uses the caller's options, without the ones from the
 	// .werf-data of the new chart that are merged below.
@@ -697,7 +688,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, re
 
 		log.Default.Debug(ctx, "Build release infos")
 
-		prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease})
+		prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("load deployed and pending releases: %w", err)
 		}
@@ -1195,7 +1186,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleasesSkippingPruned(ctx, history)
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, nil, previousReleaseOptions{skipPruned: true})
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("load deployed and pending releases: %w", err))
 	}

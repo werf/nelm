@@ -283,6 +283,12 @@ func ChartRender(ctx context.Context, opts ChartRenderOptions) (*ChartRenderResu
 		return nil, fmt.Errorf("build release history: %w", err)
 	}
 
+	if opts.Remote {
+		if _, err := history.CheckMutation(ctx, release.CheckMutationOptions{ReadOnly: true}); err != nil {
+			return nil, fmt.Errorf("check release history: %w", err)
+		}
+	}
+
 	revisions := history.Revisions()
 
 	newRevision, deployType := resolveDeployState(revisions)

@@ -222,7 +222,7 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 
 							start = time.Now()
 
-							require.NoError(t, backend.syncMultipartStub(ctx, stored, obj))
+							require.NoError(t, backend.syncMultipartStub(ctx, stored, obj, obj))
 
 							measurement.RepairDuration, measurement.RepairRequests = time.Since(start), requests.Load()
 

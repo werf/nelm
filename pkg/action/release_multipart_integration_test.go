@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,7 +30,9 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/werf/logboek"
 	"github.com/werf/nelm/v2/pkg/common"
+	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/release"
@@ -63,7 +67,7 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 				_, err = rand.NewChaCha8([32]byte{42}).Read(payload)
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(filepath.Join(chart, "payload.bin"), payload, 0o600))
-				actionCtx := newStuckRevisionContext(t)
+				actionCtx := logboek.NewContext(t.Context(), logboek.NewLogger(io.Discard, io.Discard))
 				installOptions := ReleaseInstallOptions{Chart: chart, KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, NoCreateNamespace: true, NoShowNotes: true, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, TempDirPath: t.TempDir()}
 				installOptions.ValuesSet = []string{"variant=multipart"}
 				_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
@@ -103,6 +107,11 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 					if status == "pending-rollback" {
 						_, err = ReleasePlanInstall(actionCtx, "probe", namespace.Name, ReleasePlanInstallOptions{Chart: chart, KubeConnectionOptions: connection, ReleaseInstallRuntimeOptions: installOptions.ReleaseInstallRuntimeOptions, TempDirPath: t.TempDir()})
 						require.NoError(t, err)
+						rendered, err := ChartRender(actionCtx, ChartRenderOptions{Chart: chart, Remote: true, OutputNoPrint: true, ReleaseName: "probe", ReleaseNamespace: namespace.Name, ReleaseStorageDriver: backend, KubeConnectionOptions: connection, TempDirPath: t.TempDir()})
+						require.NoError(t, err)
+						require.NotNil(t, rendered.installable)
+						assert.Equal(t, 2, rendered.installable.Revision)
+
 						revs, err := storage.Revisions(ctx, "probe")
 						require.NoError(t, err)
 						require.Len(t, revs, 2)
@@ -225,7 +234,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 			events := make(chan requestEvent, 10000)
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-				event := requestEvent{method: request.Method, path: request.URL.Path, accept: request.Header.Get("Accept")}
+				event := requestEvent{method: request.Method, accept: request.Header.Get("Accept"), path: request.URL.Path}
 				if request.Method == http.MethodPut && strings.HasSuffix(request.URL.Path, ".state") {
 					body, readErr := io.ReadAll(request.Body)
 					if readErr != nil {
@@ -305,7 +314,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(chart, "payload.bin"), payload, 0o600))
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
-			actionCtx := newStuckRevisionContext(t)
+			actionCtx := logboek.NewContext(t.Context(), logboek.NewLogger(io.Discard, io.Discard))
 			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, ReleaseInstallOptions{
 				Chart:                        chart,
 				KubeConnectionOptions:        connection,
@@ -316,6 +325,154 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				TempDirPath:                  t.TempDir(),
 			})
 			require.NoError(t, err)
+
+			for _, mode := range []string{"lint", "preview", "install", "artifact"} {
+				for len(events) > 0 {
+					<-events
+				}
+
+				var expected []string
+				switch mode {
+				case "lint":
+					err = ChartLint(actionCtx, ChartLintOptions{Chart: chart, ReleaseName: "probe", ReleaseNamespace: namespace.Name, ReleaseStorageDriver: backend, KubeConnectionOptions: connection, Remote: true, TempDirPath: t.TempDir()})
+					expected = []string{"resources"}
+				case "preview", "artifact":
+					planOpts := ReleasePlanInstallOptions{Chart: chart, KubeConnectionOptions: connection, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, SkipPlanArtifact: true, TempDirPath: t.TempDir()}
+
+					expected = []string{"config", "resources"}
+					if mode == "artifact" {
+						planOpts.PlanArtifactPath = filepath.Join(t.TempDir(), "install.gz")
+
+						expected = append(expected, "archive", "defaults")
+					}
+
+					_, err = ReleasePlanInstall(actionCtx, "probe", namespace.Name, planOpts)
+					require.NoError(t, err)
+
+					if mode == "artifact" {
+						saved, err := ReadPlanArtifact(actionCtx, planOpts.PlanArtifactPath, "", t.TempDir())
+						require.NoError(t, err)
+						require.Equal(t, "v2", saved.APIVersion)
+						require.NotNil(t, saved.Data.Plan)
+
+						for _, info := range saved.Data.ReleaseInfos {
+							require.NotNil(t, info.Release)
+							full, err := release.ReleaserToV1Release(info.Release.Accessor.Releaser())
+							require.NoError(t, err)
+							require.NotNil(t, full.Chart)
+
+							var archived []byte
+							for _, f := range full.Chart.Files {
+								if f.Name == "payload.bin" {
+									archived = f.Data
+								}
+							}
+
+							require.Equal(t, payload, archived)
+						}
+					}
+				case "install":
+					_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, ReleaseInstallOptions{Chart: chart, KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, NoCreateNamespace: true, NoShowNotes: true, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, TempDirPath: t.TempDir()})
+					expected = []string{"config", "resources"}
+				}
+
+				require.NoError(t, err, mode)
+
+				seen := map[string]bool{}
+
+				groups := map[string]bool{}
+				for len(events) > 0 {
+					event := <-events
+					if event.method != http.MethodGet || !strings.Contains(event.path, ".part-") || strings.Contains(event.accept, "PartialObjectMetadata") {
+						continue
+					}
+
+					assert.False(t, seen[event.path], "%s read %s more than once", mode, event.path)
+
+					seen[event.path] = true
+					for _, g := range []string{"resources", "config", "defaults", "archive"} {
+						if strings.Contains(event.path, "."+g+".") {
+							groups[g] = true
+						}
+					}
+				}
+
+				assert.ElementsMatch(t, expected, slices.Collect(maps.Keys(groups)), mode)
+				t.Logf("%s: %d part GETs, groups %v", mode, len(seen), slices.Sorted(maps.Keys(groups)))
+			}
+
+			t.Run("distinct predecessors", func(t *testing.T) {
+				kc, err := kube.NewKubeConfig(ctx, kube.KubeConfigOptions{KubeConnectionOptions: connection, KubeContextNamespace: namespace.Name})
+				require.NoError(t, err)
+				factory, err := kube.NewClientFactory(ctx, kc)
+				require.NoError(t, err)
+				store, err := release.NewReleaseStorage(ctx, namespace.Name, backend, factory, release.ReleaseStorageOptions{})
+				require.NoError(t, err)
+				original, err := store.GetRelease(ctx, "probe", 1)
+				require.NoError(t, err)
+				prev, err := release.ReleaserToV1Release(original.Releaser())
+				require.NoError(t, err)
+
+				for i, status := range []helmreleasecommon.Status{helmreleasecommon.StatusPendingUpgrade, helmreleasecommon.StatusDeployed, helmreleasecommon.StatusFailed} {
+					prev.Version = i + 2
+					prev.Info.Status = status
+
+					require.NoError(t, store.Create(ctx, original))
+				}
+
+				for _, autoRollback := range []bool{false, true} {
+					for len(events) > 0 {
+						<-events
+					}
+
+					history, err := release.BuildHistory(ctx, "probe", store)
+					require.NoError(t, err)
+					last, deployed, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{compareConfig: true, needDeployed: true, autoRollback: autoRollback})
+					require.NoError(t, err)
+					require.Equal(t, 4, last.Version())
+					require.Equal(t, 3, deployed.Version())
+					rels, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{last, deployed}, previousReleaseOptions{})
+					require.NoError(t, err)
+					require.Len(t, rels, 3)
+
+					var (
+						parts  []string
+						states []string
+					)
+					for len(events) > 0 {
+						event := <-events
+						if event.method != http.MethodGet || strings.Contains(event.accept, "PartialObjectMetadata") {
+							continue
+						}
+
+						name := filepath.Base(event.path)
+						if strings.HasSuffix(name, ".state") {
+							states = append(states, name)
+						}
+
+						if strings.Contains(name, ".part-") {
+							parts = append(parts, strings.Join(strings.Split(name, ".")[:6], "."))
+						}
+					}
+
+					expected := []string{"nelm.release.v1.probe.v3.resources", "nelm.release.v1.probe.v4.resources"}
+					if autoRollback {
+						expected = append(expected, "nelm.release.v1.probe.v3.config", "nelm.release.v1.probe.v3.defaults", "nelm.release.v1.probe.v3.archive", "nelm.release.v1.probe.v3.archive")
+						full, err := release.ReleaserToV1Release(deployed.Releaser())
+						require.NoError(t, err)
+						require.NotNil(t, full.Chart)
+						assert.NotEmpty(t, full.Chart.Files)
+					}
+
+					assert.ElementsMatch(t, expected, parts)
+					assert.ElementsMatch(t, []string{"nelm.release.v1.probe.v1.state", "nelm.release.v1.probe.v2.state", "nelm.release.v1.probe.v3.state", "nelm.release.v1.probe.v4.state"}, states)
+					t.Logf("distinct predecessors, autoRollback=%t: %v, state reads %v", autoRollback, parts, states)
+				}
+
+				for v := 2; v <= 4; v++ {
+					require.NoError(t, store.Delete(ctx, "probe", v))
+				}
+			})
 
 			selector := "owner=nelm,werf.io/nelm-storage-group in (config,defaults,archive)"
 			if backend == "secret" {
@@ -396,6 +553,29 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			for _, name := range []string{"probe-a", "probe-b"} {
 				_, err := client.CoreV1().ConfigMaps(namespace.Name).Get(ctx, name, metav1.GetOptions{})
 				require.True(t, apierrors.IsNotFound(err))
+			}
+
+			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, ReleaseInstallOptions{Chart: chart, KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, NoCreateNamespace: true, NoShowNotes: true, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, TempDirPath: t.TempDir()})
+			require.NoError(t, err)
+
+			if backend == "secret" {
+				require.NoError(t, client.CoreV1().Secrets(namespace.Name).Delete(ctx, "sh.helm.release.v1.probe.v1", metav1.DeleteOptions{}))
+				require.NoError(t, client.CoreV1().Secrets(namespace.Name).Delete(ctx, "nelm.release.v1.probe.v1.state", metav1.DeleteOptions{}))
+			} else {
+				require.NoError(t, client.CoreV1().ConfigMaps(namespace.Name).Delete(ctx, "sh.helm.release.v1.probe.v1", metav1.DeleteOptions{}))
+			}
+
+			require.NoError(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, uninstallOptions))
+
+			listOpts := metav1.ListOptions{LabelSelector: "owner=nelm,name=probe"}
+			if backend == "secret" {
+				items, err := client.CoreV1().Secrets(namespace.Name).List(ctx, listOpts)
+				require.NoError(t, err)
+				assert.Empty(t, items.Items)
+			} else {
+				items, err := client.CoreV1().ConfigMaps(namespace.Name).List(ctx, listOpts)
+				require.NoError(t, err)
+				assert.Empty(t, items.Items)
 			}
 		})
 	}

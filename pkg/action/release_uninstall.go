@@ -240,6 +240,10 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		revisions := history.Revisions()
 		if len(revisions) == 0 {
+			if err := releaseStorage.FinalizeUninstall(ctx, releaseName); err != nil {
+				return fmt.Errorf("clean up release storage: %w", err)
+			}
+
 			log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped release %q (namespace: %q) uninstall: no release found", releaseName, releaseNamespace)))
 
 			return nil
@@ -262,7 +266,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 				}
 			}
 
-			return nil
+			return releaseStorage.FinalizeUninstall(ctx, releaseName)
 		}
 
 		previousRevision := projection.Revision
@@ -478,6 +482,12 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			}
 		}
 
+		if !criticalErrs.HasErrors() {
+			if err := releaseStorage.FinalizeUninstall(ctx, releaseName); err != nil {
+				criticalErrs.Add(fmt.Errorf("clean up release storage: %w", err))
+			}
+		}
+
 		if criticalErrs.HasErrors() {
 			allErrs := &util.MultiError{}
 			allErrs.Add(criticalErrs, nonCriticalErrs)
@@ -487,11 +497,11 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		if nonCriticalErrs.HasErrors() {
 			return fmt.Errorf("uninstall succeeded for release %q (namespace: %q), but non-critical errors encountered: %w", releaseName, releaseNamespace, nonCriticalErrs)
-		} else {
-			log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Uninstalled release %q (namespace: %q)", releaseName, releaseNamespace)))
-
-			return nil
 		}
+
+		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Uninstalled release %q (namespace: %q)", releaseName, releaseNamespace)))
+
+		return nil
 	}(); err != nil {
 		return err
 	}

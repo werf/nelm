@@ -110,41 +110,12 @@ func decodeStoredObject(obj *storedObject) (*helmrelease.Release, error) {
 }
 
 func decodeStoredSummary(obj *storedObject) (*ReleaseSummary, error) {
-	var body struct {
-		Info *struct {
-			Annotations  map[string]string `json:"annotations"`
-			LastDeployed json.RawMessage   `json:"last_deployed"`
-		} `json:"info"`
-		Chart *struct {
-			Metadata *ReleaseSummaryChart `json:"metadata"`
-		} `json:"chart"`
-	}
-
+	var body helmHeadDiagnostic
 	if err := decodeReleaseBody(obj.Body, &body); err != nil {
 		return nil, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
 	}
 
-	if body.Info == nil {
-		return nil, fmt.Errorf("%w: object %q (namespace: %q): release info is required", ErrReleaseUndecodable, obj.Key, obj.Namespace)
-	}
-
-	summary := &ReleaseSummary{Annotations: body.Info.Annotations}
-	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-		summary.Annotations = maps.Clone(obj.Annotations)
-	}
-
-	// Matches helmrelease.Info, which reads an empty string as a zero time.
-	if raw := string(body.Info.LastDeployed); raw != "" && raw != "null" && raw != `""` {
-		if err := json.Unmarshal(body.Info.LastDeployed, &summary.DeployedAt); err != nil {
-			return nil, fmt.Errorf("%w: object %q (namespace: %q): decode last deployment time: %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
-		}
-	}
-
-	if body.Chart != nil {
-		summary.Chart = body.Chart.Metadata
-	}
-
-	return summary, nil
+	return storedSummary(obj, &body)
 }
 
 func decodeReleaseBody(body []byte, target any) error {
@@ -278,6 +249,30 @@ func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
 
 func storageKey(name string, version int) string {
 	return fmt.Sprintf("sh.helm.release.v1.%s.v%d", name, version)
+}
+
+func storedSummary(obj *storedObject, body *helmHeadDiagnostic) (*ReleaseSummary, error) {
+	if body.Info == nil {
+		return nil, fmt.Errorf("%w: object %q (namespace: %q): release info is required", ErrReleaseUndecodable, obj.Key, obj.Namespace)
+	}
+
+	summary := &ReleaseSummary{Annotations: body.Info.Annotations}
+	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+		summary.Annotations = maps.Clone(obj.Annotations)
+	}
+
+	// Matches helmrelease.Info, which reads an empty string as a zero time.
+	if raw := string(body.Info.LastDeployed); raw != "" && raw != "null" && raw != `""` {
+		if err := json.Unmarshal(body.Info.LastDeployed, &summary.DeployedAt); err != nil {
+			return nil, fmt.Errorf("%w: object %q (namespace: %q): decode last deployment time: %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
+		}
+	}
+
+	if body.Chart != nil && body.Chart.Metadata != nil {
+		summary.Chart = &body.Chart.Metadata.ReleaseSummaryChart
+	}
+
+	return summary, nil
 }
 
 func withoutSystemLabels(labels map[string]string) map[string]string {

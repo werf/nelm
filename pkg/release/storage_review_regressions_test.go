@@ -62,9 +62,11 @@ func TestForeignNelmObjectsDoNotBreakReleaseListings(t *testing.T) {
 			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
 
 			for key, labels := range map[string]map[string]string{
-				"application-config": {storageLabelOwner: multipartOwner},
-				"application-values": {storageLabelOwner: multipartOwner, storageLabelName: rls.Name, storageLabelVersion: "invalid"},
-				"application-state":  {storageLabelOwner: multipartOwner, storageLabelName: rls.Name, storageLabelVersion: "2"},
+				"nelm.release.v1.backup": {storageLabelOwner: multipartOwner, multipartRoleLabel: "state", storageLabelName: rls.Name},
+				"backup-state":           {storageLabelOwner: multipartOwner, multipartRoleLabel: "state", storageLabelName: rls.Name},
+				"application-config":     {storageLabelOwner: multipartOwner},
+				"application-values":     {storageLabelOwner: multipartOwner, storageLabelName: rls.Name, storageLabelVersion: "invalid"},
+				"application-state":      {storageLabelOwner: multipartOwner, storageLabelName: rls.Name, storageLabelVersion: "2"},
 			} {
 				require.NoError(t, s.backend.create(ctx, &storedObject{Namespace: testNamespace, Key: key, DataKey: "settings", Body: []byte("settings"), Labels: labels}))
 			}
@@ -141,6 +143,11 @@ func TestMalformedMultipartStateStillBreaksListing(t *testing.T) {
 			require.NoError(t, s.backend.update(ctx, state))
 			_, err = s.storage.LatestRevisions(ctx, LatestRevisionsOptions{})
 			require.Error(t, err)
+
+			state.Labels[multipartRoleLabel] = "part"
+			require.NoError(t, s.backend.update(ctx, state))
+			_, err = s.storage.LatestRevisions(ctx, LatestRevisionsOptions{})
+			require.ErrorContains(t, err, state.Key)
 		})
 	}
 }
@@ -199,7 +206,18 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 				deleteErr := s.storage.Delete(ctx, rls.Name, 1)
 				_, remaining, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
 				require.NoError(t, err)
-				assert.True(t, remaining.Deleting)
+				assert.False(t, remaining.Deleting)
+
+				_, headErr := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rls.Name, 1))
+				if target == "head" {
+					require.NoError(t, headErr)
+
+					_, err := s.storage.GetRelease(ctx, rls.Name, 1)
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, headErr, ErrReleaseNotFound)
+				}
+
 				require.ErrorIs(t, deleteErr, ErrRevisionDeleting)
 				require.ErrorContains(t, deleteErr, targetName)
 			})
