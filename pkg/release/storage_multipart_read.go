@@ -21,32 +21,20 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		return nil, errors.New("release name, namespace and a positive revision are required")
 	}
 
-	head, headErr := s.backend.get(ctx, revision.Namespace, storageKey(revision.Name, revision.Version))
-	if headErr != nil && !errors.Is(headErr, ErrReleaseNotFound) {
-		return nil, headErr
+	head, err := s.backend.get(ctx, revision.Namespace, storageKey(revision.Name, revision.Version))
+	if err != nil {
+		return nil, err
 	}
 
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		obj, state, err := backend.readMultipartState(ctx, revision)
-		if err == nil {
-			if state.Deleting {
-				return nil, ErrRevisionDeleting
-			}
-
-			if state.Phase == multipartPhasePublished || state.Predecessor == nil {
-				return backend.loadMultipartData(ctx, obj, state, head, opts)
-			}
-
-			if headErr != nil || !multipartMatchesPredecessor(head, state.Predecessor) {
-				return nil, fmt.Errorf("%w: ordinary predecessor of revision %d is unavailable", ErrReleaseUndecodable, revision.Version)
-			}
-		} else if !errors.Is(err, ErrReleaseNotFound) {
+	if b, ok := s.backend.(*kubeStorageBackend); ok {
+		obj, state, err := b.linkedMultipartState(ctx, head, revision)
+		if err != nil {
 			return nil, err
 		}
-	}
 
-	if headErr != nil {
-		return nil, headErr
+		if state != nil {
+			return b.loadMultipartData(ctx, obj, state, opts)
+		}
 	}
 
 	rls, err := decodeStoredObject(head)
@@ -176,7 +164,7 @@ func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision
 	return acc, nil
 }
 
-func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, head *storedObject, opts LoadRevisionOptions) (*RevisionData, error) {
+func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
 	if state.Phase != multipartPhasePublished && (opts.Resources || opts.Config || opts.Defaults || opts.Archive) {
 		return nil, fmt.Errorf("%w: release %q revision %d (%s)", ErrRevisionUnpublished, state.Name, state.Revision, state.Phase)
 	}
@@ -276,8 +264,6 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 	if groupErr != nil {
 		return nil, fmt.Errorf("%w: release %q revision %d: %w", ErrReleaseUndecodable, state.Name, state.Revision, groupErr)
 	}
-
-	b.warnMultipartHead(ctx, state, obj, head)
 
 	return data, nil
 }

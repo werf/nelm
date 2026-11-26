@@ -195,7 +195,7 @@ func TestMultipartRevisionMetadataNeverLoadsBodies(t *testing.T) {
 	}
 }
 
-func TestMultipartUnfinishedPromotionRejectsSmallUpdate(t *testing.T) {
+func TestMultipartUnfinishedPromotionAllowsOrdinaryUpdate(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	ordinary := newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusDeployed)
@@ -210,8 +210,8 @@ func TestMultipartUnfinishedPromotionRejectsSmallUpdate(t *testing.T) {
 	require.Error(t, s.storage.Update(ctx, multipartTestAccessor(t, multipartTestRelease(t, 1))))
 	s.client.ReactionChain = s.client.ReactionChain[1:]
 	ordinary.Manifest = "changed later"
-	require.ErrorIs(t, s.storage.Update(ctx, multipartTestAccessor(t, ordinary)), ErrRevisionUnpublished)
+	require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, ordinary)))
 	old, err := s.storage.GetRelease(ctx, ordinary.Name, 1)
 	require.NoError(t, err)
-	assert.NotEqual(t, ordinary.Manifest, old.Manifest())
+	assert.Equal(t, ordinary.Manifest, old.Manifest())
 }

@@ -57,6 +57,27 @@ func newTestKubeStorage(t *testing.T, kind kubeStorageKind, namespace string, hi
 	metadataClient := metadatafake.NewSimpleMetadataClient(scheme)
 	backend := newKubeStorageBackend(kind, client, metadataClient)
 
+	metadataClient.PrependReactor("get", backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		object, err := client.Tracker().Get(backend.gvr(), action.GetNamespace(), action.(k8stesting.GetAction).GetName())
+		if err != nil {
+			return true, nil, fmt.Errorf("read tracked metadata: %w", err)
+		}
+
+		meta, err := apimeta.Accessor(object)
+		require.NoError(t, err)
+
+		return true, &metav1.PartialObjectMetadata{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            meta.GetName(),
+				Namespace:       meta.GetNamespace(),
+				UID:             meta.GetUID(),
+				ResourceVersion: meta.GetResourceVersion(),
+				Labels:          maps.Clone(meta.GetLabels()),
+				Annotations:     maps.Clone(meta.GetAnnotations()),
+			},
+		}, nil
+	})
+
 	return &testKubeStorage{
 		backend:        backend,
 		client:         client,
@@ -144,6 +165,20 @@ func (c *pagedMetadataClient) Namespace(string) metadata.ResourceInterface {
 
 func (c *pagedMetadataClient) Resource(schema.GroupVersionResource) metadata.Getter {
 	return c
+}
+
+func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Revision) (*storedObject, *multipartState, error) {
+	obj, err := b.get(ctx, revision.Namespace, multipartStateName(revision.Name, revision.Version))
+	if err != nil {
+		return nil, nil, err
+	}
+
+	state, err := decodeMultipartState(obj)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return obj, state, nil
 }
 
 func multipartTestRelease(t *testing.T, version int) *helmrelease.Release {
@@ -359,26 +394,6 @@ func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorag
 
 		return false, nil, nil
 	})
-	s.metadataClient.PrependReactor("get", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-		object, err := s.client.Tracker().Get(s.backend.gvr(), action.GetNamespace(), action.(k8stesting.GetAction).GetName())
-		if err != nil {
-			return true, nil, fmt.Errorf("read tracked metadata: %w", err)
-		}
-
-		meta, err := apimeta.Accessor(object)
-		require.NoError(t, err)
-
-		return true, &metav1.PartialObjectMetadata{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:            meta.GetName(),
-				Namespace:       meta.GetNamespace(),
-				UID:             meta.GetUID(),
-				ResourceVersion: meta.GetResourceVersion(),
-				Labels:          maps.Clone(meta.GetLabels()),
-				Annotations:     maps.Clone(meta.GetAnnotations()),
-			},
-		}, nil
-	})
 	s.metadataClient.PrependReactor("list", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 		kindName := "Secret"
 		if kind == kubeStorageKindConfigMap {
@@ -477,7 +492,7 @@ func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*sto
 	var items []metav1.PartialObjectMetadata
 	for _, obj := range objects {
 		items = append(items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
-			Name: obj.Key, Namespace: obj.Namespace, Labels: maps.Clone(obj.Labels), Annotations: maps.Clone(obj.Annotations),
+			Name: obj.Key, Namespace: obj.Namespace, UID: types.UID(obj.UID), ResourceVersion: obj.ResourceVersion, Labels: maps.Clone(obj.Labels), Annotations: maps.Clone(obj.Annotations),
 		}})
 	}
 

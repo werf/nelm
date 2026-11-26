@@ -127,7 +127,7 @@ func TestHistoryLastRevisionDoesNotSkipCorruption(t *testing.T) {
 	assert.NotErrorIs(t, err, ErrReleaseNotFound)
 }
 
-func TestHistoryLastRevisionRejectsInterruptedUnpublishedDeletion(t *testing.T) {
+func TestHistoryLastRevisionIgnoresOrphanReservation(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := multipartTestRelease(t, 2)
@@ -150,8 +150,10 @@ func TestHistoryLastRevisionRejectsInterruptedUnpublishedDeletion(t *testing.T) 
 	require.Error(t, s.storage.Delete(ctx, rls.Name, 2))
 	history, err := BuildHistory(ctx, rls.Name, s.storage)
 	require.NoError(t, err)
-	_, _, err = history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
-	require.ErrorIs(t, err, ErrRevisionDeleting)
+	data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, 1, data.Revision.Version)
 }
 
 func TestHistoryLastRevisionSeparatesNumberAndPayload(t *testing.T) {

@@ -32,11 +32,13 @@ const (
 	multipartOriginAnnotation = "werf.io/nelm-release-origin"
 	multipartOwner            = "nelm"
 	multipartPhaseAborted     = "aborted"
+	multipartPhaseDeleting    = "deleting"
 	multipartPhaseLabel       = "werf.io/nelm-storage-phase"
 	multipartPhasePreparing   = "preparing"
 	multipartPhasePublished   = "published"
 	multipartRoleLabel        = "werf.io/nelm-storage-role"
 	multipartStateKey         = "state.json"
+	multipartStateUIDLabel    = "werf.io/nelm-storage-state-uid"
 )
 
 var multipartGroups = []string{"resources", "config", "defaults", "archive"}
@@ -122,6 +124,14 @@ func newMultipartState(rls *helmrelease.Release) *multipartState {
 	return state
 }
 
+func (s *multipartState) phaseLabel() string {
+	if s.Deleting {
+		return multipartPhaseDeleting
+	}
+
+	return s.Phase
+}
+
 type multipartPredecessor struct {
 	UID             string `json:"uid"`
 	ResourceVersion string `json:"resourceVersion"`
@@ -152,7 +162,7 @@ func decodeMultipartState(obj *storedObject) (*multipartState, error) {
 		return nil, fmt.Errorf("%w: decode multipart state %q: %w", ErrReleaseUndecodable, obj.Key, err)
 	}
 
-	if state.FormatVersion != "v1" || state.Name == "" || state.Namespace != obj.Namespace || state.Revision <= 0 || obj.Key != multipartStateName(state.Name, state.Revision) || obj.Labels[storageLabelOwner] != multipartOwner || obj.Labels[multipartRoleLabel] != "state" || obj.Labels[storageLabelName] != state.Name || obj.Labels[storageLabelVersion] != fmt.Sprint(state.Revision) || obj.Labels[storageLabelStatus] != state.Info.Status.String() || obj.Labels[multipartPhaseLabel] != state.Phase {
+	if state.FormatVersion != "v1" || state.Name == "" || state.Namespace != obj.Namespace || state.Revision <= 0 || obj.Key != multipartStateName(state.Name, state.Revision) || obj.Labels[storageLabelOwner] != multipartOwner || obj.Labels[multipartRoleLabel] != "state" || obj.Labels[storageLabelName] != state.Name || obj.Labels[storageLabelVersion] != fmt.Sprint(state.Revision) || obj.Labels[storageLabelStatus] != state.Info.Status.String() || obj.Labels[multipartPhaseLabel] != state.phaseLabel() {
 		return nil, fmt.Errorf("%w: invalid identity or format of multipart state %q", ErrReleaseUndecodable, obj.Key)
 	}
 
@@ -231,6 +241,8 @@ func newMultipartStub(state *multipartState, obj *storedObject) (*storedObject, 
 			delete(stub.Labels, key)
 		}
 	}
+
+	stub.Labels[multipartStateUIDLabel] = obj.UID
 
 	return stub, nil
 }
@@ -355,6 +367,7 @@ func multipartUserLabels(labels map[string]string) map[string]string {
 	delete(result, multipartGroupLabel)
 	delete(result, multipartGenerationLabel)
 	delete(result, multipartPhaseLabel)
+	delete(result, multipartStateUIDLabel)
 
 	return result
 }

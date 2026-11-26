@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"sort"
 	"strconv"
 	"time"
 
@@ -21,12 +20,12 @@ func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revis
 	return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{state: &state})
 }
 
-func (b *kubeStorageBackend) deleteMultipartRevision(ctx context.Context, obj *storedObject, state *multipartState) error {
+func (b *kubeStorageBackend) deleteMultipartRevision(ctx context.Context, obj *storedObject, state *multipartState, head *storedObject) error {
 	if state.Deleting {
 		return fmt.Errorf("%w: release %q revision %d has interrupted deletion; inspect state object %q and the remaining storage objects", ErrRevisionDeleting, state.Name, state.Revision, obj.Key)
 	}
 
-	candidates, err := b.multipartDeletionCandidates(ctx, obj.Namespace, state)
+	candidates, err := b.snapshotMultipartParts(ctx, state, obj.Namespace)
 	if err != nil {
 		return err
 	}
@@ -38,49 +37,13 @@ func (b *kubeStorageBackend) deleteMultipartRevision(ctx context.Context, obj *s
 		return err
 	}
 
-	for _, candidate := range candidates {
+	for _, candidate := range append(candidates, head) {
 		if err := b.deleteMultipartObject(ctx, candidate); err != nil {
 			return err
 		}
 	}
 
 	return b.deleteMultipartObject(ctx, obj)
-}
-
-func (b *kubeStorageBackend) multipartDeletionCandidates(ctx context.Context, namespace string, state *multipartState) ([]*storedObject, error) {
-	objects, err := b.snapshotMultipartParts(ctx, state, namespace)
-	if err != nil {
-		return nil, err
-	}
-
-	head, err := b.get(ctx, namespace, storageKey(state.Name, state.Revision))
-	if err != nil && !errors.Is(err, ErrReleaseNotFound) {
-		return nil, err
-	}
-
-	if err == nil {
-		rls, decodeErr := decodeStoredObject(head)
-		if decodeErr != nil {
-			return nil, decodeErr
-		}
-
-		origin, originErr := multipartStubOrigin(rls)
-		if originErr != nil {
-			return nil, originErr
-		}
-
-		if origin.Name != state.Name || origin.Namespace != state.Namespace || origin.Revision != state.Revision {
-			if !multipartMatchesPredecessor(head, state.Predecessor) {
-				return nil, fmt.Errorf("conflicting Helm head %q; preserving it and multipart data", head.Key)
-			}
-		}
-
-		objects = append(objects, head)
-	}
-
-	sort.Slice(objects, func(i, j int) bool { return objects[i].Key < objects[j].Key })
-
-	return objects, nil
 }
 
 func (b *kubeStorageBackend) multipartMetadata(ctx context.Context, namespace, name string) ([]*storedObject, error) {
@@ -102,6 +65,32 @@ func (b *kubeStorageBackend) multipartMetadata(ctx context.Context, namespace, n
 	}
 
 	return objects, nil
+}
+
+func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, orphans []*storedObject) error {
+	for _, obj := range orphans {
+		revision, _, err := multipartObjectRevision(obj)
+		if err != nil {
+			return err
+		}
+
+		parts, err := b.snapshotMultipartParts(ctx, &multipartState{Name: revision.Name, Revision: revision.Version}, obj.Namespace)
+		if err != nil {
+			return err
+		}
+
+		for _, part := range parts {
+			if err := b.deleteMultipartObject(ctx, part); err != nil {
+				return err
+			}
+		}
+
+		if err := b.deleteMultipartObject(ctx, obj); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (b *kubeStorageBackend) snapshotMultipartParts(ctx context.Context, state *multipartState, namespace string) ([]*storedObject, error) {
@@ -140,8 +129,17 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	}
 
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		obj, stored, err := backend.readMultipartState(ctx, revision)
-		if err == nil {
+		head, err := backend.getObjectMetadata(ctx, namespace, storageKey(revision.Name, revision.Version))
+		if err != nil {
+			return err
+		}
+
+		obj, stored, err := backend.linkedMultipartState(ctx, head, revision)
+		if err != nil {
+			return err
+		}
+
+		if stored != nil {
 			if stored.Deleting {
 				return ErrRevisionDeleting
 			}
@@ -176,10 +174,6 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 			}
 
 			return nil
-		}
-
-		if !errors.Is(err, ErrReleaseNotFound) {
-			return err
 		}
 	}
 

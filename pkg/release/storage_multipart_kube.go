@@ -19,7 +19,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
-	"github.com/werf/nelm/v2/pkg/log"
 )
 
 type multipartWrite struct {
@@ -103,6 +102,36 @@ func (b *kubeStorageBackend) getObjectMetadata(ctx context.Context, namespace, k
 		Labels:          object.Labels,
 		Annotations:     object.Annotations,
 	}, nil
+}
+
+func (b *kubeStorageBackend) linkedMultipartState(ctx context.Context, head *storedObject, revision Revision) (*storedObject, *multipartState, error) {
+	if head.Labels[multipartStateUIDLabel] == "" {
+		return nil, nil, nil
+	}
+
+	obj, err := b.get(ctx, revision.Namespace, multipartStateName(revision.Name, revision.Version))
+	if errors.Is(err, ErrReleaseNotFound) {
+		return nil, nil, nil
+	}
+
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if !linkedMultipartHead(head, obj) {
+		return nil, nil, nil
+	}
+
+	state, err := decodeMultipartState(obj)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if state.Deleting {
+		return nil, nil, fmt.Errorf("%w: state object %q", ErrRevisionDeleting, obj.Key)
+	}
+
+	return obj, state, nil
 }
 
 func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary *storedObject, state *multipartState) (*multipartWrite, error) {
@@ -247,20 +276,6 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 	return nil
 }
 
-func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Revision) (*storedObject, *multipartState, error) {
-	obj, err := b.get(ctx, revision.Namespace, multipartStateName(revision.Name, revision.Version))
-	if err != nil {
-		return nil, nil, err
-	}
-
-	state, err := decodeMultipartState(obj)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return obj, state, nil
-}
-
 func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multipartState, stateObj *storedObject) error {
 	if state.Deleting {
 		return ErrRevisionDeleting
@@ -284,17 +299,7 @@ func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multi
 		return err
 	}
 
-	release, decodeErr := decodeStoredObject(head)
-	if decodeErr != nil {
-		return decodeErr
-	}
-
-	origin, err := multipartStubOrigin(release)
-	if err != nil {
-		return err
-	}
-
-	if (origin.Name != state.Name || origin.Namespace != state.Namespace || origin.Revision != state.Revision) && !multipartMatchesPredecessor(head, state.Predecessor) {
+	if !linkedMultipartHead(head, stateObj) && !multipartMatchesPredecessor(head, state.Predecessor) {
 		return fmt.Errorf("conflicting real Helm release at %q; preserving both sources", head.Key)
 	}
 
@@ -329,19 +334,6 @@ func (b *kubeStorageBackend) validateMultipartObject(obj *storedObject) error {
 	}
 
 	return b.validate(obj)
-}
-
-func (b *kubeStorageBackend) warnMultipartHead(ctx context.Context, state *multipartState, obj, head *storedObject) {
-	expected, err := newMultipartStub(state, obj)
-	if err != nil {
-		log.Default.Warn(ctx, "Release %q revision %d: construct Helm projection: %s", state.Name, state.Revision, err)
-
-		return
-	}
-
-	if head == nil || !bytes.Equal(head.Body, expected.Body) || !reflect.DeepEqual(head.Labels, expected.Labels) || !reflect.DeepEqual(head.Annotations, expected.Annotations) {
-		log.Default.Warn(ctx, "Release %q revision %d: Helm head is missing, changed or damaged; using authoritative Nelm multipart state (possible Helm intervention)", state.Name, state.Revision)
-	}
 }
 
 func (b *kubeStorageBackend) writeMultipartObject(ctx context.Context, obj *storedObject, creating bool) error {
@@ -392,9 +384,10 @@ func multipartStateObject(state *multipartState, base *storedObject) (*storedObj
 	obj := *base
 	obj.Key, obj.DataKey, obj.Body, obj.Binary = multipartStateName(state.Name, state.Revision), multipartStateKey, body, false
 	obj.Labels, obj.Annotations = maps.Clone(base.Labels), maps.Clone(base.Annotations)
+	delete(obj.Labels, multipartStateUIDLabel)
 	obj.Labels[storageLabelOwner] = multipartOwner
 	obj.Labels[multipartRoleLabel] = "state"
-	obj.Labels[multipartPhaseLabel] = state.Phase
+	obj.Labels[multipartPhaseLabel] = state.phaseLabel()
 	obj.Labels[storageLabelStatus] = state.Info.Status.String()
 
 	return &obj, nil

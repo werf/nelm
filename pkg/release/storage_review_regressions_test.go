@@ -343,7 +343,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 	}
 }
 
-func TestUnfinishedPromotionRejectsReadAfterInterruptedDelete(t *testing.T) {
+func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -366,12 +366,10 @@ func TestUnfinishedPromotionRejectsReadAfterInterruptedDelete(t *testing.T) {
 			require.Error(t, s.storage.Delete(ctx, rls.Name, 1))
 			history, err := BuildHistory(ctx, rls.Name, s.storage)
 			require.NoError(t, err)
-			_, _, err = history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
-			require.ErrorIs(t, err, ErrRevisionDeleting)
-
-			deleteErr := s.storage.Delete(ctx, rls.Name, 1)
-			require.ErrorIs(t, deleteErr, ErrRevisionDeleting)
-			require.ErrorContains(t, deleteErr, multipartStateName(rls.Name, 1))
+			data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
+			require.NoError(t, err)
+			require.True(t, found)
+			assert.False(t, data.Multipart)
 		})
 	}
 }

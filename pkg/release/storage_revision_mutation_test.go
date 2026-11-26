@@ -65,7 +65,7 @@ func TestOrdinaryStateUpdatePromotesWithoutReclassifying(t *testing.T) {
 				}
 			}
 
-			assert.Equal(t, 1, stateReads)
+			assert.Zero(t, stateReads)
 
 			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Config: true})
 			require.NoError(t, err)
@@ -107,7 +107,7 @@ func TestOrdinaryStateUpdateReusesReadObjects(t *testing.T) {
 				}
 			}
 
-			assert.Equal(t, 1, stateReads)
+			assert.Zero(t, stateReads)
 			assert.Equal(t, 1, headReads)
 			assert.Equal(t, 1, countActions(s.client.Actions(), "update"))
 			full, err := s.storage.GetRelease(ctx, rls.Name, 1)

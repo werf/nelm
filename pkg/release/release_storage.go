@@ -146,7 +146,23 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 		}
 	}
 
-	revisions, err := s.revisions(ctx, rls.Name, kubeBackend)
+	var (
+		revisions []Revision
+		orphans   []*storedObject
+	)
+	if kubeBackend {
+		var objects []*storedObject
+
+		objects, orphans, err = backend.logicalRevisionObjects(ctx, namespace, rls.Name)
+		if err != nil {
+			return err
+		}
+
+		revisions, err = objectRevisions(ctx, objects, true, true)
+	} else {
+		revisions, err = s.revisions(ctx, rls.Name, false)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -154,6 +170,12 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 	for _, revision := range revisions {
 		if revision.Version == rls.Version {
 			return ErrReleaseExists
+		}
+	}
+
+	if len(orphans) > 0 {
+		if err := backend.removeOrphanStates(ctx, orphans); err != nil {
+			return fmt.Errorf("remove orphan multipart states: %w", err)
 		}
 	}
 
@@ -181,18 +203,18 @@ func (s *releaseStorage) Delete(ctx context.Context, name string, version int) e
 	}
 
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		obj, state, err := backend.readMultipartState(ctx, Revision{Name: name, Namespace: namespace, Version: version})
-		if err == nil {
-			return backend.deleteMultipartRevision(ctx, obj, state)
-		}
-
-		if !errors.Is(err, ErrReleaseNotFound) {
-			return err
-		}
-
 		head, err := backend.get(ctx, namespace, storageKey(name, version))
 		if err != nil {
 			return err
+		}
+
+		obj, state, err := backend.linkedMultipartState(ctx, head, Revision{Name: name, Namespace: namespace, Version: version})
+		if err != nil {
+			return err
+		}
+
+		if state != nil {
+			return backend.deleteMultipartRevision(ctx, obj, state, head)
 		}
 
 		decoded, decodeErr := decodeStoredObject(head)
@@ -467,43 +489,38 @@ func (s *releaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 }
 
 func (s *releaseStorage) LoadRevisionSummary(ctx context.Context, revision Revision) (*ReleaseSummary, error) {
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		obj, state, err := backend.readMultipartState(ctx, revision)
-		if err == nil && (state.Phase == multipartPhasePublished || state.Predecessor == nil) {
-			head, headErr := backend.get(ctx, revision.Namespace, storageKey(revision.Name, revision.Version))
-			if headErr != nil {
-				head = nil
-			}
-
-			backend.warnMultipartHead(ctx, state, obj, head)
-
-			return &ReleaseSummary{
-				Annotations: maps.Clone(obj.Annotations),
-				Chart:       state.ChartSummary,
-				DeployedAt:  state.Info.LastDeployed,
-			}, nil
-		}
-
-		if err != nil && !errors.Is(err, ErrReleaseNotFound) {
-			return nil, err
-		}
-	}
-
 	if revision.Namespace == "" {
 		return nil, fmt.Errorf("load revision %d of release %q: namespace is required", revision.Version, revision.Name)
 	}
 
 	key := storageKey(revision.Name, revision.Version)
 
-	obj, err := s.backend.get(ctx, revision.Namespace, key)
-	if err != nil {
-		return nil, fmt.Errorf("get release object %q (namespace: %q): %w", key, revision.Namespace, err)
-	}
-
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		summary := backend.summarizeLogicalObject(ctx, obj)
+		obj, err := backend.getObjectMetadata(ctx, revision.Namespace, key)
+		if err != nil {
+			return nil, err
+		}
+
+		stateObj, state, err := backend.linkedMultipartState(ctx, obj, revision)
+		if err != nil {
+			return nil, err
+		}
+
+		if state != nil {
+			return &ReleaseSummary{Annotations: maps.Clone(stateObj.Annotations), Chart: state.ChartSummary, DeployedAt: state.Info.LastDeployed}, nil
+		}
+
+		summary, err := backend.summarizeLogicalObject(ctx, obj)
+		if err != nil {
+			return nil, err
+		}
 
 		return summary.Summary, summary.DecodeErr
+	}
+
+	obj, err := s.backend.get(ctx, revision.Namespace, key)
+	if err != nil {
+		return nil, err
 	}
 
 	return decodeStoredSummary(obj)
@@ -542,25 +559,25 @@ func (s *releaseStorage) Update(ctx context.Context, rel helmrel.Accessor) error
 	}
 
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		base, state, stateErr := backend.readMultipartState(ctx, Revision{
-			Name:      rls.Name,
-			Namespace: namespace,
-			Version:   rls.Version,
-		})
-		if stateErr == nil && state.Deleting {
-			return ErrRevisionDeleting
+		revision := revisionFromRelease(rls)
+		revision.Namespace = namespace
+
+		head, err := backend.getObjectMetadata(ctx, namespace, obj.Key)
+		if err != nil {
+			return err
 		}
 
-		if stateErr == nil && state.Phase != multipartPhasePublished {
-			return ErrRevisionUnpublished
+		base, state, err := backend.linkedMultipartState(ctx, head, revision)
+		if err != nil {
+			return err
 		}
 
-		if stateErr == nil && state.Phase == multipartPhasePublished {
+		if state != nil {
+			if state.Phase != multipartPhasePublished {
+				return ErrRevisionUnpublished
+			}
+
 			return backend.updateMultipart(ctx, rls, obj, base, state)
-		}
-
-		if stateErr != nil && !errors.Is(stateErr, ErrReleaseNotFound) {
-			return stateErr
 		}
 	}
 
