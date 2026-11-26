@@ -1,0 +1,155 @@
+package release
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+
+	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
+	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+	"github.com/werf/nelm/v2/pkg/log"
+)
+
+func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts CheckMutationOptions) (CheckMutationResult, error) {
+	var result CheckMutationResult
+
+	b, ok := s.backend.(*kubeStorageBackend)
+	if !ok {
+		return result, nil
+	}
+
+	objects, orphans, err := s.revisionSnapshot(ctx, name, true)
+	if err != nil {
+		return result, err
+	}
+
+	sources := map[int]*storedObject{}
+	heads := map[int]*storedObject{}
+
+	var latest, lastSuccess int
+
+	for _, obj := range append(objects, orphans...) {
+		r, valid, err := logicalObjectRevision(obj)
+		if err != nil {
+			return result, err
+		}
+
+		if !valid {
+			continue
+		}
+
+		latest = max(latest, r.Version)
+		if r.Multipart && r.Status == helmreleasecommon.StatusDeployed.String() {
+			sources[r.Version] = obj
+		}
+
+		if r.Multipart && r.HeadStatus == helmreleasecommon.StatusUninstalling.String() && r.Status != r.HeadStatus {
+			log.Default.Warn(ctx, "Release %q revision %d: ignored an unsuccessful Helm uninstall; using saved Nelm state", name, r.Version)
+		}
+
+		marker, marked := obj.Annotations[storageAnnotationReleaseVersion]
+		if !r.Multipart && !marked {
+			heads[r.Version] = obj
+		}
+
+		native := r.Multipart && obj.head != nil && !r.PayloadAbsent || !r.Multipart && marker == storageAnnotationReleaseVersionV1
+		if native && (r.Status == helmreleasecommon.StatusDeployed.String() || r.Status == helmreleasecommon.StatusSuperseded.String()) {
+			lastSuccess = max(lastSuccess, r.Version)
+		}
+	}
+
+	pendingAfterMultipart := func(version int) bool {
+		head := heads[version]
+
+		return head != nil && head.Labels[storageLabelStatus] == helmreleasecommon.StatusPendingRollback.String() && sources[version-1] != nil
+	}
+
+	for _, version := range slices.Backward(slices.Sorted(maps.Keys(heads))) {
+		if version <= lastSuccess {
+			break
+		}
+
+		status := heads[version].Labels[storageLabelStatus]
+		if (status != helmreleasecommon.StatusDeployed.String() && status != helmreleasecommon.StatusFailed.String()) || !pendingAfterMultipart(version-1) {
+			continue
+		}
+
+		head := heads[version-1]
+
+		body, err := b.get(ctx, head.Namespace, head.Key)
+		if err != nil {
+			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", version-1, err)
+		}
+
+		var diagnostic helmHeadDiagnostic
+		if err := decodeReleaseBody(body.Body, &diagnostic); err != nil {
+			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", version-1, err)
+		}
+
+		if diagnostic.Manifest == multipartManifest {
+			continue
+		}
+
+		if diagnostic.Chart != nil && diagnostic.Chart.Metadata != nil {
+			if _, marked := diagnostic.Chart.Metadata.Annotations[multipartOriginAnnotation]; marked {
+				continue
+			}
+		}
+
+		if opts.RollbackRevision != version-2 {
+			return result, fmt.Errorf("release %q has an interrupted Helm rollback followed by revision %d; use Nelm to roll back explicitly to revision %d", name, version, version-2)
+		}
+
+		result.RecoverySource, err = b.loadRecoverySource(ctx, sources[version-2])
+		if err != nil {
+			return result, fmt.Errorf("load multipart rollback source revision %d: %w", version-2, err)
+		}
+
+		return result, nil
+	}
+
+	if pendingAfterMultipart(latest) {
+		if !opts.ReadOnly {
+			if !opts.ReleaseLocked {
+				return result, fmt.Errorf("cleaning interrupted Helm rollback revision %d requires the release lock", latest)
+			}
+
+			if err := b.deleteMultipartObject(ctx, heads[latest]); err != nil {
+				return result, fmt.Errorf("remove interrupted Helm rollback revision %d: %w", latest, err)
+			}
+		}
+
+		result.IgnoredRevision = latest
+		log.Default.Warn(ctx, "Ignoring interrupted Helm rollback of release %q at revision %d", name, latest)
+	}
+
+	return result, nil
+}
+
+func (b *kubeStorageBackend) loadRecoverySource(ctx context.Context, source *storedObject) (helmrel.Accessor, error) {
+	obj, err := b.get(ctx, source.Namespace, source.Key)
+	if err != nil {
+		return nil, err
+	}
+
+	if source.UID == "" || obj.UID != source.UID || obj.ResourceVersion != source.ResourceVersion {
+		return nil, fmt.Errorf("multipart rollback source %q changed since the history was read", source.Key)
+	}
+
+	state, err := decodeMultipartState(obj)
+	if err != nil {
+		return nil, err
+	}
+
+	if state.Deleting {
+		return nil, ErrRevisionDeleting
+	}
+
+	data, err := b.loadMultipartData(ctx, obj, state, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	if err != nil {
+		return nil, err
+	}
+
+	return fullRevisionAccessor(data)
+}

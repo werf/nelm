@@ -103,10 +103,15 @@ func TestDeleteRelease_ErrorIncludesNameAndRevision(t *testing.T) {
 }
 
 func TestHistoryAllowsExternalSuccessAfterFailedMultipart(t *testing.T) {
-	history, err := BuildHistory(context.Background(), "app", &stubStorager{revisions: []Revision{
-		{Version: 1, Multipart: true, Status: "failed"},
-		{Version: 2, Status: "deployed"},
-	}})
+	ctx := context.Background()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	source := multipartTestRelease(t, 1)
+	source.Info.Status = helmreleasecommon.StatusFailed
+	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, source)))
+	head := newTestStoredObject(t, newTestReleaseWithStatus(source.Name, 2, helmreleasecommon.StatusDeployed))
+	head.Annotations = nil
+	require.NoError(t, s.backend.create(ctx, head))
+	history, err := BuildHistory(ctx, source.Name, s.storage)
 	require.NoError(t, err)
 	_, err = history.CheckMutation(context.Background(), CheckMutationOptions{})
 	require.NoError(t, err)

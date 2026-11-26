@@ -40,6 +40,7 @@ var (
 // ReleaseStorager requires callers to serialize mutations of a release.
 // Disabling the action lock requires equivalent external serialization.
 type ReleaseStorager interface {
+	CheckMutation(ctx context.Context, name string, opts CheckMutationOptions) (CheckMutationResult, error)
 	LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
 	UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState) error
 	Create(ctx context.Context, rel helmrel.Accessor) error
@@ -259,6 +260,9 @@ func (s *releaseStorage) GetRelease(ctx context.Context, name string, version in
 		}
 
 		revision := revisions[len(revisions)-1]
+		if revision.Deleting {
+			return nil, ErrRevisionDeleting
+		}
 
 		var rel helmrel.Accessor
 		if !revision.Multipart {

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/samber/lo"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -251,6 +252,8 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 			return err
 		}
 
+		nextObject.Labels = lo.Assign(reservation.kubeMeta.Labels, nextObject.Labels)
+		nextObject.Annotations = lo.Assign(reservation.kubeMeta.Annotations, nextObject.Annotations)
 		base = reservation
 	}
 

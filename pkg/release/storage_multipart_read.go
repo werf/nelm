@@ -16,6 +16,18 @@ import (
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
+type helmHeadDiagnostic struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Version   int    `json:"version"`
+	Manifest  string `json:"manifest"`
+	Chart     *struct {
+		Metadata *struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	} `json:"chart"`
+}
+
 func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
 	if revision.Name == "" || revision.Namespace == "" || revision.Version <= 0 {
 		return nil, errors.New("release name, namespace and a positive revision are required")
@@ -96,17 +108,7 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 }
 
 func (b *kubeStorageBackend) classifyMultipartHeadSummary(ctx context.Context, obj *storedObject, revision Revision) (RevisionSummary, error) {
-	var diagnostic struct {
-		Name      string `json:"name"`
-		Namespace string `json:"namespace"`
-		Version   int    `json:"version"`
-		Manifest  string `json:"manifest"`
-		Chart     *struct {
-			Metadata *struct {
-				Annotations map[string]string `json:"annotations"`
-			} `json:"metadata"`
-		} `json:"chart"`
-	}
+	var diagnostic helmHeadDiagnostic
 	if err := decodeReleaseBody(obj.Body, &diagnostic); err != nil {
 		return RevisionSummary{}, fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, obj.Key, err)
 	}
@@ -151,17 +153,7 @@ func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision
 		return nil, err
 	}
 
-	rls, err := revisionDataRelease(data)
-	if err != nil {
-		return nil, err
-	}
-
-	acc, err := helmrel.NewAccessor(rls)
-	if err != nil {
-		return nil, fmt.Errorf("wrap release: %w", err)
-	}
-
-	return acc, nil
+	return fullRevisionAccessor(data)
 }
 
 func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
@@ -304,6 +296,20 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, namespace s
 	}
 
 	return body.Bytes(), nil
+}
+
+func fullRevisionAccessor(data *RevisionData) (helmrel.Accessor, error) {
+	rls, err := revisionDataRelease(data)
+	if err != nil {
+		return nil, err
+	}
+
+	acc, err := helmrel.NewAccessor(rls)
+	if err != nil {
+		return nil, fmt.Errorf("wrap release: %w", err)
+	}
+
+	return acc, nil
 }
 
 func revisionDataRelease(data *RevisionData) (*helmrelease.Release, error) {

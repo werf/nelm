@@ -11,7 +11,6 @@ import (
 	"github.com/samber/lo"
 
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
-	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
@@ -30,116 +29,27 @@ type UpdateReleaseStateOptions struct {
 }
 
 type History struct {
-	markedHeads     map[string]bool
-	orphanStates    []Revision
-	plannedRollback int
-	releaseName     string
-	revisions       []Revision
-	storage         ReleaseStorager
-	updateLock      sync.Mutex
+	releaseName string
+	revisions   []Revision
+	storage     ReleaseStorager
+	updateLock  sync.Mutex
 }
 
-// CheckMutation reports whether an explicit recovery rollback must publish even with unchanged resources.
-// A read-only plan omits the same interrupted Helm rollback that a locked mutation removes.
-func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) (bool, error) {
+// CheckMutation returns the exact multipart payload when an explicit rescue rollback is needed.
+func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) (helmrel.Accessor, error) {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	deployedMultipart := map[int]bool{}
-
-	lastVersion := 0
-	for _, r := range h.orphanStates {
-		deployedMultipart[r.Version] = r.Status == helmreleasecommon.StatusDeployed.String()
-		lastVersion = max(lastVersion, r.Version)
+	result, err := h.storage.CheckMutation(ctx, h.releaseName, opts)
+	if err != nil {
+		return nil, fmt.Errorf("check storage history for release %q: %w", h.releaseName, err)
 	}
 
-	for _, r := range h.revisions {
-		if r.Multipart && r.Status == helmreleasecommon.StatusDeployed.String() {
-			deployedMultipart[r.Version] = true
-		}
-
-		lastVersion = max(lastVersion, r.Version)
-		if r.Multipart && r.HeadStatus == helmreleasecommon.StatusUninstalling.String() && r.Status != r.HeadStatus {
-			log.Default.Warn(ctx, "Release %q revision %d: ignored an unsuccessful Helm uninstall; using saved Nelm state", r.Name, r.Version)
-		}
+	if result.IgnoredRevision != 0 {
+		h.revisions = slices.DeleteFunc(h.revisions, func(r Revision) bool { return r.Version == result.IgnoredRevision })
 	}
 
-	for i := len(h.revisions) - 1; i >= 1; i-- {
-		result := h.revisions[i]
-
-		native := result.Multipart || result.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1
-		if native && (result.Status == helmreleasecommon.StatusDeployed.String() || result.Status == helmreleasecommon.StatusSuperseded.String()) {
-			break
-		}
-
-		if !h.isUnmarkedHelmRevision(result) || (result.Status != helmreleasecommon.StatusDeployed.String() && result.Status != helmreleasecommon.StatusFailed.String()) {
-			continue
-		}
-
-		pending := h.revisions[i-1]
-		if pending.Version+1 != result.Version || !h.helmPendingAfterMultipart(pending, deployedMultipart) {
-			continue
-		}
-
-		rel, err := h.storage.GetRelease(ctx, pending.Name, pending.Version)
-		if errors.Is(err, ErrRevisionUnpublished) {
-			continue
-		}
-
-		if err != nil {
-			return false, fmt.Errorf("inspect Helm rollback revision %d: %w", pending.Version, err)
-		}
-
-		body, err := ReleaserToV1Release(rel.Releaser())
-		if err != nil {
-			return false, err
-		}
-
-		if body.Chart != nil && body.Chart.Metadata != nil {
-			if _, marked := body.Chart.Metadata.Annotations[multipartOriginAnnotation]; marked {
-				continue
-			}
-		}
-
-		if body.Manifest == multipartManifest {
-			continue
-		}
-
-		source := pending.Version - 1
-		if opts.RollbackRevision != source {
-			return false, fmt.Errorf("release %q has an interrupted Helm rollback followed by revision %d; use Nelm to roll back explicitly to revision %d", pending.Name, result.Version, source)
-		}
-
-		return true, nil
-	}
-
-	if len(h.revisions) == 0 {
-		return false, nil
-	}
-
-	last := h.revisions[len(h.revisions)-1]
-	if last.Version != lastVersion || !h.helmPendingAfterMultipart(last, deployedMultipart) {
-		return false, nil
-	}
-
-	if opts.ReadOnly {
-		h.plannedRollback = last.Version
-	} else {
-		if !opts.ReleaseLocked {
-			return false, fmt.Errorf("cleaning interrupted Helm rollback revision %d requires the release lock", last.Version)
-		}
-
-		if err := h.deleteHelmRollback(ctx, last); err != nil {
-			return false, fmt.Errorf("remove interrupted Helm rollback revision %d: %w", last.Version, err)
-		}
-
-		h.revisions = h.revisions[:len(h.revisions)-1]
-		h.plannedRollback = 0
-	}
-
-	log.Default.Warn(ctx, "Ignoring interrupted Helm rollback of release %q at revision %d", last.Name, last.Version)
-
-	return false, nil
+	return result.RecoverySource, nil
 }
 
 func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error {
@@ -266,10 +176,6 @@ func (h *History) Revisions() []Revision {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	if last, ok := lo.Last(h.revisions); ok && last.Version == h.plannedRollback {
-		return slices.Clone(h.revisions[:len(h.revisions)-1])
-	}
-
 	return slices.Clone(h.revisions)
 }
 
@@ -332,76 +238,20 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 	return fmt.Errorf("revision %d not found in release history", revision.Version)
 }
 
-func (h *History) deleteHelmRollback(ctx context.Context, revision Revision) error {
-	if storage, ok := h.storage.(*releaseStorage); ok {
-		if b, ok := storage.backend.(*kubeStorageBackend); ok {
-			head, err := b.getObjectMetadata(ctx, revision.Namespace, storageKey(revision.Name, revision.Version))
-			if err != nil {
-				return err
-			}
-
-			if _, marked := head.Annotations[storageAnnotationReleaseVersion]; marked || head.Labels[storageLabelStatus] != revision.Status || head.Labels[storageLabelOwner] != storageOwner || head.Labels[storageLabelName] != revision.Name || head.Labels[storageLabelVersion] != fmt.Sprint(revision.Version) {
-				return fmt.Errorf("pending Helm rollback revision %d changed since the history was read", revision.Version)
-			}
-
-			return b.deleteMultipartObject(ctx, head)
-		}
-	}
-
-	if err := h.storage.Delete(ctx, revision.Name, revision.Version); err != nil {
-		return fmt.Errorf("delete pending revision: %w", err)
-	}
-
-	return nil
-}
-
-func (h *History) helmPendingAfterMultipart(r Revision, deployed map[int]bool) bool {
-	return deployed[r.Version-1] && r.Status == helmreleasecommon.StatusPendingRollback.String() && h.isUnmarkedHelmRevision(r)
-}
-
-func (h *History) isUnmarkedHelmRevision(r Revision) bool {
-	return !r.Multipart && !h.markedHeads[storageKey(r.Name, r.Version)] && r.Annotations[storageAnnotationReleaseVersion] == ""
-}
-
 func (h *History) refresh(ctx context.Context) error {
-	storage, ok := h.storage.(*releaseStorage)
-	if !ok {
-		revisions, err := h.storage.Revisions(ctx, h.releaseName)
-		if err != nil {
-			return fmt.Errorf("list revisions: %w", err)
-		}
-
-		h.revisions = revisions
-
-		return nil
-	}
-
-	objects, orphans, err := storage.revisionSnapshot(ctx, h.releaseName, true)
+	revisions, err := h.storage.Revisions(ctx, h.releaseName)
 	if err != nil {
-		return err
+		return fmt.Errorf("list revisions: %w", err)
 	}
 
-	revisions, err := objectRevisions(ctx, objects, true, true)
-	if err != nil {
-		return err
-	}
-
-	states, err := objectRevisions(ctx, orphans, true, true)
-	if err != nil {
-		return err
-	}
-
-	marked := map[string]bool{}
-	for _, obj := range objects {
-		if value, found := obj.Annotations[storageAnnotationReleaseVersion]; found && value != storageAnnotationReleaseVersionV1 {
-			marked[obj.Key] = true
-		}
-	}
-
-	h.markedHeads, h.orphanStates, h.revisions = marked, states, revisions
-	h.plannedRollback = 0
+	h.revisions = revisions
 
 	return nil
+}
+
+type CheckMutationResult struct {
+	IgnoredRevision int
+	RecoverySource  helmrel.Accessor
 }
 
 type CheckMutationOptions struct {

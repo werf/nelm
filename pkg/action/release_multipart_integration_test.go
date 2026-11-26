@@ -47,76 +47,144 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 
 	ctx := context.Background()
 	for _, backend := range []string{"secret", "configmap"} {
-		t.Run(backend, func(t *testing.T) {
-			namespace, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-rescue-"}}, metav1.CreateOptions{})
-			require.NoError(t, err)
-			t.Cleanup(func() {
-				require.NoError(t, client.CoreV1().Namespaces().Delete(ctx, namespace.Name, metav1.DeleteOptions{}))
+		for _, sourceHead := range []string{"linked", "missing", "ordinary", "incomplete"} {
+			t.Run(backend+"/"+sourceHead, func(t *testing.T) {
+				namespace, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-rescue-"}}, metav1.CreateOptions{})
+				require.NoError(t, err)
+				t.Cleanup(func() {
+					require.NoError(t, client.CoreV1().Namespaces().Delete(ctx, namespace.Name, metav1.DeleteOptions{}))
+				})
+
+				connection := common.KubeConnectionOptions{KubeConfigPaths: []string{kubeconfig}}
+				chart := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte("apiVersion: v2\nname: app\nversion: 0.1.0\n"), 0o600))
+
+				payload := make([]byte, 1600000)
+				_, err = rand.NewChaCha8([32]byte{42}).Read(payload)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(filepath.Join(chart, "payload.bin"), payload, 0o600))
+				actionCtx := newStuckRevisionContext(t)
+				installOptions := ReleaseInstallOptions{Chart: chart, KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, NoCreateNamespace: true, NoShowNotes: true, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, TempDirPath: t.TempDir()}
+				installOptions.ValuesSet = []string{"variant=multipart"}
+				_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
+				require.NoError(t, err)
+				kc, err := kube.NewKubeConfig(ctx, kube.KubeConfigOptions{KubeConnectionOptions: connection, KubeContextNamespace: namespace.Name})
+				require.NoError(t, err)
+				factory, err := kube.NewClientFactory(ctx, kc)
+				require.NoError(t, err)
+				storage, err := release.NewReleaseStorage(ctx, namespace.Name, backend, factory, release.ReleaseStorageOptions{})
+				require.NoError(t, err)
+				source, err := storage.GetRelease(ctx, "probe", 1)
+				require.NoError(t, err)
+				foreign, err := release.ReleaserToV1Release(source.Releaser())
+				require.NoError(t, err)
+
+				sourceManifest := source.Manifest()
+				sourceConfig := source.Config()
+
+				foreign.Chart.Files, foreign.Chart.Templates = nil, nil
+				for _, status := range []string{"pending-rollback", "deployed"} {
+					foreign.Version++
+					foreign.Info.Status = helmreleasecommon.Status(status)
+					body, err := json.Marshal(foreign)
+					require.NoError(t, err)
+
+					encoded := base64.StdEncoding.EncodeToString(body)
+
+					meta := metav1.ObjectMeta{Name: fmt.Sprintf("sh.helm.release.v1.probe.v%d", foreign.Version), Namespace: namespace.Name, Labels: map[string]string{"owner": "helm", "name": "probe", "version": fmt.Sprint(foreign.Version), "status": status}}
+					if backend == "secret" {
+						_, err = client.CoreV1().Secrets(namespace.Name).Create(ctx, &corev1.Secret{ObjectMeta: meta, Type: "helm.sh/release.v1", Data: map[string][]byte{"release": []byte(encoded)}}, metav1.CreateOptions{})
+					} else {
+						_, err = client.CoreV1().ConfigMaps(namespace.Name).Create(ctx, &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"release": encoded}}, metav1.CreateOptions{})
+					}
+
+					require.NoError(t, err)
+
+					if status == "pending-rollback" {
+						_, err = ReleasePlanInstall(actionCtx, "probe", namespace.Name, ReleasePlanInstallOptions{Chart: chart, KubeConnectionOptions: connection, ReleaseInstallRuntimeOptions: installOptions.ReleaseInstallRuntimeOptions, TempDirPath: t.TempDir()})
+						require.NoError(t, err)
+						revs, err := storage.Revisions(ctx, "probe")
+						require.NoError(t, err)
+						require.Len(t, revs, 2)
+						assert.Equal(t, "pending-rollback", revs[1].Status)
+					}
+				}
+
+				if sourceHead != "linked" {
+					key := "sh.helm.release.v1.probe.v1"
+					if backend == "secret" {
+						err = client.CoreV1().Secrets(namespace.Name).Delete(ctx, key, metav1.DeleteOptions{})
+					} else {
+						err = client.CoreV1().ConfigMaps(namespace.Name).Delete(ctx, key, metav1.DeleteOptions{})
+					}
+
+					require.NoError(t, err)
+
+					if sourceHead == "ordinary" {
+						foreign.Version = 1
+						foreign.Info.Status = helmreleasecommon.StatusFailed
+						foreign.Config = map[string]any{"variant": "replacement"}
+						foreign.Manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: replacement-workload\n"
+						body, err := json.Marshal(foreign)
+						require.NoError(t, err)
+
+						encoded := base64.StdEncoding.EncodeToString(body)
+
+						meta := metav1.ObjectMeta{Name: key, Labels: map[string]string{"owner": "helm", "name": "probe", "version": "1", "status": "failed"}}
+						if backend == "secret" {
+							_, err = client.CoreV1().Secrets(namespace.Name).Create(ctx, &corev1.Secret{ObjectMeta: meta, Type: "helm.sh/release.v1", Data: map[string][]byte{"release": []byte(encoded)}}, metav1.CreateOptions{})
+						} else {
+							_, err = client.CoreV1().ConfigMaps(namespace.Name).Create(ctx, &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"release": encoded}}, metav1.CreateOptions{})
+						}
+
+						require.NoError(t, err)
+					}
+				}
+
+				_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
+				require.ErrorContains(t, err, "roll back explicitly to revision 1")
+
+				rollbackOpts := ReleaseRollbackOptions{Revision: 1, KubeConnectionOptions: connection, ReleaseStorageDriver: backend, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, TempDirPath: t.TempDir()}
+				if sourceHead == "incomplete" {
+					filter := metav1.ListOptions{LabelSelector: "owner=nelm,name=probe,version=1,werf.io/nelm-storage-group=config"}
+					if backend == "secret" {
+						err = client.CoreV1().Secrets(namespace.Name).DeleteCollection(ctx, metav1.DeleteOptions{}, filter)
+					} else {
+						err = client.CoreV1().ConfigMaps(namespace.Name).DeleteCollection(ctx, metav1.DeleteOptions{}, filter)
+					}
+
+					require.NoError(t, err)
+					require.ErrorContains(t, ReleaseRollback(actionCtx, "probe", namespace.Name, rollbackOpts), "load multipart rollback source revision 1")
+
+					latest, err := storage.GetRelease(ctx, "probe", 0)
+					require.NoError(t, err)
+					assert.Equal(t, 3, latest.Version())
+
+					stateKey := "nelm.release.v1.probe.v1.state"
+					if backend == "secret" {
+						_, err = client.CoreV1().Secrets(namespace.Name).Get(ctx, stateKey, metav1.GetOptions{})
+					} else {
+						_, err = client.CoreV1().ConfigMaps(namespace.Name).Get(ctx, stateKey, metav1.GetOptions{})
+					}
+
+					require.NoError(t, err)
+
+					return
+				}
+
+				require.NoError(t, ReleaseRollback(actionCtx, "probe", namespace.Name, rollbackOpts))
+
+				latest, err := storage.GetRelease(ctx, "probe", 0)
+				require.NoError(t, err)
+				assert.Equal(t, sourceConfig, latest.Config())
+				assert.Equal(t, sourceManifest, latest.Manifest())
+				assert.Equal(t, 4, latest.Version(), "explicit rescue must publish a native revision even with no resource changes")
+
+				_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
+				require.NoError(t, err, "successful rescue closes the unsupported history prefix")
+				require.NoError(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, ReleaseUninstallOptions{KubeConnectionOptions: connection, ReleaseStorageDriver: backend, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, TempDirPath: t.TempDir()}))
 			})
-
-			connection := common.KubeConnectionOptions{KubeConfigPaths: []string{kubeconfig}}
-			chart := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte("apiVersion: v2\nname: app\nversion: 0.1.0\n"), 0o600))
-
-			payload := make([]byte, 1600000)
-			_, err = rand.NewChaCha8([32]byte{42}).Read(payload)
-			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(filepath.Join(chart, "payload.bin"), payload, 0o600))
-			actionCtx := newStuckRevisionContext(t)
-			installOptions := ReleaseInstallOptions{Chart: chart, KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, NoCreateNamespace: true, NoShowNotes: true, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, TempDirPath: t.TempDir()}
-			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
-			require.NoError(t, err)
-			kc, err := kube.NewKubeConfig(ctx, kube.KubeConfigOptions{KubeConnectionOptions: connection, KubeContextNamespace: namespace.Name})
-			require.NoError(t, err)
-			factory, err := kube.NewClientFactory(ctx, kc)
-			require.NoError(t, err)
-			storage, err := release.NewReleaseStorage(ctx, namespace.Name, backend, factory, release.ReleaseStorageOptions{})
-			require.NoError(t, err)
-			source, err := storage.GetRelease(ctx, "probe", 1)
-			require.NoError(t, err)
-			foreign, err := release.ReleaserToV1Release(source.Releaser())
-			require.NoError(t, err)
-
-			foreign.Chart.Files, foreign.Chart.Templates = nil, nil
-			for _, status := range []string{"pending-rollback", "deployed"} {
-				foreign.Version++
-				foreign.Info.Status = helmreleasecommon.Status(status)
-				body, err := json.Marshal(foreign)
-				require.NoError(t, err)
-
-				encoded := base64.StdEncoding.EncodeToString(body)
-
-				meta := metav1.ObjectMeta{Name: fmt.Sprintf("sh.helm.release.v1.probe.v%d", foreign.Version), Namespace: namespace.Name, Labels: map[string]string{"owner": "helm", "name": "probe", "version": fmt.Sprint(foreign.Version), "status": status}}
-				if backend == "secret" {
-					_, err = client.CoreV1().Secrets(namespace.Name).Create(ctx, &corev1.Secret{ObjectMeta: meta, Type: "helm.sh/release.v1", Data: map[string][]byte{"release": []byte(encoded)}}, metav1.CreateOptions{})
-				} else {
-					_, err = client.CoreV1().ConfigMaps(namespace.Name).Create(ctx, &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"release": encoded}}, metav1.CreateOptions{})
-				}
-
-				require.NoError(t, err)
-
-				if status == "pending-rollback" {
-					_, err = ReleasePlanInstall(actionCtx, "probe", namespace.Name, ReleasePlanInstallOptions{Chart: chart, KubeConnectionOptions: connection, ReleaseInstallRuntimeOptions: installOptions.ReleaseInstallRuntimeOptions, TempDirPath: t.TempDir()})
-					require.NoError(t, err)
-					revs, err := storage.Revisions(ctx, "probe")
-					require.NoError(t, err)
-					require.Len(t, revs, 2)
-					assert.Equal(t, "pending-rollback", revs[1].Status)
-				}
-			}
-
-			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
-			require.ErrorContains(t, err, "roll back explicitly to revision 1")
-			require.NoError(t, ReleaseRollback(actionCtx, "probe", namespace.Name, ReleaseRollbackOptions{Revision: 1, KubeConnectionOptions: connection, ReleaseStorageDriver: backend, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, TempDirPath: t.TempDir()}))
-
-			latest, err := storage.GetRelease(ctx, "probe", 0)
-			require.NoError(t, err)
-			assert.Equal(t, 4, latest.Version(), "explicit rescue must publish a native revision even with no resource changes")
-
-			_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
-			require.NoError(t, err, "successful rescue closes the unsupported history prefix")
-			require.NoError(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, ReleaseUninstallOptions{KubeConnectionOptions: connection, ReleaseStorageDriver: backend, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, TempDirPath: t.TempDir()}))
-		})
+		}
 	}
 }
 

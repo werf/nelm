@@ -8,12 +8,58 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/werf/logboek"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
+
+func TestDeletingRevisionOnlyAffectsSelectedResults(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := multipartTestRelease(t, 1)
+			rls.Labels = map[string]string{"team": "blue"}
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			newer := newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed)
+			newer.Labels = map[string]string{"team": "red"}
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newer)))
+
+			other := newTestReleaseWithStatus("healthy", 1, helmreleasecommon.StatusDeployed)
+			other.Labels = map[string]string{"team": "red"}
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, other)))
+			obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
+			require.NoError(t, err)
+
+			state.Deleting = true
+			_, err = s.backend.changeMultipartState(ctx, obj, state)
+			require.NoError(t, err)
+			latest, err := s.storage.GetRelease(ctx, rls.Name, 0)
+			require.NoError(t, err)
+			assert.Equal(t, 2, latest.Version())
+
+			revs, err := s.storage.LatestRevisions(ctx, LatestRevisionsOptions{LabelSelector: "team=red"})
+			require.NoError(t, err)
+			assert.Len(t, revs, 2)
+
+			sums, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{LabelSelector: "team=red"})
+			require.NoError(t, err)
+			assert.Len(t, sums, 2)
+			sums, err = s.storage.ListRevisionSummaries(ctx, rls.Name, ListRevisionSummariesOptions{Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, sums, 1)
+			assert.Equal(t, 2, sums[0].Revision.Version)
+
+			_, err = s.storage.LatestRevisions(ctx, LatestRevisionsOptions{LabelSelector: "team=blue"})
+			require.ErrorIs(t, err, ErrRevisionDeleting)
+			_, err = s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{LabelSelector: "team=blue"})
+			require.ErrorIs(t, err, ErrRevisionDeleting)
+		})
+	}
+}
 
 func TestHelmPendingRollbackCleanup(t *testing.T) {
 	ctx := context.Background()
@@ -128,9 +174,6 @@ func TestHelmRollbackHistory(t *testing.T) {
 				_, err = h.CheckMutation(ctx, CheckMutationOptions{})
 				if test.blocked {
 					require.ErrorContains(t, err, "revision 1")
-					rescue, err := h.CheckMutation(ctx, CheckMutationOptions{RollbackRevision: 1})
-					require.NoError(t, err)
-					assert.True(t, rescue)
 				} else {
 					require.NoError(t, err)
 				}
@@ -138,6 +181,13 @@ func TestHelmRollbackHistory(t *testing.T) {
 				for _, action := range s.client.Actions() {
 					assert.Equal(t, "get", action.GetVerb())
 					assert.Equal(t, storageKey(rls.Name, test.pending), action.(k8stesting.GetAction).GetName())
+				}
+
+				if test.blocked {
+					rescue, err := h.CheckMutation(ctx, CheckMutationOptions{RollbackRevision: 1})
+					require.NoError(t, err)
+					require.NotNil(t, rescue)
+					assert.Equal(t, rls.Config, rescue.Config())
 				}
 			})
 		}
@@ -317,6 +367,60 @@ func TestMultipartSummaryAPIErrors(t *testing.T) {
 				require.ErrorIs(t, err, context.Canceled)
 
 				client.ReactionChain = client.ReactionChain[1:]
+			}
+		})
+	}
+}
+
+func TestReservationAdmissionMetadataSurvivesPublication(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			s.client.PrependReactor("create", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				metadata, err := apimeta.Accessor(a.(k8stesting.CreateAction).GetObject())
+				require.NoError(t, err)
+
+				if metadata.GetLabels()[multipartRoleLabel] == "state" {
+					annotations := metadata.GetAnnotations()
+					annotations["example.org/audit-id"] = "create-only"
+					metadata.SetAnnotations(annotations)
+					metadata.GetLabels()["example.org/policy"] = "admitted"
+				}
+
+				return false, nil, nil
+			})
+
+			rls := multipartTestRelease(t, 1)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			obj, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
+			require.NoError(t, err)
+			assert.Equal(t, "create-only", obj.Annotations["example.org/audit-id"])
+			assert.Equal(t, "admitted", obj.Labels["example.org/policy"])
+		})
+	}
+}
+
+func TestStorageWrapperKeepsHelmMarkers(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := multipartTestRelease(t, 1)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			head := newTestStoredObject(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusPendingRollback))
+			head.Annotations = map[string]string{storageAnnotationReleaseVersion: "v2"}
+			require.NoError(t, s.backend.create(ctx, head))
+
+			for _, storage := range []ReleaseStorager{s.storage, struct{ ReleaseStorager }{ReleaseStorager: s.storage}} {
+				h, err := BuildHistory(ctx, rls.Name, storage)
+				require.NoError(t, err)
+				s.client.ClearActions()
+
+				_, err = h.CheckMutation(ctx, CheckMutationOptions{ReleaseLocked: true})
+				require.NoError(t, err)
+				assert.Len(t, h.Revisions(), 2)
+				assert.Zero(t, countActions(s.client.Actions(), "delete"))
 			}
 		})
 	}

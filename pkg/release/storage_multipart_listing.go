@@ -37,10 +37,6 @@ func (s *releaseStorage) kubeRevisionSummaries(ctx context.Context, b *kubeStora
 	for _, obj := range objects {
 		revision, ok, err := logicalObjectRevision(obj)
 		if err != nil {
-			if errors.Is(err, ErrRevisionDeleting) {
-				return nil, err
-			}
-
 			log.Default.Error(ctx, "Skipped storage object: %s", err)
 
 			continue
@@ -180,6 +176,10 @@ func (s *releaseStorage) latestKubeRevisions(ctx context.Context, b *kubeStorage
 		revision, _, err := logicalObjectRevision(obj)
 		if err != nil {
 			return nil, err
+		}
+
+		if revision.Deleting {
+			return nil, ErrRevisionDeleting
 		}
 
 		if opts.SkipAnnotations {
@@ -370,6 +370,10 @@ func (b *kubeStorageBackend) summarizeLogicalObject(ctx context.Context, obj *st
 		return RevisionSummary{Revision: revision, DecodeErr: err}, nil
 	}
 
+	if revision.Deleting {
+		return RevisionSummary{}, ErrRevisionDeleting
+	}
+
 	if obj.Body == nil {
 		obj, err = b.get(ctx, obj.Namespace, obj.Key)
 		if err != nil {
@@ -431,6 +435,10 @@ func objectRevisions(ctx context.Context, objects []*storedObject, withAnnotatio
 			continue
 		}
 
+		if strict && revision.Deleting {
+			return nil, ErrRevisionDeleting
+		}
+
 		if !withAnnotations {
 			revision.Annotations = nil
 		}
@@ -451,10 +459,6 @@ func logicalObjectRevision(obj *storedObject) (Revision, bool, error) {
 	}
 
 	revision, isState, err := multipartObjectRevision(obj)
-	if obj.head != nil && revision.Deleting {
-		return revision, isState, fmt.Errorf("%w: release %q revision %d", ErrRevisionDeleting, revision.Name, revision.Version)
-	}
-
 	if obj.head != nil {
 		revision.HeadStatus = obj.head.Labels[storageLabelStatus]
 	}
