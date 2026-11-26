@@ -217,7 +217,7 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 			return err
 		}
 
-		reservation.UID, reservation.ResourceVersion = "", ""
+		reservation.kubeMeta, reservation.UID, reservation.ResourceVersion = nil, "", ""
 		if err := b.writeMultipartObject(ctx, reservation, true); err != nil {
 			return err
 		}
@@ -235,7 +235,7 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 		nextObject.Labels[storageLabelCreatedAt] = createdAt
 	}
 
-	nextObject.UID, nextObject.ResourceVersion = base.UID, base.ResourceVersion
+	nextObject.kubeMeta, nextObject.UID, nextObject.ResourceVersion = base.kubeMeta, base.UID, base.ResourceVersion
 	if err := b.writeMultipartObject(ctx, nextObject, false); err != nil {
 		return err
 	}
@@ -302,7 +302,7 @@ func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multi
 		return nil
 	}
 
-	stub.UID, stub.ResourceVersion = head.UID, head.ResourceVersion
+	stub.kubeMeta, stub.UID, stub.ResourceVersion = head.kubeMeta, head.UID, head.ResourceVersion
 	if err := b.writeMultipartObject(ctx, stub, false); err != nil {
 		return fmt.Errorf("finalize Helm projection for instance %q: %w", head.UID, err)
 	}
@@ -371,7 +371,7 @@ func (b *kubeStorageBackend) writeMultipartObject(ctx context.Context, obj *stor
 
 	observed, err := b.get(ctx, obj.Namespace, obj.Key)
 	if err == nil && (creating || observed.UID == uid) && bytes.Equal(observed.Body, obj.Body) && reflect.DeepEqual(observed.Labels, obj.Labels) && reflect.DeepEqual(observed.Annotations, obj.Annotations) && observed.UID != "" && observed.ResourceVersion != "" && (creating || observed.ResourceVersion != rv) {
-		obj.UID, obj.ResourceVersion = observed.UID, observed.ResourceVersion
+		obj.kubeMeta, obj.UID, obj.ResourceVersion = observed.kubeMeta, observed.UID, observed.ResourceVersion
 
 		return nil
 	}

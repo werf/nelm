@@ -12,7 +12,10 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
@@ -46,7 +49,8 @@ type storedObject struct {
 	ResourceVersion string
 	UID             string
 
-	head *storedObject
+	head     *storedObject
+	kubeMeta *metav1.ObjectMeta
 }
 
 func newStoredObject(namespace string, rls *helmrelease.Release, timestampLabel string) (*storedObject, error) {
@@ -91,28 +95,6 @@ func newStoredObject(namespace string, rls *helmrelease.Release, timestampLabel 
 	}, nil
 }
 
-func decodeStoredObject(obj *storedObject) (*helmrelease.Release, error) {
-	rls, err := decodeRelease(obj.Body)
-	if err != nil {
-		return nil, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
-	}
-
-	if rls.Info == nil {
-		return nil, fmt.Errorf("%w: object %q (namespace: %q): release info is required", ErrReleaseUndecodable, obj.Key, obj.Namespace)
-	}
-
-	if rls.Namespace == "" {
-		rls.Namespace = obj.Namespace
-	}
-
-	rls.Labels = maps.Clone(obj.Labels)
-	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-		rls.Info.Annotations = maps.Clone(obj.Annotations)
-	}
-
-	return rls, nil
-}
-
 func decodeRelease(body []byte) (*helmrelease.Release, error) {
 	rls := &helmrelease.Release{}
 	if err := decodeReleaseBody(body, rls); err != nil {
@@ -120,6 +102,10 @@ func decodeRelease(body []byte) (*helmrelease.Release, error) {
 	}
 
 	return rls, nil
+}
+
+func decodeStoredObject(obj *storedObject) (*helmrelease.Release, error) {
+	return decodeStoredRelease(obj, false)
 }
 
 func decodeStoredSummary(obj *storedObject) (*ReleaseSummary, error) {
@@ -160,76 +146,32 @@ func decodeStoredSummary(obj *storedObject) (*ReleaseSummary, error) {
 	return summary, nil
 }
 
-func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
-	name := obj.Labels[storageLabelName]
-	if name == "" {
-		return Revision{}, false, nil
-	}
-
-	versionLabel, found := obj.Labels[storageLabelVersion]
-	if !found {
-		return Revision{}, false, nil
-	}
-
-	version, err := strconv.Atoi(versionLabel)
-	if err != nil {
-		return Revision{}, false, fmt.Errorf("release object %q (namespace: %q): unparseable version label %q", obj.Key, obj.Namespace, versionLabel)
-	}
-
-	if obj.Key != storageKey(name, version) {
-		return Revision{}, false, nil
-	}
-
-	var annotations map[string]string
-	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-		annotations = maps.Clone(obj.Annotations)
-	}
-
-	return Revision{
-		Annotations: annotations,
-		Name:        name,
-		Namespace:   obj.Namespace,
-		Status:      obj.Labels[storageLabelStatus],
-		Version:     version,
-	}, true, nil
+func decodeReleaseBody(body []byte, target any) error {
+	return readReleaseJSON(body, target, false)
 }
 
-func decodeReleaseBody(body []byte, target any) error {
-	reader := bufio.NewReader(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(body)))
+func decodeStoredRelease(obj *storedObject, preserveNumbers bool) (*helmrelease.Release, error) {
+	rls := &helmrelease.Release{}
 
-	var jsonReader io.Reader = reader
-
-	magic, err := reader.Peek(len(gzipMagic))
-	if err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("decode base64: %w", err)
+	err := readReleaseJSON(obj.Body, rls, preserveNumbers)
+	if err != nil {
+		return nil, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
 	}
 
-	if bytes.Equal(magic, gzipMagic) {
-		gzipReader, err := gzip.NewReader(reader)
-		if err != nil {
-			return fmt.Errorf("create gzip reader: %w", err)
-		}
-		defer gzipReader.Close()
-
-		jsonReader = gzipReader
+	if rls.Info == nil {
+		return nil, fmt.Errorf("%w: object %q (namespace: %q): release info is required", ErrReleaseUndecodable, obj.Key, obj.Namespace)
 	}
 
-	decoder := json.NewDecoder(jsonReader)
-
-	if err := decoder.Decode(target); err != nil {
-		return fmt.Errorf("decode release: %w", err)
+	if rls.Namespace == "" {
+		rls.Namespace = obj.Namespace
 	}
 
-	// Reading to EOF verifies the gzip checksum.
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return errors.New("decode release: unexpected data after release")
-		}
-
-		return fmt.Errorf("decode release: %w", err)
+	rls.Labels = maps.Clone(obj.Labels)
+	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+		rls.Info.Annotations = maps.Clone(obj.Annotations)
 	}
 
-	return nil
+	return rls, nil
 }
 
 func encodeRelease(rls *helmrelease.Release) ([]byte, error) {
@@ -255,6 +197,81 @@ func encodeRelease(rls *helmrelease.Release) ([]byte, error) {
 	}
 
 	return buf.Bytes(), nil
+}
+
+func readReleaseJSON(body []byte, target any, preserveNumbers bool) error {
+	reader := bufio.NewReader(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(body)))
+
+	var jsonReader io.Reader = reader
+
+	magic, err := reader.Peek(len(gzipMagic))
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("decode base64: %w", err)
+	}
+
+	if bytes.Equal(magic, gzipMagic) {
+		gzipReader, err := gzip.NewReader(reader)
+		if err != nil {
+			return fmt.Errorf("create gzip reader: %w", err)
+		}
+		defer gzipReader.Close()
+
+		jsonReader = gzipReader
+	}
+
+	decoder := json.NewDecoder(jsonReader)
+	if preserveNumbers {
+		decoder.UseNumber()
+	}
+
+	if err := decoder.Decode(target); err != nil {
+		return fmt.Errorf("decode release: %w", err)
+	}
+
+	// Reading to EOF verifies the gzip checksum.
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("decode release: unexpected data after release")
+		}
+
+		return fmt.Errorf("decode release: %w", err)
+	}
+
+	return nil
+}
+
+func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
+	name := obj.Labels[storageLabelName]
+	if name == "" {
+		return Revision{}, false, nil
+	}
+
+	suffix, found := strings.CutPrefix(obj.Key, "sh.helm.release.v1."+name+".v")
+	if !found {
+		return Revision{}, false, nil
+	}
+
+	version, err := strconv.Atoi(suffix)
+	if err != nil || version <= 0 || strconv.Itoa(version) != suffix {
+		return Revision{}, false, nil
+	}
+
+	if label := obj.Labels[storageLabelVersion]; label != suffix {
+		return Revision{}, false, fmt.Errorf("release object %q (namespace: %q): inconsistent version label %q", obj.Key, obj.Namespace, label)
+	}
+
+	var annotations map[string]string
+	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+		annotations = maps.Clone(obj.Annotations)
+	}
+
+	return Revision{
+		Annotations: annotations,
+		Name:        name,
+		Namespace:   obj.Namespace,
+		Status:      obj.Labels[storageLabelStatus],
+		Version:     version,
+	}, true, nil
 }
 
 func storageKey(name string, version int) string {

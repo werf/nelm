@@ -640,11 +640,11 @@ func TestReleaseStorage_RevisionsAreSortedAndUnparseableVersionIsAnError(t *test
 	assert.Equal(t, []int{1, 2, 10}, versions)
 	assert.Empty(t, s.client.Actions(), "revisions are read from metadata only")
 
-	putTestKubeObject(t, s, &storedObject{Namespace: testNamespace, Key: "broken", Labels: map[string]string{"owner": "helm", "name": "myrel", "version": "x"}})
+	putTestKubeObject(t, s, &storedObject{Namespace: testNamespace, Key: storageKey("myrel", 3), Labels: map[string]string{"owner": "helm", "name": "myrel", "version": "x"}})
 
 	_, err = s.storage.Revisions(ctx, "myrel")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `"broken"`)
+	assert.Contains(t, err.Error(), storageKey("myrel", 3))
 }
 
 func TestReleaseStorage_UpdateLabelsKeepsSystemLabels(t *testing.T) {

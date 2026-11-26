@@ -244,14 +244,15 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 						}
 
 						data.ArchiveResources[kind] = []runtime.Object{}
-						for _, object := range objects {
+						for index, object := range objects {
 							if bytes.Equal(object, []byte("null")) {
 								data.ArchiveResources[kind] = append(data.ArchiveResources[kind], nil)
 								continue
 							}
 
 							var value unstructured.Unstructured
-							if err = value.UnmarshalJSON(object); err != nil {
+							if value.UnmarshalJSON(object) != nil {
+								err = fmt.Errorf("invalid archived resource at index %d", index)
 								break
 							}
 

@@ -197,7 +197,7 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		return err
 	}
 
-	rls, err := decodeStoredObject(head)
+	rls, err := decodeStoredRelease(head, true)
 	if err != nil {
 		return err
 	}

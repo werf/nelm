@@ -59,14 +59,14 @@ func (b *kubeStorageBackend) create(ctx context.Context, obj *storedObject) erro
 
 		created, err = b.client.CoreV1().Secrets(obj.Namespace).Create(ctx, newKubeSecret(obj), metav1.CreateOptions{})
 		if err == nil {
-			obj.UID, obj.ResourceVersion = string(created.UID), created.ResourceVersion
+			obj.kubeMeta, obj.UID, obj.ResourceVersion = &created.ObjectMeta, string(created.UID), created.ResourceVersion
 		}
 	case kubeStorageKindConfigMap:
 		var created *corev1.ConfigMap
 
 		created, err = b.client.CoreV1().ConfigMaps(obj.Namespace).Create(ctx, newKubeConfigMap(obj), metav1.CreateOptions{})
 		if err == nil {
-			obj.UID, obj.ResourceVersion = string(created.UID), created.ResourceVersion
+			obj.kubeMeta, obj.UID, obj.ResourceVersion = &created.ObjectMeta, string(created.UID), created.ResourceVersion
 		}
 	default:
 		panic(fmt.Sprintf("unexpected kube storage kind %q", b.kind))
@@ -315,14 +315,14 @@ func (b *kubeStorageBackend) update(ctx context.Context, obj *storedObject) erro
 
 		updated, err = b.client.CoreV1().Secrets(obj.Namespace).Update(ctx, newKubeSecret(obj), metav1.UpdateOptions{})
 		if err == nil {
-			obj.UID, obj.ResourceVersion = string(updated.UID), updated.ResourceVersion
+			obj.kubeMeta, obj.UID, obj.ResourceVersion = &updated.ObjectMeta, string(updated.UID), updated.ResourceVersion
 		}
 	case kubeStorageKindConfigMap:
 		var updated *corev1.ConfigMap
 
 		updated, err = b.client.CoreV1().ConfigMaps(obj.Namespace).Update(ctx, newKubeConfigMap(obj), metav1.UpdateOptions{})
 		if err == nil {
-			obj.UID, obj.ResourceVersion = string(updated.UID), updated.ResourceVersion
+			obj.kubeMeta, obj.UID, obj.ResourceVersion = &updated.ObjectMeta, string(updated.UID), updated.ResourceVersion
 		}
 	default:
 		panic(fmt.Sprintf("unexpected kube storage kind %q", b.kind))
@@ -442,6 +442,7 @@ func storedObjectDataKey(obj *storedObject) string {
 
 func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
 	obj := &storedObject{
+		kubeMeta:        &configMap.ObjectMeta,
 		Namespace:       configMap.Namespace,
 		Key:             configMap.Name,
 		Labels:          configMap.Labels,
@@ -466,6 +467,7 @@ func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
 
 func storedObjectFromKubeSecret(secret *corev1.Secret) *storedObject {
 	obj := &storedObject{
+		kubeMeta:        &secret.ObjectMeta,
 		Namespace:       secret.Namespace,
 		Key:             secret.Name,
 		Labels:          secret.Labels,
@@ -484,12 +486,14 @@ func storedObjectFromKubeSecret(secret *corev1.Secret) *storedObject {
 }
 
 func storedObjectMeta(obj *storedObject) metav1.ObjectMeta {
-	return metav1.ObjectMeta{
-		Name:            obj.Key,
-		Namespace:       obj.Namespace,
-		Labels:          obj.Labels,
-		Annotations:     obj.Annotations,
-		UID:             types.UID(obj.UID),
-		ResourceVersion: obj.ResourceVersion,
+	var meta metav1.ObjectMeta
+	if obj.kubeMeta != nil {
+		meta = *obj.kubeMeta
 	}
+
+	meta.Name, meta.Namespace = obj.Key, obj.Namespace
+	meta.Labels, meta.Annotations = obj.Labels, obj.Annotations
+	meta.UID, meta.ResourceVersion = types.UID(obj.UID), obj.ResourceVersion
+
+	return meta
 }

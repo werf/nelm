@@ -524,6 +524,14 @@ func (s *releaseStorage) Update(ctx context.Context, rel helmrel.Accessor) error
 		return fmt.Errorf("prepare release for storage: %w", err)
 	}
 
+	if rls.Manifest == multipartManifest {
+		if _, err := multipartStubOrigin(rls); err != nil {
+			return err
+		}
+
+		return fmt.Errorf("cannot update release %q revision %d from a diagnostic multipart stub", rls.Name, rls.Version)
+	}
+
 	obj, err := newStoredObject(namespace, rls, storageLabelModifiedAt)
 	if err != nil {
 		return err
@@ -705,7 +713,9 @@ func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 	}
 
 	if backend, ok := s.backend.(*kubeStorageBackend); ok && len(obj.Body) > multipartObjectLimit {
-		if predecessor == nil {
+		if predecessor != nil {
+			obj.Annotations = maps.Clone(rls.Info.Annotations)
+		} else {
 			var err error
 
 			predecessor, err = backend.get(ctx, obj.Namespace, obj.Key)

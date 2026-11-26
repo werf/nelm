@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,6 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
@@ -167,6 +169,9 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 				meta, err := apimeta.Accessor(object)
 				require.NoError(t, err)
 				meta.SetFinalizers([]string{"test.nelm.io/hold"})
+
+				owners := []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "controller", UID: "owner-uid"}}
+				meta.SetOwnerReferences(owners)
 				require.NoError(t, s.client.Tracker().Update(s.backend.gvr(), object, testNamespace))
 				s.client.PrependReactor("delete", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 					if action.(k8stesting.DeleteAction).GetName() != targetName {
@@ -178,12 +183,19 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 					pendingMeta, err := apimeta.Accessor(pending)
 					require.NoError(t, err)
 
+					if len(pendingMeta.GetFinalizers()) == 0 {
+						return false, nil, nil
+					}
+
+					assert.Equal(t, owners, pendingMeta.GetOwnerReferences())
+
 					now := metav1.Now()
 					pendingMeta.SetDeletionTimestamp(&now)
 					require.NoError(t, s.client.Tracker().Update(s.backend.gvr(), pending, testNamespace))
 
 					return true, nil, nil
 				})
+				require.NoError(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "new"}))
 				deleteErr := s.storage.Delete(ctx, rls.Name, 1)
 				_, remaining, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
 				require.NoError(t, err)
@@ -257,6 +269,76 @@ func TestMultipartStubDescriptionIsDiagnostic(t *testing.T) {
 			full, err := s.storage.GetRelease(ctx, rls.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rls.Info.Description, full.Releaser().(*helmrelease.Release).Info.Description)
+		})
+	}
+}
+
+func TestStorageMutationFidelity(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind)+"/status", func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+			rls.Config = map[string]any{"exact": int64(9007199254740993)}
+			obj := newTestStoredObject(t, rls)
+			require.NoError(t, s.backend.create(ctx, obj))
+
+			state := revisionStateFromRelease(rls)
+			state.Status = helmreleasecommon.StatusFailed
+			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rls), state))
+			obj, err := s.backend.get(ctx, testNamespace, obj.Key)
+			require.NoError(t, err)
+
+			var raw struct{ Config map[string]json.RawMessage }
+			require.NoError(t, decodeReleaseBody(obj.Body, &raw))
+			assert.Equal(t, "9007199254740993", string(raw.Config["exact"]))
+		})
+		t.Run(string(kind)+"/promotion", func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := multipartTestRelease(t, 1)
+			rls.Info.Annotations = map[string]string{"team": "legacy"}
+			obj := newTestStoredObject(t, rls)
+			obj.Body = encodeHelmRelease(t, rls)
+			obj.Annotations = map[string]string{"team": "other"}
+			require.NoError(t, s.backend.create(ctx, obj))
+			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rls), revisionStateFromRelease(rls)))
+			got, err := s.storage.LoadRevisionSummary(ctx, revisionFromRelease(rls))
+			require.NoError(t, err)
+			assert.Equal(t, "legacy", got.Annotations["team"])
+		})
+		t.Run(string(kind)+"/stub", func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := multipartTestRelease(t, 1)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
+			require.NoError(t, err)
+			stub, err := decodeStoredObject(head)
+			require.NoError(t, err)
+			require.Error(t, s.storage.Update(ctx, multipartTestAccessor(t, stub)))
+			got, err := s.storage.GetRelease(ctx, rls.Name, 1)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Manifest, got.Manifest())
+		})
+		t.Run(string(kind)+"/foreign", func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			obj := newTestStoredObject(t, rls)
+			obj.Key = "app-settings"
+			obj.Labels[storageLabelVersion] = "1.2.3"
+			require.NoError(t, s.backend.create(ctx, obj))
+			revs, err := s.storage.Revisions(ctx, rls.Name)
+			require.NoError(t, err)
+			assert.Len(t, revs, 1)
+		})
+		t.Run(string(kind)+"/diagnostic", func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := multipartTestRelease(t, 1)
+			rls.Info.Resources = map[string][]runtime.Object{"Secret": {&unstructured.Unstructured{Object: map[string]any{"data": map[string]any{"key": "synthetic-private-value"}}}}}
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			_, err := s.storage.GetRelease(ctx, rls.Name, 1)
+			require.ErrorContains(t, err, "archive")
+			assert.NotContains(t, err.Error(), "synthetic-private-value")
 		})
 	}
 }
