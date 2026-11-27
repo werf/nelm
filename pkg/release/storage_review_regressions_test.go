@@ -213,7 +213,7 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 					require.NoError(t, headErr)
 
 					_, err := s.storage.GetRelease(ctx, rls.Name, 1)
-					require.NoError(t, err)
+					require.ErrorIs(t, err, ErrRevisionDeleting)
 				} else {
 					require.ErrorIs(t, headErr, ErrReleaseNotFound)
 				}
@@ -303,7 +303,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 
 			state := revisionStateFromRelease(rls)
 			state.Status = helmreleasecommon.StatusFailed
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rls), state))
+			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rls), state, UpdateRevisionStateOptions{}))
 			obj, err := s.backend.get(ctx, testNamespace, obj.Key)
 			require.NoError(t, err)
 
@@ -319,7 +319,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 			obj.Body = encodeHelmRelease(t, rls)
 			obj.Annotations = map[string]string{"team": "other"}
 			require.NoError(t, s.backend.create(ctx, obj))
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rls), revisionStateFromRelease(rls)))
+			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rls), revisionStateFromRelease(rls), UpdateRevisionStateOptions{}))
 			got, err := s.storage.LoadRevisionSummary(ctx, revisionFromRelease(rls))
 			require.NoError(t, err)
 			assert.Equal(t, "legacy", got.Annotations["team"])

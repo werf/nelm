@@ -60,15 +60,12 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		return nil, errors.New("release name, namespace and a positive revision are required")
 	}
 
-	var snapshot *ordinarySnapshot
-	if _, ok := s.backend.(*kubeStorageBackend); ok {
-		snapshot = opts.ordinary
-	}
-
+	snapshot := opts.ordinary
+	backend, kubernetes := s.backend.(*kubeStorageBackend)
 	metadataHead := revision.Multipart || snapshot != nil && snapshot.object != nil
 
 	readHead := s.backend.get
-	if backend, ok := s.backend.(*kubeStorageBackend); ok && metadataHead {
+	if kubernetes && metadataHead {
 		readHead = backend.getObjectMetadata
 	}
 
@@ -77,24 +74,24 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		return nil, err
 	}
 
-	if b, ok := s.backend.(*kubeStorageBackend); ok {
-		obj, state, err := b.linkedMultipartState(ctx, head, revision)
+	if kubernetes {
+		obj, state, err := backend.linkedMultipartState(ctx, head, revision)
 		if err != nil {
 			return nil, err
 		}
 
 		if state != nil {
-			return b.loadMultipartData(ctx, obj, state, opts.selected(revision.Version, state.Info.Status.String()))
+			return backend.loadMultipartData(ctx, obj, state, opts.selected(revision.Version, state.Info.Status.String()))
 		}
 	}
 
 	var rls *helmrelease.Release
 
-	cached := snapshot.matches(head)
+	cached := snapshot.matches(head, kubernetes)
 	if cached {
 		rls, err = copyOrdinaryRelease(snapshot.release)
 	} else {
-		if head.Body == nil && metadataHead {
+		if head.Body == nil && kubernetes && metadataHead {
 			head, err = s.backend.get(ctx, revision.Namespace, head.Key)
 			if err != nil {
 				return nil, err

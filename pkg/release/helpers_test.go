@@ -68,12 +68,13 @@ func newTestKubeStorage(t *testing.T, kind kubeStorageKind, namespace string, hi
 
 		return true, &metav1.PartialObjectMetadata{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:            meta.GetName(),
-				Namespace:       meta.GetNamespace(),
-				UID:             meta.GetUID(),
-				ResourceVersion: meta.GetResourceVersion(),
-				Labels:          maps.Clone(meta.GetLabels()),
-				Annotations:     maps.Clone(meta.GetAnnotations()),
+				Name:              meta.GetName(),
+				Namespace:         meta.GetNamespace(),
+				UID:               meta.GetUID(),
+				ResourceVersion:   meta.GetResourceVersion(),
+				DeletionTimestamp: meta.GetDeletionTimestamp(),
+				Labels:            maps.Clone(meta.GetLabels()),
+				Annotations:       maps.Clone(meta.GetAnnotations()),
 			},
 		}, nil
 	})
@@ -432,12 +433,13 @@ func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorag
 			result.Items = append(result.Items, runtime.RawExtension{
 				Object: &metav1.PartialObjectMetadata{
 					ObjectMeta: metav1.ObjectMeta{
-						Name:            meta.GetName(),
-						Namespace:       meta.GetNamespace(),
-						UID:             meta.GetUID(),
-						ResourceVersion: meta.GetResourceVersion(),
-						Labels:          maps.Clone(meta.GetLabels()),
-						Annotations:     maps.Clone(meta.GetAnnotations()),
+						Name:              meta.GetName(),
+						Namespace:         meta.GetNamespace(),
+						UID:               meta.GetUID(),
+						ResourceVersion:   meta.GetResourceVersion(),
+						DeletionTimestamp: meta.GetDeletionTimestamp(),
+						Labels:            maps.Clone(meta.GetLabels()),
+						Annotations:       maps.Clone(meta.GetAnnotations()),
 					},
 				},
 			})

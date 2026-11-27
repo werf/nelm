@@ -153,14 +153,14 @@ func TestSQLStorageBackend_AnnotationInsertRollsBack(t *testing.T) {
 func TestSQLStorageBackend_CreateExisting(t *testing.T) {
 	backend, mock := newTestSQLBackend(t)
 
-	obj := newTestStoredObject(t, newTestReleaseWithStatus("myrel", 1, helmreleasecommon.StatusPendingInstall))
+	acc := newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusPendingInstall)
 
 	mock.ExpectBegin()
 	mock.ExpectExec(`INSERT INTO releases_v1 (key,type,body,name,namespace,version,status,owner,createdAt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`).
 		WillReturnError(&pq.Error{Code: pqerror.UniqueViolation})
 	mock.ExpectRollback()
 
-	require.ErrorIs(t, backend.create(context.Background(), obj), ErrReleaseExists)
+	require.ErrorIs(t, newReleaseStorage(testNamespace, backend, 0).Create(context.Background(), acc), ErrReleaseExists)
 }
 
 func TestSQLStorageBackend_CreateInsertsReleaseAndCustomLabels(t *testing.T) {

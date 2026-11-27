@@ -3,8 +3,11 @@ package action
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"maps"
@@ -38,6 +41,36 @@ import (
 	"github.com/werf/nelm/v2/pkg/release"
 )
 
+func TestMultipartProxyAuthentication(t *testing.T) {
+	forwarded := 0
+
+	credential := cryptorand.Text()
+
+	handler := authenticatedMultipartProxy(credential, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded++
+
+		assert.Empty(t, r.Header.Values("Authorization"))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, token := range []string{"", "wrong", credential} {
+		r := httptest.NewRequest(http.MethodGet, "/version", nil)
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
+
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+
+		if token == credential {
+			require.Equal(t, http.StatusNoContent, w.Code)
+		} else {
+			require.Equal(t, http.StatusUnauthorized, w.Code)
+		}
+	}
+
+	require.Equal(t, 1, forwarded)
+}
+
 func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 	kubeconfig := os.Getenv("NELM_MULTIPART_KUBECONFIG")
 	if kubeconfig == "" {
@@ -69,7 +102,7 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(chart, "payload.bin"), payload, 0o600))
 				actionCtx := logboek.NewContext(t.Context(), logboek.NewLogger(io.Discard, io.Discard))
 				installOptions := ReleaseInstallOptions{Chart: chart, KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, NoCreateNamespace: true, NoShowNotes: true, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, TempDirPath: t.TempDir()}
-				installOptions.ValuesSet = []string{"variant=multipart"}
+				installOptions.ValuesSet = []string{"variant=multipart", "exact=9007199254740993"}
 				_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
 				require.NoError(t, err)
 				kc, err := kube.NewKubeConfig(ctx, kube.KubeConfigOptions{KubeConnectionOptions: connection, KubeContextNamespace: namespace.Name})
@@ -85,6 +118,7 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 
 				sourceManifest := source.Manifest()
 				sourceConfig := source.Config()
+				require.Equal(t, json.Number("9007199254740993"), sourceConfig["exact"])
 
 				foreign.Chart.Files, foreign.Chart.Templates = nil, nil
 				for _, status := range []string{"pending-rollback", "deployed"} {
@@ -233,7 +267,8 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			}
 
 			events := make(chan requestEvent, 10000)
-			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			token := cryptorand.Text()
+			server := httptest.NewTLSServer(authenticatedMultipartProxy(token, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				event := requestEvent{method: request.Method, accept: request.Header.Get("Accept"), path: request.URL.Path}
 				if request.Method == http.MethodPut && strings.HasSuffix(request.URL.Path, ".state") {
 					body, readErr := io.ReadAll(request.Body)
@@ -298,10 +333,10 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				}
 
 				proxy.ServeHTTP(writer, request)
-			}))
+			})))
 			t.Cleanup(server.Close)
 			proxyConfig := filepath.Join(t.TempDir(), "config")
-			require.NoError(t, os.WriteFile(proxyConfig, []byte(fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: test\n  cluster:\n    server: %s\ncontexts:\n- name: test\n  context:\n    cluster: test\n    user: test\ncurrent-context: test\nusers:\n- name: test\n  user: {}\n", server.URL)), 0o600))
+			require.NoError(t, os.WriteFile(proxyConfig, []byte(fmt.Sprintf("apiVersion: v1\nkind: Config\nclusters:\n- name: test\n  cluster:\n    server: %s\n    certificate-authority-data: %s\ncontexts:\n- name: test\n  context:\n    cluster: test\n    user: test\ncurrent-context: test\nusers:\n- name: test\n  user:\n    token: %s\n", server.URL, base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})), token)), 0o600))
 			connection := common.KubeConnectionOptions{KubeConfigPaths: []string{proxyConfig}}
 			chart := t.TempDir()
 			require.NoError(t, os.Mkdir(filepath.Join(chart, "templates"), 0o700))
@@ -427,7 +462,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 					history, err := release.BuildHistory(ctx, "probe", store)
 					require.NoError(t, err)
-					last, deployed, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{compareConfig: true, needDeployed: true, autoRollback: autoRollback})
+					last, deployed, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{compareConfig: true, needDeployed: !autoRollback, autoRollback: autoRollback})
 					require.NoError(t, err)
 					require.Equal(t, 4, last.Version())
 					require.Equal(t, 3, deployed.Version())
@@ -457,7 +492,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 					expected := []string{"nelm.release.v1.probe.v3.resources", "nelm.release.v1.probe.v4.resources"}
 					if autoRollback {
-						expected = append(expected, "nelm.release.v1.probe.v3.config", "nelm.release.v1.probe.v3.defaults", "nelm.release.v1.probe.v3.archive", "nelm.release.v1.probe.v3.archive")
+						expected = append(expected[:1], "nelm.release.v1.probe.v3.config", "nelm.release.v1.probe.v3.defaults", "nelm.release.v1.probe.v3.archive", "nelm.release.v1.probe.v3.archive")
 						full, err := release.ReleaserToV1Release(deployed.Releaser())
 						require.NoError(t, err)
 						require.NotNil(t, full.Chart)
@@ -579,4 +614,17 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			}
 		})
 	}
+}
+
+func authenticatedMultipartProxy(token string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+
+			return
+		}
+
+		r.Header.Del("Authorization")
+		next.ServeHTTP(w, r)
+	})
 }

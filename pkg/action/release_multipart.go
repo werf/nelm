@@ -56,7 +56,7 @@ func loadInstallPredecessors(ctx context.Context, history *release.History, opts
 	}
 
 	deployed, hasDeployed := lo.Last(release.DeployedRevisions(history.Revisions()))
-	if !opts.needDeployed || !hasDeployed {
+	if (!opts.needDeployed && !opts.autoRollback) || !hasDeployed {
 		return last, nil, nil
 	}
 

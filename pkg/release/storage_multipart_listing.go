@@ -59,7 +59,7 @@ func (s *releaseStorage) kubeRevisionSummaries(ctx context.Context, b *kubeStora
 	)
 	for _, v := range selected {
 		obj := byVersion[v]
-		if obj.Labels[storageLabelOwner] == storageOwner && b.metadataClient != nil {
+		if obj.Labels[storageLabelOwner] == storageOwner {
 			ordinary = append(ordinary, v)
 			continue
 		}
@@ -237,11 +237,6 @@ func (b *kubeStorageBackend) logicalRevisionObjects(ctx context.Context, namespa
 	states := map[string]*storedObject{}
 	heads := map[string]*storedObject{}
 
-	list := b.listMetadataPages
-	if b.metadataClient == nil {
-		list = b.listBodies
-	}
-
 	for _, selector := range []string{"owner=helm", "owner=nelm," + multipartRoleLabel + "!=part"} {
 		if name != "" {
 			selector += ",name=" + name
@@ -251,7 +246,7 @@ func (b *kubeStorageBackend) logicalRevisionObjects(ctx context.Context, namespa
 			selector += "," + filter
 		}
 
-		if err := list(ctx, namespace, selector, func(obj *storedObject) error {
+		if err := b.listMetadataPages(ctx, namespace, selector, func(obj *storedObject) error {
 			if obj.Labels[storageLabelOwner] == storageOwner {
 				heads[obj.Namespace+"/"+obj.Key] = obj
 
@@ -359,6 +354,10 @@ func (b *kubeStorageBackend) summarizeLogicalObject(ctx context.Context, obj *st
 		if err != nil {
 			return RevisionSummary{}, err
 		}
+
+		if obj.deleting {
+			return RevisionSummary{}, deletingRevisionError(revision)
+		}
 	}
 
 	if revision.Multipart {
@@ -416,7 +415,7 @@ func objectRevisions(ctx context.Context, objects []*storedObject, withAnnotatio
 			continue
 		}
 
-		if strict && revision.Deleting {
+		if strict && revision.StoragePhase == multipartPhaseDeleting {
 			return nil, deletingRevisionError(revision)
 		}
 
@@ -441,6 +440,7 @@ func logicalObjectRevision(obj *storedObject) (Revision, bool, error) {
 
 	revision, isState, err := multipartObjectRevision(obj)
 	if obj.head != nil {
+		revision.Deleting = revision.Deleting || obj.head.deleting
 		revision.HeadStatus = obj.head.Labels[storageLabelStatus]
 	}
 
@@ -485,7 +485,7 @@ func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {
 			return Revision{}, false, fmt.Errorf("invalid multipart state phase on %q", obj.Key)
 		}
 
-		revision.Deleting = phase == multipartPhaseDeleting
+		revision.Deleting = obj.deleting || phase == multipartPhaseDeleting
 		revision.StoragePhase, revision.PayloadAbsent = phase, phase != multipartPhasePublished
 
 		return revision, true, nil

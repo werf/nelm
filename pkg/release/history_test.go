@@ -13,6 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 
+	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
+	chartv2 "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
@@ -72,7 +74,7 @@ func (s *stubStorager) UpdateLabels(ctx context.Context, name string, version in
 	return nil
 }
 
-func (s *stubStorager) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState) error {
+func (s *stubStorager) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error {
 	s.writeErrs = append(s.writeErrs, ctx.Err())
 
 	return nil
@@ -254,6 +256,37 @@ func TestHistoryLastRevisionWithoutPublishedData(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, found)
 		assert.Nil(t, rel)
+	}
+}
+
+func TestHistoryPersistedSnapshot(t *testing.T) {
+	ctx := context.Background()
+	for _, storage := range []*releaseStorage{newMemoryReleaseStorage(t), newTestMultipartStorage(t, kubeStorageKindSecret).storage, newTestMultipartStorage(t, kubeStorageKindConfigMap).storage} {
+		rel := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusPendingUpgrade)
+		rel.Chart = &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "app"}, Raw: []*chartcommon.File{{Name: "Chart.yaml"}}, ExtraValues: map[string]any{"runtime": true}}
+		rel.Config = map[string]any{}
+		rel.Hooks = []*helmrelease.Hook{}
+		rel.Info.Resources = map[string][]runtime.Object{}
+		h, err := BuildHistory(ctx, rel.Name, struct{ ReleaseStorager }{ReleaseStorager: storage})
+		require.NoError(t, err)
+		require.NoError(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)))
+		require.NotNil(t, h.ordinary[1].object)
+
+		cold, err := BuildHistory(ctx, rel.Name, storage)
+		require.NoError(t, err)
+		want, err := cold.Release(ctx, 1)
+		require.NoError(t, err)
+		got, err := h.Release(ctx, 1)
+		require.NoError(t, err)
+
+		expected := want.Releaser().(*helmrelease.Release)
+		actual := got.Releaser().(*helmrelease.Release)
+		require.Equal(t, expected.Chart, actual.Chart)
+		require.Equal(t, expected.Config, actual.Config)
+		require.Equal(t, expected.Hooks, actual.Hooks)
+		require.Equal(t, expected.Info.Resources, actual.Info.Resources)
+		require.NotEmpty(t, rel.Chart.Raw)
+		require.NotNil(t, rel.Config)
 	}
 }
 

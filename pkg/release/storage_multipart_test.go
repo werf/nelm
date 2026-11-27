@@ -3,6 +3,7 @@ package release
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -202,7 +203,7 @@ func TestMultipartOriginAnnotationAloneDoesNotAuthorizeOverwrite(t *testing.T) {
 	replacement.Labels[multipartStateUIDLabel] = "different-state"
 	replacement.UID, replacement.ResourceVersion = head.UID, head.ResourceVersion
 	require.NoError(t, s.backend.update(ctx, replacement))
-	err = s.storage.UpdateRevisionState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, revisionStateFromRelease(rls))
+	err = s.storage.UpdateRevisionState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, revisionStateFromRelease(rls), UpdateRevisionStateOptions{})
 	require.NoError(t, err)
 	observed, err := s.backend.get(ctx, testNamespace, head.Key)
 	require.NoError(t, err)
@@ -501,7 +502,9 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 					},
 				},
 			}
-			rls.Chart.Files = []*chartcommon.File{{Name: "patches.yaml", Data: []byte("diffPatches: []\n")}}
+			rls.Config["exact"] = json.Number("9007199254740993")
+			rls.Chart.Values["exact"] = json.Number("9007199254740993")
+			rls.Chart.Files = []*chartcommon.File{nil, {Name: "patches.yaml", Data: []byte("diffPatches: []\n")}}
 			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
 			full, err := s.storage.GetRelease(ctx, rls.Name, 1)
 			require.NoError(t, err)
@@ -556,7 +559,7 @@ func TestMultipartStateUpdateAndUnchangedGroups(t *testing.T) {
 
 			next := before.Info
 			next.Status, next.Description, next.LastDeployed = helmreleasecommon.StatusFailed, "failure", time.Now().UTC().Truncate(time.Second)
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revision, next))
+			require.NoError(t, s.storage.UpdateRevisionState(ctx, revision, next, UpdateRevisionStateOptions{}))
 
 			for _, action := range s.client.Actions() {
 				if action.GetVerb() == "get" {

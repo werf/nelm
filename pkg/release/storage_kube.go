@@ -244,6 +244,7 @@ func (b *kubeStorageBackend) listMetadataPages(ctx context.Context, namespace, s
 			}
 
 			if err := fn(&storedObject{
+				deleting:        item.DeletionTimestamp != nil,
 				UID:             string(item.UID),
 				ResourceVersion: item.ResourceVersion,
 				Namespace:       item.Namespace,
@@ -447,6 +448,7 @@ func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
 		Key:             configMap.Name,
 		Labels:          configMap.Labels,
 		Annotations:     configMap.Annotations,
+		deleting:        configMap.DeletionTimestamp != nil,
 		UID:             string(configMap.UID),
 		ResourceVersion: configMap.ResourceVersion,
 	}
@@ -472,6 +474,7 @@ func storedObjectFromKubeSecret(secret *corev1.Secret) *storedObject {
 		Key:             secret.Name,
 		Labels:          secret.Labels,
 		Annotations:     secret.Annotations,
+		deleting:        secret.DeletionTimestamp != nil,
 		UID:             string(secret.UID),
 		ResourceVersion: secret.ResourceVersion,
 	}

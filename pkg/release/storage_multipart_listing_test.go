@@ -9,33 +9,13 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+	"github.com/werf/nelm/v2/pkg/kube"
 )
 
-func TestKubeHistoryReusesListedBodiesWithoutMetadataClient(t *testing.T) {
-	ctx := context.Background()
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			s := newTestMultipartStorage(t, kind)
-			for v := 1; v <= 3; v++ {
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus("ordinary", v, helmreleasecommon.StatusDeployed))))
-			}
-
-			s.backend.metadataClient = nil
-			for _, limit := range []int{-1, 0, 2} {
-				s.client.ClearActions()
-				result, err := s.storage.ListRevisionSummaries(ctx, "ordinary", ListRevisionSummariesOptions{Limit: limit})
-				require.NoError(t, err)
-
-				expected := []int{1, 2, 3}
-				if limit == 2 {
-					expected = expected[1:]
-				}
-
-				assert.Equal(t, expected, summaryVersions(t, result))
-				assert.Equal(t, 2, countActions(s.client.Actions(), "list"))
-				assert.Zero(t, countActions(s.client.Actions(), "get"))
-			}
-		})
+func TestKubeStorageRequiresMetadata(t *testing.T) {
+	for _, driver := range []string{"", "secret", "secrets", "configmap", "configmaps"} {
+		_, err := NewReleaseStorage(context.Background(), testNamespace, driver, &kube.ClientFactory{}, ReleaseStorageOptions{})
+		require.ErrorContains(t, err, "metadata client")
 	}
 }
 

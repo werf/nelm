@@ -210,7 +210,7 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 							start = time.Now()
 							state := projection.State
 							state.Status = helmreleasecommon.StatusFailed
-							require.NoError(t, storage.UpdateRevisionState(ctx, revision, state))
+							require.NoError(t, storage.UpdateRevisionState(ctx, revision, state, UpdateRevisionStateOptions{}))
 
 							measurement.StateWriteDuration, measurement.StateWriteRequests = time.Since(start), requests.Load()
 							obj, stored, err := backend.readMultipartState(ctx, revision)
@@ -222,7 +222,7 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 
 							start = time.Now()
 
-							require.NoError(t, backend.syncMultipartStub(ctx, stored, obj, obj))
+							require.NoError(t, backend.syncMultipartStub(ctx, stored, obj))
 
 							measurement.RepairDuration, measurement.RepairRequests = time.Since(start), requests.Load()
 

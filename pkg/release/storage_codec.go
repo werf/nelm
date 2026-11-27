@@ -49,6 +49,7 @@ type storedObject struct {
 	ResourceVersion string
 	UID             string
 
+	deleting bool
 	head     *storedObject
 	kubeMeta *metav1.ObjectMeta
 }
@@ -240,6 +241,7 @@ func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
 
 	return Revision{
 		Annotations: annotations,
+		Deleting:    obj.deleting,
 		Name:        name,
 		Namespace:   obj.Namespace,
 		Status:      obj.Labels[storageLabelStatus],

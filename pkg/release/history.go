@@ -26,6 +26,7 @@ type UpdateReleaseStateOptions struct {
 	// KeepDeployedTimestamps leaves the first and last deployed times of the release as they are
 	// instead of setting them to now.
 	KeepDeployedTimestamps bool
+	Release                helmrel.Accessor
 }
 
 type History struct {
@@ -238,25 +239,27 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	if !opts.KeepDeployedTimestamps {
-		state.FirstDeployed = time.Now()
-		state.LastDeployed = state.FirstDeployed
-	}
-
 	snapshot := h.ordinary[revision.Version]
 
-	writeCtx := context.WithValue(context.WithoutCancel(ctx), historyCallKey{name: revision.Name, version: revision.Version}, historyCall{ordinary: &snapshot})
-	if err := h.storage.UpdateRevisionState(writeCtx, revision, state); err != nil {
+	update := UpdateRevisionStateOptions{Release: opts.Release, ordinary: &snapshot}
+	if !opts.KeepDeployedTimestamps {
+		update.DeployedAt = time.Now()
+	}
+
+	if err := h.storage.UpdateRevisionState(context.WithoutCancel(ctx), revision, state, update); err != nil {
 		return fmt.Errorf("update release state: %w", err)
 	}
 
-	if snapshot.object != nil && snapshot.object.UID != "" {
+	if snapshot.object != nil {
 		h.ordinary[revision.Version] = snapshot
 	}
 
 	for i := range h.revisions {
 		if h.revisions[i].Version == revision.Version {
 			h.revisions[i].Status = state.Status.String()
+			if opts.Release != nil {
+				h.revisions[i].Status = opts.Release.Status()
+			}
 
 			return nil
 		}

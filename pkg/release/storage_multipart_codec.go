@@ -23,23 +23,22 @@ import (
 )
 
 const (
-	multipartChunkKey             = "chunk"
-	multipartGenerationLabel      = "werf.io/nelm-storage-generation"
-	multipartGroupLabel           = "werf.io/nelm-storage-group"
-	multipartManifest             = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`
-	multipartMessage              = "This release uses Nelm multipart storage. Manage it with Nelm."
-	multipartObjectLimit          = 1 << 20
-	multipartOriginAnnotation     = "werf.io/nelm-release-origin"
-	multipartOwner                = "nelm"
-	multipartPhaseAborted         = "aborted"
-	multipartPhaseDeleting        = "deleting"
-	multipartPhaseLabel           = "werf.io/nelm-storage-phase"
-	multipartPhasePreparing       = "preparing"
-	multipartPhasePublished       = "published"
-	multipartProjectionAnnotation = "werf.io/nelm-storage-projection"
-	multipartRoleLabel            = "werf.io/nelm-storage-role"
-	multipartStateKey             = "state.json"
-	multipartStateUIDLabel        = "werf.io/nelm-storage-state-uid"
+	multipartChunkKey         = "chunk"
+	multipartGenerationLabel  = "werf.io/nelm-storage-generation"
+	multipartGroupLabel       = "werf.io/nelm-storage-group"
+	multipartManifest         = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`
+	multipartMessage          = "This release uses Nelm multipart storage. Manage it with Nelm."
+	multipartObjectLimit      = 1 << 20
+	multipartOriginAnnotation = "werf.io/nelm-release-origin"
+	multipartOwner            = "nelm"
+	multipartPhaseAborted     = "aborted"
+	multipartPhaseDeleting    = "deleting"
+	multipartPhaseLabel       = "werf.io/nelm-storage-phase"
+	multipartPhasePreparing   = "preparing"
+	multipartPhasePublished   = "published"
+	multipartRoleLabel        = "werf.io/nelm-storage-role"
+	multipartStateKey         = "state.json"
+	multipartStateUIDLabel    = "werf.io/nelm-storage-state-uid"
 )
 
 var multipartGroups = []string{"resources", "config", "defaults", "archive"}
@@ -96,14 +95,7 @@ type RevisionPatchFile struct {
 	Data       []byte `json:"data"`
 }
 
-type stubMetadataRemoval struct {
-	Token       string   `json:"token"`
-	Labels      []string `json:"labels,omitempty"`
-	Annotations []string `json:"annotations,omitempty"`
-}
-
 type multipartState struct {
-	Removed       *stubMetadataRemoval      `json:"removedStubMetadata,omitempty"`
 	FormatVersion string                    `json:"formatVersion"`
 	Name          string                    `json:"name"`
 	Namespace     string                    `json:"namespace"`
@@ -261,6 +253,10 @@ func newMultipartStub(state *multipartState, obj *storedObject) (*storedObject, 
 	return stub, nil
 }
 
+func revisionStateFromRelease(rls *helmrelease.Release) RevisionState {
+	return revisionStateFromInfo(rls.Info)
+}
+
 func splitMultipartRelease(rls *helmrelease.Release) (map[string][]byte, error) {
 	resources := revisionResourcesFromRelease(rls)
 
@@ -316,6 +312,8 @@ func decodeMultipartGroup(body []byte, descriptor multipartGroup, target any) er
 	defer reader.Close()
 
 	decoder := json.NewDecoder(reader)
+	decoder.UseNumber()
+
 	if err := decoder.Decode(target); err != nil {
 		return errors.New("invalid group JSON")
 	}
@@ -409,7 +407,7 @@ func revisionResourcesFromRelease(rls *helmrelease.Release) *RevisionResources {
 	}
 
 	for _, file := range rls.Chart.Files {
-		if file.Name != "patches.yaml" {
+		if file == nil || file.Name != "patches.yaml" {
 			continue
 		}
 
@@ -421,12 +419,12 @@ func revisionResourcesFromRelease(rls *helmrelease.Release) *RevisionResources {
 	return resources
 }
 
-func revisionStateFromRelease(rls *helmrelease.Release) RevisionState {
+func revisionStateFromInfo(info *helmrelease.Info) RevisionState {
 	return RevisionState{
-		Deleted:       rls.Info.Deleted,
-		Description:   rls.Info.Description,
-		FirstDeployed: rls.Info.FirstDeployed,
-		LastDeployed:  rls.Info.LastDeployed,
-		Status:        rls.Info.Status,
+		Deleted:       info.Deleted,
+		Description:   info.Description,
+		FirstDeployed: info.FirstDeployed,
+		LastDeployed:  info.LastDeployed,
+		Status:        info.Status,
 	}
 }

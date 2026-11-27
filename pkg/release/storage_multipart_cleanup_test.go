@@ -1,7 +1,10 @@
 package release
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -18,6 +21,88 @@ import (
 
 	helmstatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
+
+func TestDelayedPromotionCleanup(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, outcome := range []string{"delayed", "changed", "missing"} {
+			t.Run(string(kind)+"/"+outcome, func(t *testing.T) {
+				s := newTestMultipartStorage(t, kind)
+				rel := newTestReleaseWithStatus("multipart", 1, helmstatus.StatusFailed)
+				rel.Labels = map[string]string{"retired": "old"}
+				rel.Info.Annotations = map[string]string{"audit.example/retired": "old"}
+				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+
+				var delayed *storedObject
+
+				headKey := storageKey(rel.Name, 1)
+				s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					obj := multipartActionObject(t, kind, action)
+					if obj.Key == headKey {
+						delayed = obj
+
+						return true, nil, apierrors.NewTimeoutError("delayed promotion", 1)
+					}
+
+					return false, nil, nil
+				})
+
+				rel.Labels, rel.Info.Annotations = nil, nil
+				rel.Config = multipartTestRelease(t, 1).Config
+				require.ErrorContains(t, s.storage.Update(ctx, multipartTestAccessor(t, rel)), "projection is incomplete")
+				require.NotNil(t, delayed)
+				require.NotContains(t, delayed.Labels, "retired")
+				require.NotContains(t, delayed.Annotations, "audit.example/retired")
+
+				s.client.ReactionChain = s.client.ReactionChain[1:]
+				switch outcome {
+				case "changed":
+					require.NoError(t, s.storage.UpdateLabels(ctx, rel.Name, 1, map[string]string{"modified": "true"}))
+				case "missing":
+					require.NoError(t, s.backend.delete(ctx, testNamespace, headKey))
+				case "delayed":
+					s.storage.historyLimit = 1
+				}
+
+				s.client.ClearActions()
+				s.metadataClient.ClearActions()
+				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmstatus.StatusDeployed))))
+
+				stateReads := 0
+				for _, a := range s.client.Actions() {
+					if a.GetVerb() == "get" {
+						require.Equal(t, multipartStateName(rel.Name, 1), a.(k8stesting.GetAction).GetName())
+
+						stateReads++
+					}
+				}
+
+				for _, a := range s.metadataClient.Actions() {
+					if a.GetVerb() == "get" {
+						require.NotEqual(t, headKey, a.(k8stesting.GetAction).GetName())
+					}
+				}
+
+				if outcome == "missing" {
+					require.Zero(t, stateReads)
+				} else {
+					require.Equal(t, 1, stateReads)
+				}
+
+				if outcome == "delayed" {
+					require.NoError(t, s.backend.update(ctx, delayed))
+					got, err := s.storage.GetRelease(ctx, rel.Name, 1)
+					require.NoError(t, err)
+					require.Equal(t, rel.Config, got.Config())
+				} else {
+					objects, err := s.backend.multipartMetadata(ctx, testNamespace, rel.Name, 1)
+					require.NoError(t, err)
+					require.Empty(t, objects)
+				}
+			})
+		}
+	}
+}
 
 func TestMultipartCleanupFencesAnUncertainPublication(t *testing.T) {
 	ctx := context.Background()
@@ -66,9 +151,34 @@ func TestMultipartConfigDiagnosticsAndReadErrors(t *testing.T) {
 			literal := strings.Repeat("7319", 100)
 			rel.Config["private"] = json.Number(literal)
 			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
-			_, err := s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
+			data, err := s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
+			require.NoError(t, err)
+			require.Equal(t, json.Number(literal), data.Config["private"])
+
+			obj, index, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
+			require.NoError(t, err)
+
+			group := index.Groups["config"]
+			part, err := s.backend.get(ctx, obj.Namespace, multipartPartName(index, "config", group.Generation, 0))
+			require.NoError(t, err)
+
+			var malformed bytes.Buffer
+
+			writer := gzip.NewWriter(&malformed)
+			_, err = fmt.Fprintf(writer, `{"private":%s!`, literal)
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+
+			part.Body = malformed.Bytes()
+			require.NoError(t, s.backend.update(ctx, part))
+			group.PartCount, group.CompressedSize, group.SHA256 = 1, len(part.Body), fmt.Sprintf("%x", sha256.Sum256(part.Body))
+			index.Groups["config"] = group
+			_, err = s.backend.changeMultipartState(ctx, obj, index)
+			require.NoError(t, err)
+			_, err = s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
 			require.ErrorIs(t, err, ErrReleaseUndecodable)
 			require.ErrorContains(t, err, "config")
+			require.ErrorContains(t, err, "invalid group JSON")
 			assert.NotContains(t, err.Error(), literal)
 
 			for _, failure := range []error{context.Canceled, assert.AnError, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, "part", assert.AnError)} {
@@ -251,12 +361,12 @@ func TestMultipartStubMetadataAfterInterruptedSync(t *testing.T) {
 			s.client.ReactionChain = s.client.ReactionChain[1:]
 			state := revisionStateFromRelease(rel)
 			state.Status = helmstatus.StatusSuperseded
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rel), state))
+			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rel), state, UpdateRevisionStateOptions{}))
 			got, err := s.backend.get(ctx, testNamespace, head.Key)
 			require.NoError(t, err)
 			assert.NotContains(t, got.Labels, "retired")
-			assert.Equal(t, "yes", got.Labels["external"])
-			assert.Equal(t, "keep", got.Annotations["audit.example/id"])
+			assert.NotContains(t, got.Labels, "external")
+			assert.NotContains(t, got.Annotations, "audit.example/id")
 			assert.Equal(t, head.kubeMeta.Finalizers, got.kubeMeta.Finalizers)
 			assert.Equal(t, head.kubeMeta.OwnerReferences, got.kubeMeta.OwnerReferences)
 		})
@@ -378,6 +488,39 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 					assert.Equal(t, "9007199254740993", string(raw.Config["exact"]))
 				})
 			}
+		}
+	}
+}
+
+func TestPhysicallyDeletingRevision(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, key := range []string{storageKey("multipart", 1), multipartStateName("multipart", 1)} {
+			t.Run(string(kind)+"/"+key, func(t *testing.T) {
+				s := newTestMultipartStorage(t, kind)
+				rel := multipartTestRelease(t, 1)
+				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmstatus.StatusDeployed))))
+				obj, err := s.backend.get(ctx, testNamespace, key)
+				require.NoError(t, err)
+
+				now := metav1.Now()
+				obj.kubeMeta.DeletionTimestamp = &now
+				require.NoError(t, s.backend.update(ctx, obj))
+				_, err = s.storage.GetRelease(ctx, rel.Name, 1)
+				require.ErrorIs(t, err, ErrRevisionDeleting)
+				h, err := BuildHistory(ctx, rel.Name, s.storage)
+				require.NoError(t, err)
+				require.True(t, h.Revisions()[0].Deleting)
+				latest, _, err := h.LastRelease(ctx)
+				require.NoError(t, err)
+				require.Equal(t, 2, latest.Version())
+				require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(rel.Name, 2)))
+				putTestCopiedMultipartHead(t, s, rel.Name, 1, 2)
+				result, err := s.storage.CheckMutation(ctx, rel.Name, CheckMutationOptions{ReleaseLocked: true})
+				require.NoError(t, err)
+				require.Zero(t, result.IgnoredRevision)
+			})
 		}
 	}
 }

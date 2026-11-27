@@ -2,17 +2,93 @@ package action
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/werf/logboek"
+	"github.com/werf/nelm/v2/pkg/common"
+	status "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
+
+func TestRollbackWithUnavailablePredecessorArchive(t *testing.T) {
+	const name, ns = "progress-release", "progress-ns"
+
+	api := newProgressPhasesAPI(t)
+	manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
+	addProgressPhaseRevisionWithStatus(t, api, 1, manifest, status.StatusSuperseded)
+	ctx := logboek.NewContext(t.Context(), logboek.NewLogger(io.Discard, io.Discard))
+	kc, err := kube.NewKubeConfig(ctx, kube.KubeConfigOptions{KubeConnectionOptions: api.kubeOpts, KubeContextNamespace: ns})
+	require.NoError(t, err)
+	factory, err := kube.NewClientFactory(ctx, kc)
+	require.NoError(t, err)
+	store, err := release.NewReleaseStorage(ctx, ns, "configmap", factory, release.ReleaseStorageOptions{})
+	require.NoError(t, err)
+	acc, err := store.GetRelease(ctx, name, 1)
+	require.NoError(t, err)
+	rel, err := release.ReleaserToV1Release(acc.Releaser())
+	require.NoError(t, err)
+
+	noise := make([]byte, 1600000)
+	_, err = rand.NewChaCha8([32]byte{44}).Read(noise)
+	require.NoError(t, err)
+
+	exact := json.Number("9007199254740993")
+	rel.Version = 2
+	rel.Config = map[string]any{"large": base64.StdEncoding.EncodeToString(noise), "exact": exact}
+	rel.Chart.Values = map[string]any{"exact": exact}
+
+	require.NoError(t, store.Create(ctx, acc))
+
+	rel.Version = 3
+	rel.Info.Status = status.StatusFailed
+
+	require.NoError(t, store.Create(ctx, acc))
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		s.allowApply = true
+		for k := range s.configMaps {
+			if strings.HasPrefix(k, "nelm.release.v1.progress-release.v3.archive.") {
+				delete(s.configMaps, k)
+			}
+		}
+	})
+	err = ReleaseRollback(ctx, name, ns, ReleaseRollbackOptions{Revision: 2, LegacyNoReleaseLock: true, KubeConnectionOptions: api.kubeOpts, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true, NoFinalTracking: true}, ReleaseStorageDriver: "configmap", TempDirPath: t.TempDir()})
+	require.NoError(t, err)
+	got, err := store.GetRelease(ctx, name, 4)
+	require.NoError(t, err)
+	gotRel, err := release.ReleaserToV1Release(got.Releaser())
+	require.NoError(t, err)
+	require.Equal(t, exact, gotRel.Config["exact"])
+	require.Equal(t, exact, gotRel.Chart.Values["exact"])
+	t.Run("implicit target after copied guards", func(t *testing.T) {
+		api.state.RWTransaction(func(s *progressPhasesAPIState) {
+			for _, v := range []int{5, 6} {
+				guard := s.configMaps["sh.helm.release.v1.progress-release.v4"]
+				guard.Name = fmt.Sprintf("sh.helm.release.v1.progress-release.v%d", v)
+				guard.Labels = maps.Clone(guard.Labels)
+				guard.Labels["version"] = fmt.Sprint(v)
+				delete(guard.Labels, "werf.io/nelm-storage-state-uid")
+				guard.Annotations = nil
+				s.configMaps[guard.Name] = guard
+			}
+		})
+		require.NoError(t, ReleaseRollback(ctx, name, ns, ReleaseRollbackOptions{LegacyNoReleaseLock: true, KubeConnectionOptions: api.kubeOpts, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true, NoFinalTracking: true}, ReleaseStorageDriver: "configmap", TempDirPath: t.TempDir()}))
+	})
+}
 
 func TestSavedPatchesPreserveScopeOrderAndDisable(t *testing.T) {
 	for _, disable := range []bool{false, true} {

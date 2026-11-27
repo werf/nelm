@@ -196,7 +196,27 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 		return fmt.Errorf("not found release %q (namespace: %q)", releaseName, releaseNamespace)
 	}
 
-	prevRelease, prevReleaseFound, err := history.LastRelease(ctx)
+	var target release.Revision
+
+	groups := release.LoadRevisionOptions{Resources: true, CompareDeployed: true}
+	if recoverySource == nil {
+		target, err = history.RollbackRevision(ctx, opts.Revision)
+		if err != nil {
+			return fmt.Errorf("select rollback revision: %w", err)
+		}
+
+		groups.FullForVersions = []int{target.Version}
+		if opts.Revision == 0 {
+			// A copied Helm guard can look successful until LoadLastRevision inspects it.
+			for _, r := range release.DeployedRevisions(revisions) {
+				if r.Version < target.Version {
+					groups.FullForVersions = append(groups.FullForVersions, r.Version)
+				}
+			}
+		}
+	}
+
+	data, prevReleaseFound, err := history.LoadLastRevision(ctx, groups)
 	if err != nil {
 		return fmt.Errorf("get previous release: %w", err)
 	}
@@ -205,15 +225,22 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 		return fmt.Errorf("release %q has no published revision to roll back", releaseName)
 	}
 
+	prevRelease, err := planningAccessor(ctx, data)
+	if err != nil {
+		return err
+	}
+
 	deployedRevisions := release.DeployedRevisions(history.Revisions())
 	lastRevision, _ := lo.Last(revisions)
 	lastDeployedRevision, lastDeployedFound := lo.Last(deployedRevisions)
 
 	rollbackRelease := recoverySource
 	if rollbackRelease == nil {
-		target, err := history.RollbackRevision(ctx, opts.Revision)
-		if err != nil {
-			return fmt.Errorf("select rollback revision: %w", err)
+		if target.Version > prevRelease.Version() {
+			target, err = history.RollbackRevision(ctx, opts.Revision)
+			if err != nil {
+				return fmt.Errorf("select published rollback revision: %w", err)
+			}
 		}
 
 		rollbackRelease = prevRelease
@@ -233,7 +260,11 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, r
 		case lastDeployedRevision.Version == rollbackRelease.Version() && (recoverySource == nil || lastDeployedRevision.Multipart):
 			prevDeployedRelease = rollbackRelease
 		default:
-			prevDeployedRelease, err = history.Release(ctx, lastDeployedRevision.Version)
+			data, err = history.LoadRevision(ctx, lastDeployedRevision, release.LoadRevisionOptions{Resources: true})
+			if err == nil {
+				prevDeployedRelease, err = planningAccessor(ctx, data)
+			}
+
 			if err != nil {
 				return fmt.Errorf("get previous deployed release: %w", err)
 			}

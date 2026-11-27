@@ -45,7 +45,7 @@ var (
 type ReleaseStorager interface {
 	CheckMutation(ctx context.Context, name string, opts CheckMutationOptions) (CheckMutationResult, error)
 	LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
-	UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState) error
+	UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error
 	Create(ctx context.Context, rel helmrel.Accessor) error
 	Update(ctx context.Context, rel helmrel.Accessor) error
 	UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error
@@ -155,9 +155,16 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 		}
 	}
 
-	objects, orphans, err := s.revisionSnapshot(ctx, rls.Name, false)
-	if err != nil {
-		return err
+	if rls.Name == "" {
+		return errors.New("release name is required")
+	}
+
+	var objects, orphans []*storedObject
+	if kubeBackend || s.historyLimit > 0 {
+		objects, orphans, err = s.revisionSnapshot(ctx, rls.Name, false)
+		if err != nil {
+			return err
+		}
 	}
 
 	revisions, err := objectRevisions(ctx, objects, false, true)
@@ -166,6 +173,10 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 	}
 
 	for _, revision := range revisions {
+		if revision.Deleting {
+			return deletingRevisionError(revision)
+		}
+
 		if revision.Version == rls.Version {
 			return ErrReleaseExists
 		}
@@ -175,10 +186,13 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 	rescueUID := call.rescueUID
 
 	pinnedVersion := 0
+
+	protected := map[int]bool{}
 	if rescueUID != "" {
 		for _, obj := range append(slices.Clone(objects), orphans...) {
 			if obj.UID == rescueUID && obj.Labels[storageLabelOwner] == multipartOwner {
 				pinnedVersion = lo.Must(strconv.Atoi(obj.Labels[storageLabelVersion]))
+				protected[pinnedVersion] = true
 			}
 		}
 
@@ -186,14 +200,14 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 	}
 
 	if len(orphans) > 0 {
-		if err := backend.removeOrphanStates(ctx, orphans); err != nil {
+		if err := backend.removeOrphanStates(ctx, orphans, objects, protected); err != nil {
 			return fmt.Errorf("remove orphan multipart states: %w", err)
 		}
 	}
 
 	prune := func() error {
 		if s.historyLimit > 0 {
-			if err := s.removeOldestRevisions(ctx, rls.Name, s.historyLimit-1, revisions, pinnedVersion); err != nil {
+			if err := s.removeOldestRevisions(ctx, rls.Name, s.historyLimit-1, revisions, protected); err != nil {
 				return fmt.Errorf("remove oldest revisions of release %q: %w", rls.Name, err)
 			}
 		}
@@ -221,7 +235,7 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 		return fmt.Errorf("create release object %q (namespace: %q): %w", obj.Key, namespace, err)
 	}
 
-	if snapshot := call.ordinary; snapshot != nil && write == nil && kubeBackend && bytes.Equal(obj.Body, submitted) {
+	if snapshot := call.ordinary; snapshot != nil && write == nil && bytes.Equal(obj.Body, submitted) {
 		if err := snapshot.capture(rls, obj); err != nil {
 			return err
 		}
@@ -585,8 +599,6 @@ func (s *releaseStorage) Update(ctx context.Context, rel helmrel.Accessor) error
 				return ErrRevisionUnpublished
 			}
 
-			state.Removed = removedStubMetadata(head, base, obj, state.Removed)
-
 			return backend.updateMultipart(ctx, rls, obj, base, state)
 		}
 	}
@@ -634,7 +646,7 @@ func (s *releaseStorage) readableRevisions(ctx context.Context, namespace, name 
 	return revisions, nil
 }
 
-func (s *releaseStorage) removeOldestRevisions(ctx context.Context, name string, maximum int, revisions []Revision, pinnedVersion int) error {
+func (s *releaseStorage) removeOldestRevisions(ctx context.Context, name string, maximum int, revisions []Revision, protected map[int]bool) error {
 	if maximum < 0 {
 		return nil
 	}
@@ -656,7 +668,7 @@ func (s *releaseStorage) removeOldestRevisions(ctx context.Context, name string,
 			break
 		}
 
-		if revision.Version == pinnedVersion || lastDeployedFound && revision.Version == lastDeployed {
+		if protected[revision.Version] || lastDeployedFound && revision.Version == lastDeployed {
 			continue
 		}
 
@@ -755,7 +767,12 @@ func NewReleaseStorage(ctx context.Context, namespace, storageDriver string, cli
 			kind = kubeStorageKindConfigMap
 		}
 
-		backend = newKubeStorageBackend(kind, clientFactory.Static(), clientFactory.Metadata())
+		metadataClient := clientFactory.Metadata()
+		if metadataClient == nil {
+			return nil, fmt.Errorf("kubernetes metadata client is required for %q storage driver", storageDriver)
+		}
+
+		backend = newKubeStorageBackend(kind, clientFactory.Static(), metadataClient)
 	case common.ReleaseStorageDriverMemory:
 		backend = newMemoryStorageBackend()
 	case common.ReleaseStorageDriverSQL:
