@@ -2,6 +2,7 @@ package action
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/werf/logboek"
 	"github.com/werf/nelm/v2/pkg/common"
@@ -284,6 +287,77 @@ func TestListsReleasesByMetadata(t *testing.T) {
 		{opts: ReleaseListOptions{OutputFormat: common.OutputFormatTable, OutputNoPrint: true, LegacyMetadataOnly: true}, expected: true},
 	} {
 		assert.Equal(t, tt.expected, listsReleasesByMetadata(tt.opts), "%+v", tt.opts)
+	}
+}
+
+func TestReleaseListKeepsHealthyReleaseWithDeletingLatest(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+
+	const namespace = "progress-ns"
+
+	ctx := logboek.NewContext(t.Context(), logboek.NewLogger(io.Discard, io.Discard))
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		for _, name := range []string{"healthy", "held"} {
+			key := fmt.Sprintf("sh.helm.release.v1.%s.v1", name)
+			body := fmt.Sprintf(`{"name":%q,"namespace":%q,"version":1,"info":{"status":"deployed"},"chart":{"metadata":{"name":"chart"}}}`, name, namespace)
+
+			cm := corev1.ConfigMap{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+				ObjectMeta: metav1.ObjectMeta{
+					Name: key, Namespace: namespace,
+					Labels: map[string]string{"owner": "helm", "name": name, "version": "1", "status": "deployed"},
+				},
+				Data: map[string]string{"release": base64.StdEncoding.EncodeToString([]byte(body))},
+			}
+			if name == "held" {
+				cm.DeletionTimestamp = lo.ToPtr(metav1.Now())
+				cm.Finalizers = []string{"test.nelm.io/hold"}
+			}
+
+			s.configMaps[key] = cm
+		}
+	})
+
+	const (
+		healthyGet = "GET /api/v1/namespaces/progress-ns/configmaps/sh.helm.release.v1.healthy.v1"
+		heldGet    = "GET /api/v1/namespaces/progress-ns/configmaps/sh.helm.release.v1.held.v1"
+	)
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("metadata-only=%t", legacy), func(t *testing.T) {
+			api.state.RWTransaction(func(s *progressPhasesAPIState) { s.requests = nil })
+			result, err := ReleaseList(ctx, ReleaseListOptions{
+				KubeConnectionOptions: api.kubeOpts,
+				LegacyMetadataOnly:    legacy,
+				OutputNoPrint:         true,
+				ReleaseNamespace:      namespace,
+				ReleaseStorageDriver:  common.ReleaseStorageDriverConfigMaps,
+				TempDirPath:           t.TempDir(),
+			})
+			require.NoError(t, err)
+			require.Len(t, result.Releases, 2)
+			assert.Equal(t, "healthy", result.Releases[0].Name)
+			assert.Equal(t, "held", result.Releases[1].Name)
+
+			api.state.RTransaction(func(s *progressPhasesAPIState) {
+				if legacy {
+					assert.NotContains(t, s.requests, healthyGet)
+				} else {
+					assert.Contains(t, s.requests, healthyGet)
+				}
+			})
+
+			chart, err := result.Releases[0].Chart(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, "chart", chart.Name)
+
+			_, err = result.Releases[1].Chart(ctx)
+			require.ErrorIs(t, err, release.ErrRevisionDeleting)
+			require.ErrorContains(t, err, "sh.helm.release.v1.held.v1")
+			api.state.RTransaction(func(s *progressPhasesAPIState) {
+				assert.NotContains(t, s.requests, heldGet)
+			})
+		})
 	}
 }
 

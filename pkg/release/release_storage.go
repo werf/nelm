@@ -505,6 +505,10 @@ func (s *releaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 		return nil, fmt.Errorf("load revision %d of release %q: namespace is required", revision.Version, revision.Name)
 	}
 
+	if revision.Deleting {
+		return nil, deletingRevisionError(revision)
+	}
+
 	key := storageKey(revision.Name, revision.Version)
 
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
@@ -515,7 +519,7 @@ func (s *releaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 
 		obj, err := readHead(ctx, revision.Namespace, key)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read release %s/%s revision %d head %q: %w", revision.Namespace, revision.Name, revision.Version, key, err)
 		}
 
 		stateObj, state, err := backend.linkedMultipartState(ctx, obj, revision)
@@ -527,7 +531,12 @@ func (s *releaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 			return &ReleaseSummary{Annotations: maps.Clone(stateObj.Annotations), Chart: state.ChartSummary, DeployedAt: state.Info.LastDeployed}, nil
 		}
 
-		summary, err := backend.summarizeLogicalObject(ctx, obj)
+		var body *storedObject
+		if !revision.Multipart {
+			body = obj
+		}
+
+		summary, err := backend.summarizeLogicalObject(ctx, obj, body)
 		if err != nil {
 			return nil, err
 		}

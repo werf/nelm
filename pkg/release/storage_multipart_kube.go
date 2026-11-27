@@ -83,7 +83,9 @@ func (b *kubeStorageBackend) deleteMultipartObject(ctx context.Context, obj *sto
 				return fmt.Errorf("identify retained object %q: %w", obj.Key, err)
 			}
 
-			return fmt.Errorf("%w: storage object %q still exists after deletion; inspect its finalizers", deletingRevisionError(Revision{Name: obj.Labels[storageLabelName], Namespace: obj.Namespace, Version: version}), obj.Key)
+			revision := Revision{Name: obj.Labels[storageLabelName], Namespace: obj.Namespace, Version: version, deletingObject: obj.Key}
+
+			return fmt.Errorf("%w; inspect its finalizers", deletingRevisionError(revision))
 		}
 	}
 
@@ -109,6 +111,8 @@ func (b *kubeStorageBackend) getObjectMetadata(ctx context.Context, namespace, k
 
 func (b *kubeStorageBackend) linkedMultipartState(ctx context.Context, head *storedObject, revision Revision) (*storedObject, *multipartState, error) {
 	if head.deleting {
+		revision.deletingObject = head.Key
+
 		return nil, nil, deletingRevisionError(revision)
 	}
 
@@ -116,13 +120,15 @@ func (b *kubeStorageBackend) linkedMultipartState(ctx context.Context, head *sto
 		return nil, nil, nil
 	}
 
-	obj, err := b.get(ctx, revision.Namespace, multipartStateName(revision.Name, revision.Version))
+	key := multipartStateName(revision.Name, revision.Version)
+
+	obj, err := b.get(ctx, revision.Namespace, key)
 	if errors.Is(err, ErrReleaseNotFound) {
 		return nil, nil, nil
 	}
 
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("read release %s/%s revision %d state %q: %w", revision.Namespace, revision.Name, revision.Version, key, err)
 	}
 
 	if !linkedMultipartHead(head, obj) {
@@ -130,6 +136,8 @@ func (b *kubeStorageBackend) linkedMultipartState(ctx context.Context, head *sto
 	}
 
 	if obj.deleting {
+		revision.deletingObject = obj.Key
+
 		return nil, nil, deletingRevisionError(revision)
 	}
 
@@ -139,6 +147,8 @@ func (b *kubeStorageBackend) linkedMultipartState(ctx context.Context, head *sto
 	}
 
 	if state.Deleting {
+		revision.deletingObject = obj.Key
+
 		return nil, nil, deletingRevisionError(revision)
 	}
 
@@ -291,7 +301,7 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 
 func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multipartState, stateObj *storedObject) error {
 	if state.Deleting {
-		return deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision})
+		return deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Multipart: true})
 	}
 
 	if state.Phase != multipartPhasePublished {

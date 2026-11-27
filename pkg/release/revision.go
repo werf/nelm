@@ -23,6 +23,8 @@ type Revision struct {
 	Namespace   string            `json:"namespace"`
 	Status      string            `json:"status"`
 	Version     int               `json:"version"`
+
+	deletingObject string
 }
 
 func NewRevisionFromAccessor(rel helmrel.Accessor) Revision {
@@ -48,7 +50,7 @@ type ReleaseSummary struct {
 	DeployedAt time.Time
 }
 
-// RevisionSummary has either Summary or DecodeErr wrapping ErrReleaseUndecodable.
+// RevisionSummary has either Summary or a row-specific error in DecodeErr.
 type RevisionSummary struct {
 	DecodeErr error
 	Revision  Revision
@@ -85,5 +87,14 @@ func DeployedRevisions(revisions []Revision) []Revision {
 }
 
 func deletingRevisionError(r Revision) error {
-	return fmt.Errorf("%w: release %s/%s revision %d, state object %q", ErrRevisionDeleting, r.Namespace, r.Name, r.Version, multipartStateName(r.Name, r.Version))
+	key := r.deletingObject
+	if key == "" {
+		if r.Multipart {
+			key = multipartStateName(r.Name, r.Version)
+		} else {
+			key = storageKey(r.Name, r.Version)
+		}
+	}
+
+	return fmt.Errorf("%w: release %s/%s revision %d, storage object %q", ErrRevisionDeleting, r.Namespace, r.Name, r.Version, key)
 }

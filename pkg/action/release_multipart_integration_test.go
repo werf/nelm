@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	cryptorand "crypto/rand"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -614,17 +613,4 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			}
 		})
 	}
-}
-
-func authenticatedMultipartProxy(token string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
-			w.WriteHeader(http.StatusUnauthorized)
-
-			return
-		}
-
-		r.Header.Del("Authorization")
-		next.ServeHTTP(w, r)
-	})
 }

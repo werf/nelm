@@ -54,17 +54,22 @@ func (s *releaseStorage) kubeRevisionSummaries(ctx context.Context, b *kubeStora
 	}
 
 	var (
-		result   []RevisionSummary
-		ordinary []int
+		result           []RevisionSummary
+		ordinaryVersions []int
 	)
+
+	ordinary := map[string]*storedObject{}
 	for _, v := range selected {
 		obj := byVersion[v]
-		if obj.Labels[storageLabelOwner] == storageOwner {
-			ordinary = append(ordinary, v)
+		if obj.Labels[storageLabelOwner] == storageOwner && !obj.deleting {
+			ordinary[obj.Key] = obj
+
+			ordinaryVersions = append(ordinaryVersions, v)
+
 			continue
 		}
 
-		summary, err := b.summarizeLogicalObject(ctx, obj)
+		summary, err := b.summarizeLogicalObject(ctx, obj, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -72,25 +77,18 @@ func (s *releaseStorage) kubeRevisionSummaries(ctx context.Context, b *kubeStora
 		result = append(result, summary)
 	}
 
-	if len(ordinary) > 0 {
-		versions := ordinary
-		if opts.Limit <= 0 && len(ordinary) == len(byVersion) {
-			versions = nil
+	if len(ordinaryVersions) > 0 {
+		if opts.Limit <= 0 && len(ordinaryVersions) == len(byVersion) {
+			ordinaryVersions = nil
 		}
 
-		if err := b.listWithBodies(ctx, namespace, name, versions, func(obj *storedObject) error {
-			revision, ok, err := revisionFromStoredObject(obj)
-			if err != nil {
-				log.Default.Error(ctx, "Skipped storage object: %s", err)
-
+		if err := b.listWithBodies(ctx, namespace, name, ordinaryVersions, func(body *storedObject) error {
+			obj := ordinary[body.Key]
+			if obj == nil {
 				return nil
 			}
 
-			if !ok || byVersion[revision.Version] == nil {
-				return nil
-			}
-
-			summary, err := b.summarizeLogicalObject(ctx, obj)
+			summary, err := b.summarizeLogicalObject(ctx, obj, body)
 			if err != nil {
 				return err
 			}
@@ -178,10 +176,6 @@ func (s *releaseStorage) latestKubeRevisions(ctx context.Context, b *kubeStorage
 			return nil, err
 		}
 
-		if revision.Deleting {
-			return nil, deletingRevisionError(revision)
-		}
-
 		if opts.SkipAnnotations {
 			revision.Annotations = nil
 		}
@@ -208,7 +202,7 @@ func (s *releaseStorage) latestKubeSummaries(ctx context.Context, b *kubeStorage
 
 	result := make([]RevisionSummary, 0, len(objects))
 	for _, obj := range objects {
-		summary, err := b.summarizeLogicalObject(ctx, obj)
+		summary, err := b.summarizeLogicalObject(ctx, obj, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -339,43 +333,54 @@ func (b *kubeStorageBackend) logicalRevisionObjects(ctx context.Context, namespa
 	return result, lo.Values(states), nil
 }
 
-func (b *kubeStorageBackend) summarizeLogicalObject(ctx context.Context, obj *storedObject) (RevisionSummary, error) {
-	revision, _, err := logicalObjectRevision(obj)
+func (b *kubeStorageBackend) summarizeLogicalObject(ctx context.Context, selected, body *storedObject) (RevisionSummary, error) {
+	revision, _, err := logicalObjectRevision(selected)
 	if err != nil {
 		return RevisionSummary{Revision: revision, DecodeErr: err}, nil
 	}
 
 	if revision.Deleting {
-		return RevisionSummary{}, deletingRevisionError(revision)
+		return RevisionSummary{Revision: revision, DecodeErr: deletingRevisionError(revision)}, nil
 	}
 
-	if obj.Body == nil {
-		obj, err = b.get(ctx, obj.Namespace, obj.Key)
+	if body == nil {
+		body, err = b.get(ctx, selected.Namespace, selected.Key)
 		if err != nil {
-			return RevisionSummary{}, err
+			return RevisionSummary{}, fmt.Errorf("read release %s/%s revision %d from storage object %q: %w", revision.Namespace, revision.Name, revision.Version, selected.Key, err)
 		}
+	}
 
-		if obj.deleting {
-			return RevisionSummary{}, deletingRevisionError(revision)
-		}
+	if (selected.UID != "" && body.UID != "" && selected.UID != body.UID) ||
+		(selected.ResourceVersion != "" && body.ResourceVersion != "" && selected.ResourceVersion != body.ResourceVersion) {
+		err := fmt.Errorf("storage object %q for release %s/%s revision %d changed since its metadata was read; retry reading", selected.Key, revision.Namespace, revision.Name, revision.Version)
+
+		return RevisionSummary{Revision: revision, DecodeErr: err}, nil
+	}
+
+	if body.deleting {
+		revision.Deleting, revision.deletingObject = true, body.Key
+
+		return RevisionSummary{Revision: revision, DecodeErr: deletingRevisionError(revision)}, nil
 	}
 
 	if revision.Multipart {
-		state, err := decodeMultipartState(obj)
+		state, err := decodeMultipartState(body)
 		if err != nil {
 			return RevisionSummary{Revision: revision, DecodeErr: err}, nil
 		}
 
 		if state.Deleting {
-			return RevisionSummary{}, deletingRevisionError(revision)
+			revision.Deleting = true
+
+			return RevisionSummary{Revision: revision, DecodeErr: deletingRevisionError(revision)}, nil
 		}
 
-		revision.StoragePhase, revision.PayloadAbsent, revision.Deleting = state.Phase, state.Phase != multipartPhasePublished, state.Deleting
+		revision.StoragePhase, revision.PayloadAbsent = state.Phase, state.Phase != multipartPhasePublished
 
 		return RevisionSummary{
 			Revision: revision,
 			Summary: &ReleaseSummary{
-				Annotations: maps.Clone(obj.Annotations),
+				Annotations: maps.Clone(body.Annotations),
 				Chart:       state.ChartSummary,
 				DeployedAt:  state.Info.LastDeployed,
 			},
@@ -383,16 +388,16 @@ func (b *kubeStorageBackend) summarizeLogicalObject(ctx context.Context, obj *st
 	}
 
 	var diagnostic helmHeadDiagnostic
-	if err := decodeReleaseBody(obj.Body, &diagnostic); err != nil {
-		return RevisionSummary{Revision: revision, DecodeErr: fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, obj.Key, err)}, nil
+	if err := decodeReleaseBody(body.Body, &diagnostic); err != nil {
+		return RevisionSummary{Revision: revision, DecodeErr: fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, body.Key, err)}, nil
 	}
 
-	revision, err = classifyMultipartHead(ctx, &diagnostic, obj, revision)
+	revision, err = classifyMultipartHead(ctx, &diagnostic, body, revision)
 	if err != nil {
 		return RevisionSummary{Revision: revision, DecodeErr: err}, nil
 	}
 
-	summary, err := storedSummary(obj, &diagnostic)
+	summary, err := storedSummary(body, &diagnostic)
 
 	return RevisionSummary{Revision: revision, Summary: summary, DecodeErr: err}, nil
 }
@@ -440,7 +445,10 @@ func logicalObjectRevision(obj *storedObject) (Revision, bool, error) {
 
 	revision, isState, err := multipartObjectRevision(obj)
 	if obj.head != nil {
-		revision.Deleting = revision.Deleting || obj.head.deleting
+		if obj.head.deleting && !revision.Deleting {
+			revision.Deleting, revision.deletingObject = true, obj.head.Key
+		}
+
 		revision.HeadStatus = obj.head.Labels[storageLabelStatus]
 	}
 

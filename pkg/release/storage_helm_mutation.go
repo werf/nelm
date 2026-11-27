@@ -177,7 +177,7 @@ func (b *kubeStorageBackend) loadRecoverySource(ctx context.Context, source *sto
 	}
 
 	if state.Deleting {
-		return nil, deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision})
+		return nil, deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Multipart: true})
 	}
 
 	data, err := b.loadMultipartData(ctx, obj, state, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
