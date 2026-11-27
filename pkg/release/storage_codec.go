@@ -107,27 +107,9 @@ func decodeRelease(body []byte) (*helmrelease.Release, error) {
 }
 
 func decodeStoredObject(obj *storedObject) (*helmrelease.Release, error) {
-	return decodeStoredRelease(obj, false)
-}
-
-func decodeStoredSummary(obj *storedObject) (*ReleaseSummary, error) {
-	var body helmHeadDiagnostic
-	if err := decodeReleaseBody(obj.Body, &body); err != nil {
-		return nil, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
-	}
-
-	return storedSummary(obj, &body)
-}
-
-func decodeReleaseBody(body []byte, target any) error {
-	return readReleaseJSON(body, target, false)
-}
-
-func decodeStoredRelease(obj *storedObject, preserveNumbers bool) (*helmrelease.Release, error) {
 	rls := &helmrelease.Release{}
 
-	err := readReleaseJSON(obj.Body, rls, preserveNumbers)
-	if err != nil {
+	if err := decodeReleaseBody(obj.Body, rls); err != nil {
 		return nil, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
 	}
 
@@ -145,6 +127,54 @@ func decodeStoredRelease(obj *storedObject, preserveNumbers bool) (*helmrelease.
 	}
 
 	return rls, nil
+}
+
+func decodeStoredSummary(obj *storedObject) (*ReleaseSummary, error) {
+	var body helmHeadDiagnostic
+	if err := decodeReleaseBody(obj.Body, &body); err != nil {
+		return nil, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
+	}
+
+	return storedSummary(obj, &body)
+}
+
+func decodeReleaseBody(body []byte, target any) error {
+	reader := bufio.NewReader(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(body)))
+
+	var jsonReader io.Reader = reader
+
+	magic, err := reader.Peek(len(gzipMagic))
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("decode base64: %w", err)
+	}
+
+	if bytes.Equal(magic, gzipMagic) {
+		gzipReader, err := gzip.NewReader(reader)
+		if err != nil {
+			return fmt.Errorf("create gzip reader: %w", err)
+		}
+		defer gzipReader.Close()
+
+		jsonReader = gzipReader
+	}
+
+	decoder := json.NewDecoder(jsonReader)
+	decoder.UseNumber()
+
+	if err := decoder.Decode(target); err != nil {
+		return fmt.Errorf("decode release: %w", err)
+	}
+
+	// Reading to EOF verifies the gzip checksum.
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("decode release: unexpected data after release")
+		}
+
+		return fmt.Errorf("decode release: %w", err)
+	}
+
+	return nil
 }
 
 func encodeRelease(rls *helmrelease.Release) ([]byte, error) {
@@ -170,47 +200,6 @@ func encodeRelease(rls *helmrelease.Release) ([]byte, error) {
 	}
 
 	return buf.Bytes(), nil
-}
-
-func readReleaseJSON(body []byte, target any, preserveNumbers bool) error {
-	reader := bufio.NewReader(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(body)))
-
-	var jsonReader io.Reader = reader
-
-	magic, err := reader.Peek(len(gzipMagic))
-	if err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("decode base64: %w", err)
-	}
-
-	if bytes.Equal(magic, gzipMagic) {
-		gzipReader, err := gzip.NewReader(reader)
-		if err != nil {
-			return fmt.Errorf("create gzip reader: %w", err)
-		}
-		defer gzipReader.Close()
-
-		jsonReader = gzipReader
-	}
-
-	decoder := json.NewDecoder(jsonReader)
-	if preserveNumbers {
-		decoder.UseNumber()
-	}
-
-	if err := decoder.Decode(target); err != nil {
-		return fmt.Errorf("decode release: %w", err)
-	}
-
-	// Reading to EOF verifies the gzip checksum.
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return errors.New("decode release: unexpected data after release")
-		}
-
-		return fmt.Errorf("decode release: %w", err)
-	}
-
-	return nil
 }
 
 func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {

@@ -825,7 +825,10 @@ func v2ReleaseToV1Release(rel *v2release.Release) (*helmrelease.Release, error) 
 	}
 
 	v1rel := &helmrelease.Release{}
-	if err := json.Unmarshal(data, v1rel); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+
+	if err := decoder.Decode(v1rel); err != nil {
 		return nil, fmt.Errorf("unmarshal into v1 release: %w", err)
 	}
 

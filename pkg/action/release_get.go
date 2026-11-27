@@ -1,6 +1,7 @@
 package action
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -180,7 +181,19 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 
 		resultMessage = string(b)
 	case common.OutputFormatYAML:
-		b, err := yaml.MarshalContext(ctx, result, yaml.UseLiteralStyleIfMultiline(true))
+		b, err := yaml.MarshalContext(ctx, result, yaml.UseLiteralStyleIfMultiline(true), yaml.CustomMarshaler(func(number json.Number) ([]byte, error) {
+			literal, err := json.Marshal(number)
+			if err != nil {
+				return nil, fmt.Errorf("marshal number: %w", err)
+			}
+
+			// The YAML encoder reparses marshaler output and recognizes exponents only with a decimal point.
+			if exponent := bytes.IndexAny(literal, "eE"); exponent >= 0 && !bytes.ContainsRune(literal[:exponent], '.') {
+				literal = []byte(string(literal[:exponent]) + ".0" + string(literal[exponent:]))
+			}
+
+			return literal, nil
+		}))
 		if err != nil {
 			return nil, fmt.Errorf("marshal result to yaml: %w", err)
 		}

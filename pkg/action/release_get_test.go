@@ -2,14 +2,20 @@ package action
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/goccy/go-yaml"
+	"github.com/gookit/color"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/werf/nelm/v2/pkg/common"
 	helmchartv3 "github.com/werf/nelm/v2/pkg/helm/intern/chart/v3"
 	helmreleasev2 "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
 	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
@@ -179,6 +185,82 @@ func TestBuildReleaseGetResultDeployedAt(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+func TestReleaseGetPrintsExactNumbers(t *testing.T) {
+	const (
+		defaults = `"chart":{"metadata":{"name":"chart"},"values":{"number":3,"string":"3"}}`
+		config   = `"config":{"nested":[1.25,9007199254740993,1e3,2E-3]}`
+	)
+
+	body := base64.StdEncoding.EncodeToString([]byte(`{"name":"app","namespace":"progress-ns","version":1,"info":{"status":"deployed"},` + defaults + "," + config + "}"))
+	api := newProgressPhasesAPI(t)
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		const key = "sh.helm.release.v1.app.v1"
+
+		s.configMaps[key] = corev1.ConfigMap{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: "progress-ns"},
+			Data:       map[string]string{"release": body},
+		}
+	})
+
+	colorEnabled := color.Enable
+	color.Enable = false
+	t.Cleanup(func() { color.Enable = colorEnabled })
+
+	for _, format := range []string{common.OutputFormatJSON, common.OutputFormatYAML} {
+		t.Run(format, func(t *testing.T) {
+			directory := t.TempDir()
+			output, err := os.CreateTemp(directory, "output")
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, output.Close()) })
+
+			stdout := os.Stdout
+			os.Stdout = output
+			t.Cleanup(func() { os.Stdout = stdout })
+
+			result, err := ReleaseGet(t.Context(), "app", "progress-ns", ReleaseGetOptions{
+				KubeConnectionOptions: api.kubeOpts,
+				OutputFormat:          format,
+				PrintValues:           true,
+				ReleaseStorageDriver:  common.ReleaseStorageDriverConfigMaps,
+				Revision:              1,
+				TempDirPath:           directory,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]any{
+				"number": json.Number("3"), "string": "3",
+				"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), json.Number("1e3"), json.Number("2E-3")},
+			}, result.Values)
+
+			printed, err := os.ReadFile(output.Name())
+			require.NoError(t, err)
+
+			if format == common.OutputFormatJSON {
+				var decoded struct {
+					Values map[string]json.RawMessage `json:"values"`
+				}
+				require.NoError(t, json.Unmarshal(printed, &decoded))
+				assert.Equal(t, "3", string(decoded.Values["number"]))
+				assert.Equal(t, `"3"`, string(decoded.Values["string"]))
+
+				var nested []json.RawMessage
+				require.NoError(t, json.Unmarshal(decoded.Values["nested"], &nested))
+				assert.Equal(t, []json.RawMessage{[]byte("1.25"), []byte("9007199254740993"), []byte("1e3"), []byte("2E-3")}, nested)
+
+				return
+			}
+
+			var decoded struct {
+				Values map[string]any `yaml:"values"`
+			}
+			require.NoError(t, yaml.Unmarshal(printed, &decoded))
+			assert.Equal(t, uint64(3), decoded.Values["number"])
+			assert.Equal(t, "3", decoded.Values["string"])
+			assert.Equal(t, []any{1.25, uint64(9007199254740993), 1000.0, 0.002}, decoded.Values["nested"])
 		})
 	}
 }

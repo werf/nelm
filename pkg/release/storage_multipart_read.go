@@ -98,7 +98,7 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 			}
 		}
 
-		rls, err = decodeStoredRelease(head, snapshot != nil)
+		rls, err = decodeStoredObject(head)
 	}
 
 	if err != nil {

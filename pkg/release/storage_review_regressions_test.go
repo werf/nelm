@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 
+	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
@@ -291,6 +292,32 @@ func TestMultipartStubDescriptionIsDiagnostic(t *testing.T) {
 	}
 }
 
+func TestOrdinaryStorageReadsExactNumbers(t *testing.T) {
+	ctx := t.Context()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
+			rls.Config = map[string]any{"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), "3"}}
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+
+			ordinary, err := s.storage.GetRelease(ctx, rls.Name, rls.Version)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Config, ordinary.Config())
+
+			history, err := BuildHistory(ctx, rls.Name, s.storage)
+			require.NoError(t, err)
+			fromHistory, err := history.Release(ctx, rls.Version)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Config, fromHistory.Config())
+
+			cached, err := history.Release(ctx, rls.Version)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Config, cached.Config())
+		})
+	}
+}
+
 func TestStorageMutationFidelity(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
@@ -390,4 +417,11 @@ func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T
 			assert.False(t, data.Multipart)
 		})
 	}
+}
+
+func TestV2ReleaseAdapterPreservesNumbers(t *testing.T) {
+	config := map[string]any{"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), "3"}}
+	converted, err := ReleaserToV1Release(&v2release.Release{Config: config})
+	require.NoError(t, err)
+	assert.Equal(t, config, converted.Config)
 }
