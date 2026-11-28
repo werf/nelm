@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -62,7 +63,9 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 
 	snapshot := opts.ordinary
 	backend, kubernetes := s.backend.(*kubeStorageBackend)
-	metadataHead := revision.Multipart || snapshot != nil && snapshot.object != nil
+	expectedHead, expectedState := s.cachedRevisionMetadata(revision)
+	metadataHead := revision.Multipart || snapshot != nil && snapshot.object != nil ||
+		expectedHead != nil && expectedState != nil && expectedState.head == expectedHead
 
 	readHead := s.backend.get
 	if kubernetes && metadataHead {
@@ -75,7 +78,13 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 	}
 
 	if kubernetes {
-		obj, state, err := backend.linkedMultipartState(ctx, head, revision)
+		var cache *kdutil.Concurrent[*revisionCache]
+
+		if cachedObjectMatches(head, expectedHead) && expectedState != nil && expectedState.head == expectedHead {
+			cache = s.revisionCache(revision.Namespace, revision.Name, revision.Version, true)
+		}
+
+		obj, state, err := backend.loadLinkedMultipartState(ctx, head, revision, expectedState, cache)
 		if err != nil {
 			return nil, err
 		}
@@ -196,7 +205,7 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 			Annotations: maps.Clone(obj.Annotations),
 		},
 		State:     state.Info,
-		Chart:     state.ChartSummary,
+		Chart:     copyMultipartChartSummary(state.ChartSummary),
 		Labels:    multipartUserLabels(obj.Labels),
 		Loaded:    opts,
 		Multipart: true,

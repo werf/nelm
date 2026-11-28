@@ -593,3 +593,48 @@ func TestSupersededRollbackRequiresEvidenceInMiddleRevision(t *testing.T) {
 		})
 	}
 }
+
+func TestCommandStorageReusesMultipartState(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			s.storage.enableRevisionSnapshot(rel.Name)
+			revisions, err := s.storage.Revisions(ctx, rel.Name)
+			require.NoError(t, err)
+			require.Len(t, revisions, 1)
+			s.client.ClearActions()
+
+			revision := revisions[0]
+			_, err = s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
+			require.NoError(t, err)
+			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
+			state := revisionStateFromRelease(rel)
+			state.Status = helmstatus.StatusSuperseded
+			require.NoError(t, s.storage.UpdateRevisionState(ctx, revision, state, UpdateRevisionStateOptions{}))
+
+			stateReads := 0
+			for _, action := range s.client.Actions() {
+				if get, ok := action.(k8stesting.GetAction); ok && get.GetName() == multipartStateName(rel.Name, 1) {
+					stateReads++
+				}
+			}
+
+			assert.Equal(t, 1, stateReads)
+			s.client.ClearActions()
+			require.NoError(t, s.storage.UpdateRevisionState(ctx, revision, state, UpdateRevisionStateOptions{}))
+			loaded, err := s.storage.GetRelease(ctx, rel.Name, 1)
+			require.NoError(t, err)
+			assert.Equal(t, state.Status.String(), loaded.Status())
+
+			for _, action := range s.client.Actions() {
+				if get, ok := action.(k8stesting.GetAction); ok {
+					assert.NotEqual(t, storageKey(rel.Name, 1), get.GetName())
+					assert.NotEqual(t, multipartStateName(rel.Name, 1), get.GetName())
+				}
+			}
+		})
+	}
+}

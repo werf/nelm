@@ -111,6 +111,7 @@ type releaseStorage struct {
 	namespace       string
 	snapshotRelease string
 	metadata        *kdutil.Concurrent[*historyMetadata]
+	revisionCaches  *kdutil.Concurrent[map[int]*kdutil.Concurrent[*revisionCache]]
 }
 
 func newReleaseStorage(namespace string, backend storageBackend, historyLimit int) *releaseStorage {
@@ -151,6 +152,7 @@ func (s *releaseStorage) Delete(ctx context.Context, name string, version int) e
 		}
 
 		metadata.deleteRevision(s.namespace, version)
+		s.forgetRevisionCache(s.namespace, name, version)
 
 		return nil
 	})
@@ -507,6 +509,7 @@ func (s *releaseStorage) enableRevisionSnapshot(name string) {
 	if _, ok := s.backend.(*kubeStorageBackend); ok && name != "" {
 		s.snapshotRelease = name
 		s.metadata = kdutil.NewConcurrent(&historyMetadata{name: name})
+		s.revisionCaches = kdutil.NewConcurrent(make(map[int]*kdutil.Concurrent[*revisionCache]))
 	}
 }
 
@@ -688,7 +691,7 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	}
 
 	if kubeBackend {
-		if err := backend.cleanOldGenerations(ctx, metadata, rescueUID); err != nil {
+		if err := s.cleanOldGenerations(ctx, backend, metadata, rescueUID); err != nil {
 			return fmt.Errorf("remove old multipart generations: %w", err)
 		}
 	}
@@ -701,6 +704,10 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		}
 
 		metadata.recordRevision(head, write.object)
+
+		if metadata.loaded {
+			rememberMultipartWrite(s.revisionCache(namespace, rls.Name, rls.Version, true), head, write.object)
+		}
 	} else {
 		if err := s.backend.create(ctx, obj); err != nil {
 			if kubeBackend && !errors.Is(err, ErrReleaseExists) {
@@ -821,6 +828,7 @@ func (s *releaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 		}
 
 		metadata.deleteRevision(revision.Namespace, revision.Version)
+		s.forgetRevisionCache(revision.Namespace, metadata.name, revision.Version)
 	}
 
 	return errs.OrNilIfNoErrs()

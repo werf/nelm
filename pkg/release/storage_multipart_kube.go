@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
@@ -301,6 +302,10 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 }
 
 func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multipartState, stateObj *storedObject) (*storedObject, error) {
+	return b.syncMultipartStubUsingHead(ctx, state, stateObj, nil, nil)
+}
+
+func (b *kubeStorageBackend) syncMultipartStubUsingHead(ctx context.Context, state *multipartState, stateObj, expectedHead *storedObject, cache *kdutil.Concurrent[*revisionCache]) (*storedObject, error) {
 	if state.Deleting {
 		return nil, deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Multipart: true})
 	}
@@ -314,7 +319,7 @@ func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multi
 		return nil, err
 	}
 
-	head, err := b.get(ctx, stateObj.Namespace, stub.Key)
+	head, err := b.knownMultipartHead(ctx, stateObj.Namespace, stub.Key, expectedHead, cache)
 	if errors.Is(err, ErrReleaseNotFound) {
 		if err := b.writeMultipartObject(ctx, stub, true); err != nil {
 			return nil, err
@@ -337,6 +342,17 @@ func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multi
 	}
 
 	if bytes.Equal(head.Body, stub.Body) && reflect.DeepEqual(head.Labels, stub.Labels) && reflect.DeepEqual(head.Annotations, stub.Annotations) {
+		if cache != nil {
+			observed, err := b.getObjectMetadata(ctx, head.Namespace, head.Key)
+			if err != nil {
+				return nil, err
+			}
+
+			if !cachedObjectMatches(observed, head) || observed.deleting {
+				return nil, fmt.Errorf("helm head %q changed while updating its state; retry the command", head.Key)
+			}
+		}
+
 		return head, nil
 	}
 

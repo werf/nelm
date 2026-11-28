@@ -13,6 +13,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/labels"
 
+	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
@@ -211,7 +212,7 @@ func (s *releaseStorage) finalizeUninstall(ctx context.Context, name string, met
 	return nil
 }
 
-func (b *kubeStorageBackend) cleanOldGenerations(ctx context.Context, metadata *historyMetadata, pinnedUID string) error {
+func (s *releaseStorage) cleanOldGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, pinnedUID string) error {
 	for _, obj := range metadata.objects {
 		if obj.head == nil || obj.UID == pinnedUID || obj.Labels[multipartPhaseLabel] != multipartPhasePublished {
 			continue
@@ -231,18 +232,16 @@ func (b *kubeStorageBackend) cleanOldGenerations(ctx context.Context, metadata *
 			continue
 		}
 
-		current, err := b.get(ctx, obj.Namespace, obj.Key)
+		revision := Revision{Name: metadata.name, Namespace: obj.Namespace, Version: version}
+		cache := s.revisionCache(obj.Namespace, metadata.name, version, false)
+
+		current, state, err := b.loadLinkedMultipartState(ctx, obj.head, revision, obj, cache)
 		if err != nil {
 			return err
 		}
 
-		if current.UID != obj.UID || current.ResourceVersion != obj.ResourceVersion {
+		if state == nil || !cachedObjectMatches(current, obj) {
 			return fmt.Errorf("multipart state %q changed during cleanup", obj.Key)
-		}
-
-		state, err := decodeMultipartState(current)
-		if err != nil {
-			return err
 		}
 
 		var stale []*storedObject
@@ -257,12 +256,15 @@ func (b *kubeStorageBackend) cleanOldGenerations(ctx context.Context, metadata *
 		}
 
 		// A timed-out publication may still commit against this version. Fence it before removing its parts.
+		current, state = mutableMultipartState(current, state)
+
 		next, err := b.changeMultipartState(ctx, current, state)
 		if err != nil {
 			return err
 		}
 
 		metadata.recordRevision(obj.head, next)
+		rememberMultipartWrite(cache, obj.head, next)
 
 		for _, part := range stale {
 			if err := b.deleteMultipartObject(ctx, part); err != nil {
@@ -520,7 +522,19 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 			return err
 		}
 
-		obj, stored, err := backend.linkedMultipartState(ctx, head, revision)
+		var (
+			expectedState *storedObject
+			cache         *kdutil.Concurrent[*revisionCache]
+		)
+		if metadata != nil && metadata.readErr == nil {
+			expectedHead, state := metadata.revisionObjects(namespace, revision.Version)
+			if state != nil && state.head == expectedHead && cachedObjectMatches(head, expectedHead) {
+				expectedState = state
+				cache = s.revisionCache(namespace, revision.Name, revision.Version, true)
+			}
+		}
+
+		obj, stored, err := backend.loadLinkedMultipartState(ctx, head, revision, expectedState, cache)
 		if err != nil {
 			return err
 		}
@@ -536,6 +550,7 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 				}
 			}
 
+			obj, stored = mutableMultipartState(obj, stored)
 			if update.state != nil {
 				stored.Info = *update.state
 			}
@@ -551,13 +566,14 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 				return unresolvedHistoryWrite(err)
 			}
 
-			newHead, err := backend.syncMultipartStub(ctx, stored, next)
+			newHead, err := backend.syncMultipartStubUsingHead(ctx, stored, next, head, cache)
 			if err != nil {
 				return fmt.Errorf("%w: release metadata was saved, but its Helm projection is incomplete: %w", errUnconfirmedHistoryMutation, err)
 			}
 
 			if metadata != nil {
 				metadata.recordRevision(newHead, next)
+				rememberMultipartWrite(cache, newHead, next)
 			}
 
 			return nil
