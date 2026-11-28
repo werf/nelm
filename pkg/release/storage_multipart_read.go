@@ -102,11 +102,7 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		}
 
 		if state != nil {
-			if readOnly {
-				cache = nil
-			}
-
-			return backend.loadMultipartDataCached(ctx, obj, state, opts.selected(revision.Version, state.Info.Status.String()), cache)
+			return backend.loadMultipartData(ctx, obj, state, opts.selected(revision.Version, state.Info.Status.String()))
 		}
 	}
 
@@ -195,10 +191,6 @@ func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision
 }
 
 func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
-	return b.loadMultipartDataCached(ctx, obj, state, opts, nil)
-}
-
-func (b *kubeStorageBackend) loadMultipartDataCached(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions, cache *kdutil.Concurrent[*revisionCache]) (*RevisionData, error) {
 	if state.Phase != multipartPhasePublished && (opts.Resources || opts.Config || opts.Defaults || opts.Archive) {
 		return nil, fmt.Errorf("%w: release %q revision %d (%s)", ErrRevisionUnpublished, state.Name, state.Revision, state.Phase)
 	}
@@ -230,33 +222,19 @@ func (b *kubeStorageBackend) loadMultipartDataCached(ctx context.Context, obj *s
 			continue
 		}
 
-		group, err := b.loadRevisionGroup(ctx, obj, state, name, cache)
-		if err != nil {
+		if err := b.loadMultipartGroup(ctx, obj, state, name, data); err != nil {
 			return nil, fmt.Errorf("release %q revision %d group %q: %w", state.Name, state.Revision, name, err)
-		}
-
-		switch name {
-		case "resources":
-			data.Resources = group.Resources
-		case "config":
-			data.Config = group.Config
-		case "defaults":
-			data.Defaults = group.Defaults
-		case "archive":
-			data.Archive, data.ArchiveResources = group.Archive, group.ArchiveResources
 		}
 	}
 
 	return data, nil
 }
 
-func (b *kubeStorageBackend) decodeRevisionGroup(ctx context.Context, obj *storedObject, state *multipartState, name string) (*RevisionData, error) {
+func (b *kubeStorageBackend) loadMultipartGroup(ctx context.Context, obj *storedObject, state *multipartState, name string, data *RevisionData) error {
 	body, err := b.readMultipartGroup(ctx, obj, state, name)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	data := &RevisionData{}
 
 	descriptor := state.Groups[name]
 	switch name {
@@ -311,10 +289,10 @@ func (b *kubeStorageBackend) decodeRevisionGroup(ctx context.Context, obj *store
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("%w: decode group: %w", ErrReleaseUndecodable, err)
+		return fmt.Errorf("%w: decode group: %w", ErrReleaseUndecodable, err)
 	}
 
-	return data, nil
+	return nil
 }
 
 func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *storedObject, state *multipartState, name string) ([]byte, error) {

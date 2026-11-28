@@ -17,7 +17,7 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
-func TestCommandStorageReusesMultipartGroups(t *testing.T) {
+func TestCommandStorageDoesNotRetainMultipartGroups(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -47,25 +47,26 @@ func TestCommandStorageReusesMultipartGroups(t *testing.T) {
 			assert.Equal(t, state.Status.String(), full.Status())
 			assert.Equal(t, json.Number("9007199254740993"), full.Config()["precise"])
 
-			for _, action := range s.client.Actions() {
-				if get, ok := action.(k8stesting.GetAction); ok {
-					assert.NotContains(t, get.GetName(), ".resources.")
-				}
-			}
-
 			full.Config()["precise"] = "caller change"
 			full.Releaser().(*helmrelease.Release).Chart.Files[0].Data[0] = 'X'
 
 			s.client.ClearActions()
+
 			again, err := s.storage.GetRelease(ctx, rel.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, json.Number("9007199254740993"), again.Config()["precise"])
 			assert.Equal(t, []byte("unmodified file"), again.Releaser().(*helmrelease.Release).Chart.Files[0].Data)
 
-			for _, action := range s.client.Actions() {
-				if get, ok := action.(k8stesting.GetAction); ok {
-					assert.False(t, strings.HasPrefix(get.GetName(), "nelm.release."), get.GetName())
+			for _, group := range multipartGroups {
+				read := false
+				for _, action := range s.client.Actions() {
+					if get, ok := action.(k8stesting.GetAction); ok && strings.Contains(get.GetName(), "."+group+".") {
+						read = true
+						break
+					}
 				}
+
+				assert.True(t, read, "an independent read must not use a retained copy of %s", group)
 			}
 		})
 	}
@@ -97,7 +98,7 @@ func TestCommandStorageObservesStateOnlyChange(t *testing.T) {
 			require.Len(t, revisions, 1)
 			revision := revisions[0]
 
-			_, err = s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
+			_, err = s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
 			require.NoError(t, err)
 			obj, state, err := s.backend.readMultipartState(ctx, revision)
 			require.NoError(t, err)
@@ -108,7 +109,7 @@ func TestCommandStorageObservesStateOnlyChange(t *testing.T) {
 			s.client.ClearActions()
 
 			for range 2 {
-				got, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
+				got, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
 				require.NoError(t, err)
 				assert.Equal(t, state.Info.Description, got.State.Description)
 			}
@@ -116,7 +117,7 @@ func TestCommandStorageObservesStateOnlyChange(t *testing.T) {
 			stateReads := 0
 			for _, action := range s.client.Actions() {
 				if get, ok := action.(k8stesting.GetAction); ok {
-					assert.NotContains(t, get.GetName(), ".resources.")
+					assert.NotContains(t, get.GetName(), ".part-")
 
 					if get.GetName() == obj.Key {
 						stateReads++
@@ -125,6 +126,12 @@ func TestCommandStorageObservesStateOnlyChange(t *testing.T) {
 			}
 
 			assert.Equal(t, 1, stateReads, "read only the changed state version")
+
+			withResources, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
+			require.NoError(t, err)
+			require.NotNil(t, withResources.Resources)
+			assert.Equal(t, rel.Manifest, withResources.Resources.Manifest)
+			assert.Equal(t, state.Info.Description, withResources.State.Description)
 		})
 	}
 }

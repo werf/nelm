@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,6 +89,78 @@ func TestRollbackWithUnavailablePredecessorArchive(t *testing.T) {
 		})
 		require.NoError(t, ReleaseRollback(ctx, name, ns, ReleaseRollbackOptions{LegacyNoReleaseLock: true, KubeConnectionOptions: api.kubeOpts, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true, NoFinalTracking: true}, ReleaseStorageDriver: "configmap", TempDirPath: t.TempDir()}))
 	})
+}
+
+func TestMultipartRescueRollbackReadsSourceGroupsOnce(t *testing.T) {
+	const name, ns = "progress-release", "progress-ns"
+
+	for _, tailStatus := range []status.Status{status.StatusDeployed, status.StatusFailed} {
+		t.Run(tailStatus.String(), func(t *testing.T) {
+			api := newProgressPhasesAPI(t)
+			manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
+			addProgressPhaseRevisionWithStatus(t, api, 2, manifest, status.StatusPendingRollback)
+			addProgressPhaseRevisionWithStatus(t, api, 3, manifest, tailStatus)
+			ctx := logboek.NewContext(t.Context(), logboek.NewLogger(io.Discard, io.Discard))
+			kc, err := kube.NewKubeConfig(ctx, kube.KubeConfigOptions{KubeConnectionOptions: api.kubeOpts, KubeContextNamespace: ns})
+			require.NoError(t, err)
+			factory, err := kube.NewClientFactory(ctx, kc)
+			require.NoError(t, err)
+			store, err := release.NewReleaseStorage(ctx, ns, "configmap", factory, release.ReleaseStorageOptions{})
+			require.NoError(t, err)
+			acc, err := store.GetRelease(ctx, name, 2)
+			require.NoError(t, err)
+			rel, err := release.ReleaserToV1Release(acc.Releaser())
+			require.NoError(t, err)
+
+			noise := make([]byte, 1600000)
+			_, err = rand.NewChaCha8([32]byte{44}).Read(noise)
+			require.NoError(t, err)
+
+			exact := json.Number("9007199254740993")
+			rel.Version = 1
+			rel.Info.Status = status.StatusDeployed
+			rel.Config = map[string]any{"large": base64.StdEncoding.EncodeToString(noise), "exact": exact}
+			rel.Chart.Values = map[string]any{"exact": exact}
+
+			require.NoError(t, store.Create(ctx, acc))
+			_, err = store.CheckMutation(ctx, name, release.CheckMutationOptions{ReadOnly: true})
+			require.ErrorContains(t, err, "roll back explicitly to revision 1")
+
+			api.state.RWTransaction(func(s *progressPhasesAPIState) {
+				s.allowApply = true
+				s.requests = nil
+			})
+			require.NoError(t, ReleaseRollback(ctx, name, ns, ReleaseRollbackOptions{Revision: 1, LegacyNoReleaseLock: true, KubeConnectionOptions: api.kubeOpts, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true, NoFinalTracking: true}, ReleaseStorageDriver: "configmap", TempDirPath: t.TempDir()}))
+
+			var requests []string
+			api.state.RTransaction(func(s *progressPhasesAPIState) { requests = slices.Clone(s.requests) })
+
+			reads := map[string]int{}
+
+			groups := map[string]bool{}
+			for _, request := range requests {
+				part, match := strings.CutPrefix(request, "GET /api/v1/namespaces/"+ns+"/configmaps/nelm.release.v1."+name+".v1.")
+				if match && strings.Contains(part, ".part-") {
+					reads[part]++
+					group, _, _ := strings.Cut(part, ".")
+					groups[group] = true
+				}
+			}
+
+			assert.ElementsMatch(t, []string{"archive", "config", "defaults", "resources"}, slices.Collect(maps.Keys(groups)))
+
+			for path, count := range reads {
+				assert.Equal(t, 1, count, path)
+			}
+
+			got, err := store.GetRelease(ctx, name, 4)
+			require.NoError(t, err)
+			restored, err := release.ReleaserToV1Release(got.Releaser())
+			require.NoError(t, err)
+			assert.Equal(t, exact, restored.Config["exact"])
+			assert.Equal(t, exact, restored.Chart.Values["exact"])
+		})
+	}
 }
 
 func TestSavedPatchesPreserveScopeOrderAndDisable(t *testing.T) {
