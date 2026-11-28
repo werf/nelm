@@ -90,7 +90,7 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		}
 
 		if state != nil {
-			return backend.loadMultipartData(ctx, obj, state, opts.selected(revision.Version, state.Info.Status.String()))
+			return backend.loadMultipartDataCached(ctx, obj, state, opts.selected(revision.Version, state.Info.Status.String()), cache)
 		}
 	}
 
@@ -191,6 +191,10 @@ func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision
 }
 
 func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
+	return b.loadMultipartDataCached(ctx, obj, state, opts, nil)
+}
+
+func (b *kubeStorageBackend) loadMultipartDataCached(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions, cache *kdutil.Concurrent[*revisionCache]) (*RevisionData, error) {
 	if state.Phase != multipartPhasePublished && (opts.Resources || opts.Config || opts.Defaults || opts.Archive) {
 		return nil, fmt.Errorf("%w: release %q revision %d (%s)", ErrRevisionUnpublished, state.Name, state.Revision, state.Phase)
 	}
@@ -222,66 +226,88 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 			continue
 		}
 
-		body, err := b.readMultipartGroup(ctx, obj, state, name)
+		group, err := b.loadRevisionGroup(ctx, obj, state, name, cache)
 		if err != nil {
 			return nil, fmt.Errorf("release %q revision %d group %q: %w", state.Name, state.Revision, name, err)
 		}
 
-		descriptor := state.Groups[name]
 		switch name {
 		case "resources":
-			data.Resources = &RevisionResources{}
-
-			err = decodeMultipartGroup(body, descriptor, data.Resources)
-			if len(data.Resources.Hooks) == 0 {
-				data.Resources.Hooks = nil
-			}
+			data.Resources = group.Resources
 		case "config":
-			err = decodeMultipartGroup(body, descriptor, &data.Config)
-			if len(data.Config) == 0 {
-				data.Config = nil
-			}
+			data.Config = group.Config
 		case "defaults":
-			err = decodeMultipartGroup(body, descriptor, &data.Defaults)
+			data.Defaults = group.Defaults
 		case "archive":
-			var archive multipartArchive
-			if err = decodeMultipartGroup(body, descriptor, &archive); err == nil {
-				data.Archive = archive.Chart
-				if len(archive.Resources) != 0 {
-					data.ArchiveResources = make(map[string][]runtime.Object, len(archive.Resources))
-					for kind, objects := range archive.Resources {
-						if objects == nil {
-							data.ArchiveResources[kind] = nil
+			data.Archive, data.ArchiveResources = group.Archive, group.ArchiveResources
+		}
+	}
+
+	return data, nil
+}
+
+func (b *kubeStorageBackend) decodeRevisionGroup(ctx context.Context, obj *storedObject, state *multipartState, name string) (*RevisionData, error) {
+	body, err := b.readMultipartGroup(ctx, obj, state, name)
+	if err != nil {
+		return nil, err
+	}
+
+	data := &RevisionData{}
+
+	descriptor := state.Groups[name]
+	switch name {
+	case "resources":
+		data.Resources = &RevisionResources{}
+
+		err = decodeMultipartGroup(body, descriptor, data.Resources)
+		if len(data.Resources.Hooks) == 0 {
+			data.Resources.Hooks = nil
+		}
+	case "config":
+		err = decodeMultipartGroup(body, descriptor, &data.Config)
+		if len(data.Config) == 0 {
+			data.Config = nil
+		}
+	case "defaults":
+		err = decodeMultipartGroup(body, descriptor, &data.Defaults)
+	case "archive":
+		var archive multipartArchive
+		if err = decodeMultipartGroup(body, descriptor, &archive); err == nil {
+			data.Archive = archive.Chart
+			if len(archive.Resources) != 0 {
+				data.ArchiveResources = make(map[string][]runtime.Object, len(archive.Resources))
+				for kind, objects := range archive.Resources {
+					if objects == nil {
+						data.ArchiveResources[kind] = nil
+						continue
+					}
+
+					data.ArchiveResources[kind] = []runtime.Object{}
+					for index, object := range objects {
+						if bytes.Equal(object, []byte("null")) {
+							data.ArchiveResources[kind] = append(data.ArchiveResources[kind], nil)
 							continue
 						}
 
-						data.ArchiveResources[kind] = []runtime.Object{}
-						for index, object := range objects {
-							if bytes.Equal(object, []byte("null")) {
-								data.ArchiveResources[kind] = append(data.ArchiveResources[kind], nil)
-								continue
-							}
-
-							var value unstructured.Unstructured
-							if value.UnmarshalJSON(object) != nil {
-								err = fmt.Errorf("invalid archived resource at index %d", index)
-								break
-							}
-
-							data.ArchiveResources[kind] = append(data.ArchiveResources[kind], &value)
-						}
-
-						if err != nil {
+						var value unstructured.Unstructured
+						if value.UnmarshalJSON(object) != nil {
+							err = fmt.Errorf("invalid archived resource at index %d", index)
 							break
 						}
+
+						data.ArchiveResources[kind] = append(data.ArchiveResources[kind], &value)
+					}
+
+					if err != nil {
+						break
 					}
 				}
 			}
 		}
+	}
 
-		if err != nil {
-			return nil, fmt.Errorf("%w: release %q revision %d group %q: %w", ErrReleaseUndecodable, state.Name, state.Revision, name, err)
-		}
+	if err != nil {
+		return nil, fmt.Errorf("%w: decode group: %w", ErrReleaseUndecodable, err)
 	}
 
 	return data, nil

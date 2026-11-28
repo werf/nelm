@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/mitchellh/copystructure"
+
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 )
 
@@ -12,6 +14,7 @@ type revisionCache struct {
 	stateObject *storedObject
 	state       *multipartState
 	head        *storedObject
+	groups      map[string]cachedRevisionGroup
 }
 
 func (s *releaseStorage) revisionCache(namespace, name string, version int, create bool) *kdutil.Concurrent[*revisionCache] {
@@ -175,4 +178,52 @@ func (s *releaseStorage) forgetRevisionCache(namespace, name string, version int
 			delete(caches, version)
 		})
 	}
+}
+
+type cachedRevisionGroup struct {
+	uid        string
+	descriptor multipartGroup
+	data       *RevisionData
+}
+
+func (b *kubeStorageBackend) loadRevisionGroup(ctx context.Context, obj *storedObject, state *multipartState, name string, cache *kdutil.Concurrent[*revisionCache]) (*RevisionData, error) {
+	if cache == nil || obj.UID == "" {
+		return b.decodeRevisionGroup(ctx, obj, state, name)
+	}
+
+	var data *RevisionData
+
+	descriptor := state.Groups[name]
+
+	err := cache.RWTransactionErr(func(c *revisionCache) error {
+		if entry := c.groups[name]; entry.uid == obj.UID && entry.descriptor == descriptor {
+			data = entry.data
+			return nil
+		}
+
+		var err error
+
+		data, err = b.decodeRevisionGroup(ctx, obj, state, name)
+		if err != nil {
+			return err
+		}
+
+		if c.groups == nil {
+			c.groups = make(map[string]cachedRevisionGroup)
+		}
+
+		c.groups[name] = cachedRevisionGroup{uid: obj.UID, descriptor: descriptor, data: data}
+
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load group: %w", err)
+	}
+
+	cloned, err := copystructure.Copy(data)
+	if err != nil {
+		return nil, fmt.Errorf("copy group: %w", err)
+	}
+
+	return cloned.(*RevisionData), nil
 }
