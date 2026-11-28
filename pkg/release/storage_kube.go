@@ -333,11 +333,16 @@ func (b *kubeStorageBackend) update(ctx context.Context, obj *storedObject) erro
 }
 
 func (b *kubeStorageBackend) updateLabels(ctx context.Context, namespace, key string, labels map[string]string) error {
+	_, err := b.updateLabelsWithResult(ctx, namespace, key, labels)
+	return err
+}
+
+func (b *kubeStorageBackend) updateLabelsWithResult(ctx context.Context, namespace, key string, labels map[string]string) (*storedObject, error) {
 	switch b.kind {
 	case kubeStorageKindSecret:
 		secret, err := b.client.CoreV1().Secrets(namespace).Get(ctx, key, metav1.GetOptions{})
 		if err != nil {
-			return kubeStorageError(err)
+			return nil, kubeStorageError(err)
 		}
 
 		if secret.Labels == nil {
@@ -346,13 +351,16 @@ func (b *kubeStorageBackend) updateLabels(ctx context.Context, namespace, key st
 
 		maps.Copy(secret.Labels, labels)
 
-		_, err = b.client.CoreV1().Secrets(namespace).Update(ctx, secret, metav1.UpdateOptions{})
+		updated, err := b.client.CoreV1().Secrets(namespace).Update(ctx, secret, metav1.UpdateOptions{})
+		if err != nil {
+			return nil, unresolvedHistoryWrite(kubeStorageError(err))
+		}
 
-		return kubeStorageError(err)
+		return storedObjectFromKubeSecret(updated), nil
 	case kubeStorageKindConfigMap:
 		configMap, err := b.client.CoreV1().ConfigMaps(namespace).Get(ctx, key, metav1.GetOptions{})
 		if err != nil {
-			return kubeStorageError(err)
+			return nil, kubeStorageError(err)
 		}
 
 		if configMap.Labels == nil {
@@ -361,9 +369,12 @@ func (b *kubeStorageBackend) updateLabels(ctx context.Context, namespace, key st
 
 		maps.Copy(configMap.Labels, labels)
 
-		_, err = b.client.CoreV1().ConfigMaps(namespace).Update(ctx, configMap, metav1.UpdateOptions{})
+		updated, err := b.client.CoreV1().ConfigMaps(namespace).Update(ctx, configMap, metav1.UpdateOptions{})
+		if err != nil {
+			return nil, unresolvedHistoryWrite(kubeStorageError(err))
+		}
 
-		return kubeStorageError(err)
+		return storedObjectFromKubeConfigMap(updated), nil
 	default:
 		panic(fmt.Sprintf("unexpected kube storage kind %q", b.kind))
 	}

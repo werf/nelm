@@ -85,7 +85,8 @@ type UpdateRevisionStateOptions struct {
 	// Release supplies the desired lifecycle fields. The persisted snapshot supplies the payload.
 	Release helmrel.Accessor
 
-	ordinary *ordinarySnapshot
+	ordinary        *ordinarySnapshot
+	updatedRevision *Revision
 }
 
 type revisionMetadataUpdate struct {
@@ -95,6 +96,81 @@ type revisionMetadataUpdate struct {
 }
 
 func (s *releaseStorage) FinalizeUninstall(ctx context.Context, name string) error {
+	return s.withHistoryMetadata(name, func(metadata *historyMetadata) error {
+		if metadata != nil && !metadata.loaded {
+			metadata = nil
+		}
+
+		return s.finalizeUninstall(ctx, name, metadata)
+	})
+}
+
+func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error {
+	if opts.Release != nil {
+		if opts.Release.Name() != revision.Name || opts.Release.Namespace() != revision.Namespace || opts.Release.Version() != revision.Version {
+			return errors.New("release identity differs from selected revision")
+		}
+
+		var info *helmrelease.Info
+		switch r := opts.Release.Releaser().(type) {
+		case *helmrelease.Release:
+			info = r.Info
+		case *v2release.Release:
+			info = (*helmrelease.Info)(r.Info)
+		}
+
+		if info == nil {
+			return errors.New("release info is required for state update")
+		}
+
+		state = revisionStateFromInfo(info)
+	}
+
+	if !opts.DeployedAt.IsZero() {
+		state.FirstDeployed, state.LastDeployed = opts.DeployedAt, opts.DeployedAt
+	}
+
+	return s.withHistoryMetadata(revision.Name, func(metadata *historyMetadata) error {
+		if metadata == nil || !metadata.loaded {
+			return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{ordinary: opts.ordinary, state: &state}, nil)
+		}
+
+		err := s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{ordinary: opts.ordinary, state: &state}, metadata)
+		if err != nil {
+			metadata.recordUnconfirmedMutation(err)
+
+			return err
+		}
+
+		if opts.updatedRevision != nil {
+			head, state := metadata.revisionObjects(revision.Namespace, revision.Version)
+
+			obj := head
+			if state != nil && state.head == head && head != nil {
+				obj = state
+			}
+
+			if obj == nil {
+				return fmt.Errorf("updated revision %d is missing from release history", revision.Version)
+			}
+
+			stored, valid, err := logicalObjectRevision(obj)
+			if err != nil {
+				return err
+			}
+
+			if !valid || stored.Name != revision.Name || stored.Version != revision.Version {
+				return fmt.Errorf("stored object %q does not match updated revision %d", obj.Key, revision.Version)
+			}
+
+			*opts.updatedRevision = stored
+		}
+
+		return nil
+	})
+}
+
+func (s *releaseStorage) finalizeUninstall(ctx context.Context, name string, metadata *historyMetadata) error {
 	b, ok := s.backend.(*kubeStorageBackend)
 	if !ok {
 		return nil
@@ -126,37 +202,13 @@ func (s *releaseStorage) FinalizeUninstall(ctx context.Context, name string) err
 		if err := b.deleteRevision(ctx, namespace, name, version, true, nil); err != nil {
 			return err
 		}
+
+		if metadata != nil {
+			metadata.deleteRevision(namespace, version)
+		}
 	}
 
 	return nil
-}
-
-func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error {
-	if opts.Release != nil {
-		if opts.Release.Name() != revision.Name || opts.Release.Namespace() != revision.Namespace || opts.Release.Version() != revision.Version {
-			return errors.New("release identity differs from selected revision")
-		}
-
-		var info *helmrelease.Info
-		switch r := opts.Release.Releaser().(type) {
-		case *helmrelease.Release:
-			info = r.Info
-		case *v2release.Release:
-			info = (*helmrelease.Info)(r.Info)
-		}
-
-		if info == nil {
-			return errors.New("release info is required for state update")
-		}
-
-		state = revisionStateFromInfo(info)
-	}
-
-	if !opts.DeployedAt.IsZero() {
-		state.FirstDeployed, state.LastDeployed = opts.DeployedAt, opts.DeployedAt
-	}
-
-	return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{ordinary: opts.ordinary, state: &state})
 }
 
 func (b *kubeStorageBackend) cleanOldGenerations(ctx context.Context, metadata *historyMetadata, pinnedUID string) error {
@@ -210,7 +262,7 @@ func (b *kubeStorageBackend) cleanOldGenerations(ctx context.Context, metadata *
 			return err
 		}
 
-		metadata.recordRevision(version, obj.head, next)
+		metadata.recordRevision(obj.head, next)
 
 		for _, part := range stale {
 			if err := b.deleteMultipartObject(ctx, part); err != nil {
@@ -294,6 +346,14 @@ func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name
 		if err := b.deleteMultipartObject(ctx, head); err != nil {
 			return err
 		}
+
+		if metadata != nil && metadata.loaded {
+			metadata.deleteRevision(namespace, version)
+
+			if state != nil {
+				metadata.orphans = append(metadata.orphans, state)
+			}
+		}
 	}
 
 	for _, obj := range parts {
@@ -345,7 +405,7 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *h
 		key := storageKey(revision.Name, revision.Version)
 
 		head, _ := metadata.revisionObjects(obj.Namespace, revision.Version)
-		if metadata.storage != nil {
+		if metadata.loaded {
 			current, err := b.getObjectMetadata(ctx, obj.Namespace, key)
 			if err != nil && !errors.Is(err, ErrReleaseNotFound) {
 				return err
@@ -434,7 +494,7 @@ func (b *kubeStorageBackend) snapshotMultipartParts(ctx context.Context, namespa
 	return parts, nil
 }
 
-func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Revision, update revisionMetadataUpdate) error {
+func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Revision, update revisionMetadataUpdate, metadata *historyMetadata) error {
 	if revision.Name == "" || revision.Namespace == "" || revision.Version <= 0 {
 		return errors.New("release name, namespace and a positive revision are required")
 	}
@@ -447,8 +507,6 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	if revision.Namespace != namespace {
 		return fmt.Errorf("release namespace %q differs from storage namespace %q", revision.Namespace, namespace)
 	}
-
-	metadata := s.historyMetadata(ctx, revision.Name)
 
 	var (
 		head *storedObject
@@ -499,7 +557,7 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 			}
 
 			if metadata != nil {
-				metadata.recordRevision(revision.Version, newHead, next)
+				metadata.recordRevision(newHead, next)
 			}
 
 			return nil
@@ -508,6 +566,17 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 
 	key := storageKey(revision.Name, revision.Version)
 	if update.state == nil {
+		if metadata != nil {
+			obj, err := backend.updateLabelsWithResult(ctx, namespace, key, withoutSystemLabels(update.labels))
+			if err != nil {
+				return fmt.Errorf("update labels of release object %q: %w", key, err)
+			}
+
+			metadata.recordRevision(obj, nil)
+
+			return nil
+		}
+
 		if err := s.backend.updateLabels(ctx, namespace, key, withoutSystemLabels(update.labels)); err != nil {
 			return fmt.Errorf("update labels of release object %q: %w", key, err)
 		}

@@ -255,11 +255,6 @@ func TestMultipartRescueRetainsSourceThroughReservationFailure(t *testing.T) {
 				t.Run(string(kind)+"/"+adapter+"/"+headKind, func(t *testing.T) {
 					s := newTestMultipartStorage(t, kind)
 
-					var storage ReleaseStorager = s.storage
-					if adapter == "embedded" {
-						storage = struct{ ReleaseStorager }{ReleaseStorager: storage}
-					}
-
 					source := multipartTestRelease(t, 2)
 					require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, source)))
 					obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(source))
@@ -285,6 +280,14 @@ func TestMultipartRescueRetainsSourceThroughReservationFailure(t *testing.T) {
 
 					next := multipartTestRelease(t, 5)
 					for _, denied := range []bool{true, false} {
+						commandStorage := newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit)
+						commandStorage.enableRevisionSnapshot(source.Name)
+
+						var storage ReleaseStorager = commandStorage
+						if adapter == "embedded" {
+							storage = struct{ ReleaseStorager }{ReleaseStorager: commandStorage}
+						}
+
 						h, err := BuildHistory(ctx, source.Name, storage)
 						require.NoError(t, err)
 						_, err = h.CheckMutation(ctx, CheckMutationOptions{ReadOnly: true})

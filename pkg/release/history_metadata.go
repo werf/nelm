@@ -1,51 +1,42 @@
 package release
 
 import (
-	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-
-	"github.com/werf/logboek"
 )
 
 type historyMetadata struct {
-	changes map[int]*storedObject
-	name    string
-	storage *releaseStorage
-	objects []*storedObject
-	orphans []*storedObject
+	name        string
+	objects     []*storedObject
+	orphans     []*storedObject
+	loaded      bool
+	readErr     error
+	mutationErr error
 }
 
-type historyMetadataKey struct{}
-
-type historyMetadataCall struct {
-	metadata *historyMetadata
-	used     bool
-}
-
-func (h *History) metadataContext(ctx context.Context) (context.Context, *historyMetadataCall) {
-	if ctx == context.Background() {
-		ctx = logboek.NewContext(ctx, logboek.DefaultLogger())
+func (s *releaseStorage) withHistoryMetadata(name string, action func(*historyMetadata) error) error {
+	if s.metadata == nil || s.snapshotRelease != name {
+		return action(nil)
 	}
 
-	call := &historyMetadataCall{metadata: &h.metadata}
+	var err error
+	s.metadata.RWTransaction(func(metadata *historyMetadata) {
+		err = action(metadata)
+	})
 
-	return context.WithValue(ctx, historyMetadataKey{}, call), call
+	return err
 }
 
-func (s *releaseStorage) historyMetadata(ctx context.Context, name string) *historyMetadata {
-	call, _ := ctx.Value(historyMetadataKey{}).(*historyMetadataCall)
-	if call == nil || call.metadata.name != name || call.metadata.storage != s {
-		return nil
+func (m *historyMetadata) recordUnconfirmedMutation(err error) {
+	if m.readErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
+		m.readErr = err
+		if m.mutationErr == nil {
+			m.mutationErr = err
+		}
 	}
-
-	call.used = true
-
-	return call.metadata
 }
 
 func (m *historyMetadata) revisionObjects(namespace string, version int) (*storedObject, *storedObject) {
@@ -81,17 +72,13 @@ func (m *historyMetadata) revisionObjects(namespace string, version int) (*store
 	return head, state
 }
 
-func (m *historyMetadata) recordRevision(version int, head, state *storedObject) {
+func (m *historyMetadata) recordRevision(head, state *storedObject) {
 	obj := historyObjectMetadata(head)
 	if state != nil {
 		state = historyObjectMetadata(state)
 		state.head = obj
 		obj = state
 		m.removeOrphan(state)
-	}
-
-	if m.changes != nil {
-		m.changes[version] = obj
 	}
 
 	for i, current := range m.objects {
@@ -111,10 +98,6 @@ func (m *historyMetadata) removeOrphan(obj *storedObject) {
 }
 
 func (m *historyMetadata) deleteRevision(namespace string, version int) {
-	if m.changes != nil {
-		m.changes[version] = nil
-	}
-
 	head, state := m.revisionObjects(namespace, version)
 	if state != nil {
 		m.removeOrphan(state)
@@ -128,46 +111,6 @@ func historyObjectMetadata(obj *storedObject) *storedObject {
 	metadata.Body, metadata.kubeMeta, metadata.head = nil, nil, nil
 
 	return &metadata
-}
-
-func (h *History) applyMetadata() error {
-	defer clear(h.metadata.changes)
-
-	for version, obj := range h.metadata.changes {
-		i, found := slices.BinarySearchFunc(h.revisions, version, func(revision Revision, version int) int {
-			return cmp.Compare(revision.Version, version)
-		})
-		if obj == nil {
-			delete(h.ordinary, version)
-
-			if found {
-				h.revisions = slices.Delete(h.revisions, i, i+1)
-			}
-
-			continue
-		}
-
-		revision, valid, err := logicalObjectRevision(obj)
-		if err != nil {
-			return fmt.Errorf("apply release history change for revision %d: %w", version, err)
-		}
-
-		if !valid || revision.Version != version {
-			return fmt.Errorf("stored object %q has an unexpected revision; expected %d", obj.Key, version)
-		}
-
-		if revision.Multipart {
-			delete(h.ordinary, version)
-		}
-
-		if found {
-			h.revisions[i] = revision
-		} else {
-			h.revisions = slices.Insert(h.revisions, i, revision)
-		}
-	}
-
-	return nil
 }
 
 func sameHistoryObject(observed, expected *storedObject) bool {

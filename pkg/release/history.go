@@ -1,9 +1,11 @@
 package release
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -31,7 +33,6 @@ type UpdateReleaseStateOptions struct {
 
 type History struct {
 	mutationErr error
-	metadata    historyMetadata
 	ordinary    map[int]ordinarySnapshot
 	readOnly    bool
 	releaseName string
@@ -45,8 +46,6 @@ type History struct {
 func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) (helmrel.Accessor, error) {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
-
-	ctx, _ = h.metadataContext(ctx)
 
 	result, err := h.storage.CheckMutation(ctx, h.releaseName, opts)
 	if err != nil {
@@ -79,26 +78,25 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	snapshot := &ordinarySnapshot{}
 
 	writeCtx := context.WithValue(context.WithoutCancel(ctx), historyCallKey{name: rel.Name(), version: rel.Version()}, historyCall{ordinary: snapshot, rescueUID: h.rescueUID})
-	writeCtx, call := h.metadataContext(writeCtx)
-
+	previous := h.revisions
 	createErr := h.storage.Create(writeCtx, rel)
-	if call.used {
-		h.mutationErr = createErr
-		if err := h.applyMetadata(); err != nil {
-			h.mutationErr = errors.Join(createErr, err)
+
+	refreshErr := h.refresh(writeCtx)
+	if createErr != nil {
+		if errors.Is(createErr, errUnconfirmedHistoryMutation) || refreshErr != nil || !slices.EqualFunc(previous, h.revisions, sameRevisionMetadata) {
+			h.mutationErr = createErr
 		}
 
-		if h.mutationErr != nil {
-			return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), h.mutationErr)
-		}
-	} else {
-		if createErr != nil {
-			return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), createErr)
+		if refreshErr != nil {
+			createErr = errors.Join(createErr, refreshErr)
 		}
 
-		if err := h.refresh(writeCtx); err != nil {
-			return fmt.Errorf("refresh release history: %w", err)
-		}
+		return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), createErr)
+	}
+
+	if refreshErr != nil {
+		h.mutationErr = refreshErr
+		return fmt.Errorf("refresh release history: %w", refreshErr)
 	}
 
 	if snapshot.object != nil {
@@ -116,13 +114,8 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	ctx, call := h.metadataContext(ctx)
 	if err := h.storage.Delete(ctx, name, revision); err != nil {
 		return fmt.Errorf("uninstall release %q (revision: %d): %w", name, revision, err)
-	}
-
-	if call.used {
-		return h.applyMetadata()
 	}
 
 	_, i, found := lo.FindIndexOf(h.revisions, func(existing Revision) bool {
@@ -268,37 +261,46 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 
 	snapshot := h.ordinary[revision.Version]
 
-	update := UpdateRevisionStateOptions{Release: opts.Release, ordinary: &snapshot}
+	var stored Revision
+
+	update := UpdateRevisionStateOptions{Release: opts.Release, ordinary: &snapshot, updatedRevision: &stored}
 	if !opts.KeepDeployedTimestamps {
 		update.DeployedAt = time.Now()
 	}
 
-	writeCtx, call := h.metadataContext(context.WithoutCancel(ctx))
-	if err := h.storage.UpdateRevisionState(writeCtx, revision, state, update); err != nil {
-		if call.used && h.mutationErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
+	if err := h.storage.UpdateRevisionState(context.WithoutCancel(ctx), revision, state, update); err != nil {
+		if h.mutationErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
 			h.mutationErr = err
 		}
 
 		return fmt.Errorf("update release state: %w", err)
 	}
 
-	if snapshot.object != nil {
+	if stored.Multipart {
+		delete(h.ordinary, revision.Version)
+	} else if snapshot.object != nil {
 		h.ordinary[revision.Version] = snapshot
-	}
-
-	if call.used {
-		return h.applyMetadata()
 	}
 
 	for i := range h.revisions {
 		if h.revisions[i].Version == revision.Version {
-			h.revisions[i].Status = state.Status.String()
-			if opts.Release != nil {
+			if stored.Version != 0 {
+				h.revisions[i] = stored
+			} else if opts.Release != nil {
 				h.revisions[i].Status = opts.Release.Status()
+			} else {
+				h.revisions[i].Status = state.Status.String()
 			}
 
 			return nil
 		}
+	}
+
+	if stored.Version != 0 {
+		h.revisions = append(h.revisions, stored)
+		slices.SortFunc(h.revisions, func(a, b Revision) int { return cmp.Compare(a.Version, b.Version) })
+
+		return nil
 	}
 
 	return fmt.Errorf("revision %d not found in release history", revision.Version)
@@ -325,6 +327,17 @@ func (h *History) refresh(ctx context.Context) error {
 	revisions, err := h.storage.Revisions(ctx, h.releaseName)
 	if err != nil {
 		return fmt.Errorf("list revisions: %w", err)
+	}
+
+	for _, previous := range h.revisions {
+		if previous.Multipart || !previous.PayloadAbsent {
+			continue
+		}
+
+		i, found := slices.BinarySearchFunc(revisions, previous.Version, func(r Revision, version int) int { return cmp.Compare(r.Version, version) })
+		if found && sameRevisionMetadata(previous, revisions[i]) {
+			revisions[i].PayloadAbsent = true
+		}
 	}
 
 	h.revisions = revisions
@@ -376,9 +389,7 @@ type CheckMutationOptions struct {
 }
 
 func BuildHistory(ctx context.Context, releaseName string, historyStorage ReleaseStorager) (*History, error) {
-	h := &History{metadata: historyMetadata{name: releaseName}, ordinary: map[int]ordinarySnapshot{}, releaseName: releaseName, storage: historyStorage}
-
-	ctx, _ = h.metadataContext(ctx)
+	h := &History{ordinary: map[int]ordinarySnapshot{}, releaseName: releaseName, storage: historyStorage}
 
 	err := h.refresh(ctx)
 	if err != nil {
@@ -392,4 +403,8 @@ func storageHistoryCall(ctx context.Context, name string, version int) historyCa
 	call, _ := ctx.Value(historyCallKey{name: name, version: version}).(historyCall)
 
 	return call
+}
+
+func sameRevisionMetadata(a, b Revision) bool {
+	return a.Version == b.Version && a.Name == b.Name && a.Namespace == b.Namespace && a.Status == b.Status && a.Multipart == b.Multipart && a.Deleting == b.Deleting && maps.Equal(a.Annotations, b.Annotations)
 }

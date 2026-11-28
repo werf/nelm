@@ -222,7 +222,8 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 	}
 
 	releaseStorageOptions := release.ReleaseStorageOptions{
-		SQLConnection: opts.ReleaseStorageSQLConnection,
+		SQLConnection:   opts.ReleaseStorageSQLConnection,
+		SnapshotRelease: opts.ReleaseName,
 	}
 
 	releaseStorage, err := release.NewReleaseStorage(ctx, opts.ReleaseNamespace, opts.ReleaseStorageDriver, clientFactory, releaseStorageOptions)

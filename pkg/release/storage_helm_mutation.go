@@ -16,12 +16,29 @@ import (
 func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts CheckMutationOptions) (CheckMutationResult, error) {
 	var result CheckMutationResult
 
+	err := s.withHistoryMetadata(name, func(metadata *historyMetadata) error {
+		if metadata != nil && !metadata.loaded {
+			metadata = nil
+		}
+
+		var err error
+
+		result, err = s.checkMutation(ctx, name, opts, metadata)
+
+		return err
+	})
+
+	return result, err
+}
+
+func (s *releaseStorage) checkMutation(ctx context.Context, name string, opts CheckMutationOptions, metadata *historyMetadata) (CheckMutationResult, error) {
+	var result CheckMutationResult
+
 	b, ok := s.backend.(*kubeStorageBackend)
 	if !ok {
 		return result, nil
 	}
 
-	metadata := s.historyMetadata(ctx, name)
 	if metadata == nil {
 		objects, orphans, err := s.revisionSnapshot(ctx, name, true)
 		if err != nil {

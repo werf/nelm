@@ -15,6 +15,7 @@ import (
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/labels"
 
+	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/nelm/v2/pkg/common"
 	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
@@ -99,12 +100,17 @@ type ListRevisionSummariesOptions struct {
 type ReleaseStorageOptions struct {
 	HistoryLimit  int
 	SQLConnection string
+	// SnapshotRelease enables a metadata snapshot for this release on Kubernetes,
+	// starting with the first Revisions call. Use a new storage per command.
+	SnapshotRelease string
 }
 
 type releaseStorage struct {
-	backend      storageBackend
-	historyLimit int
-	namespace    string
+	backend         storageBackend
+	historyLimit    int
+	namespace       string
+	snapshotRelease string
+	metadata        *kdutil.Concurrent[*historyMetadata]
 }
 
 func newReleaseStorage(namespace string, backend storageBackend, historyLimit int) *releaseStorage {
@@ -116,168 +122,38 @@ func newReleaseStorage(namespace string, backend storageBackend, historyLimit in
 }
 
 func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error {
-	metadata := s.historyMetadata(ctx, rel.Name())
-
-	namespace, err := s.requireNamespace()
-	if err != nil {
-		return err
-	}
-
-	rls, err := ReleaserToV1Release(rel.Releaser())
-	if err != nil {
-		return fmt.Errorf("prepare release for storage: %w", err)
-	}
-
-	if rls.Manifest == multipartManifest {
-		return fmt.Errorf("cannot create release %q revision %d from a diagnostic multipart stub", rls.Name, rls.Version)
-	}
-
-	obj, err := newStoredObject(namespace, rls, storageLabelCreatedAt)
-	if err != nil {
-		return err
-	}
-
-	if err := s.backend.validate(obj); err != nil {
-		return fmt.Errorf("validate release object %q: %w", obj.Key, err)
-	}
-
-	var write *multipartWrite
-
-	backend, kubeBackend := s.backend.(*kubeStorageBackend)
-
-	if kubeBackend && len(obj.Body) > multipartObjectLimit {
-		if _, err := backend.getObjectMetadata(ctx, namespace, obj.Key); err == nil {
-			return ErrReleaseExists
-		} else if !errors.Is(err, ErrReleaseNotFound) {
-			return err
+	return s.withHistoryMetadata(rel.Name(), func(metadata *historyMetadata) error {
+		if metadata == nil || !metadata.loaded {
+			return s.create(ctx, rel, nil)
 		}
 
-		write, err = backend.prepareMultipart(rls, obj, nil)
+		if metadata.mutationErr != nil {
+			return fmt.Errorf("cannot create another revision after a storage error; retry the command: %w", metadata.mutationErr)
+		}
+
+		err := s.create(ctx, rel, metadata)
 		if err != nil {
-			return err
+			metadata.mutationErr = err
 		}
-	}
 
-	if rls.Name == "" {
-		return errors.New("release name is required")
-	}
-
-	if metadata == nil {
-		metadata = &historyMetadata{name: rls.Name}
-		if kubeBackend || s.historyLimit > 0 {
-			metadata.objects, metadata.orphans, err = s.revisionSnapshot(ctx, rls.Name, false)
-			if err != nil {
-				return err
-			}
-		}
-	}
-
-	revisions, err := objectRevisions(ctx, metadata.objects, false, true)
-	if err != nil {
 		return err
-	}
-
-	for _, revision := range revisions {
-		if revision.Deleting {
-			return deletingRevisionError(revision)
-		}
-
-		if revision.Version == rls.Version {
-			return ErrReleaseExists
-		}
-	}
-
-	if kubeBackend && write == nil && metadata.storage != nil &&
-		(s.historyLimit > 0 && len(revisions) >= s.historyLimit || len(metadata.orphans) > 0 || slices.ContainsFunc(metadata.objects, func(obj *storedObject) bool { return obj.head != nil })) {
-		if _, err := backend.getObjectMetadata(ctx, namespace, obj.Key); err == nil {
-			return ErrReleaseExists
-		} else if !errors.Is(err, ErrReleaseNotFound) {
-			return err
-		}
-	}
-
-	call := storageHistoryCall(ctx, rls.Name, rls.Version)
-	rescueUID := call.rescueUID
-
-	pinnedVersion := 0
-
-	protected := map[int]bool{}
-	if rescueUID != "" {
-		for _, obj := range slices.Concat(metadata.objects, metadata.orphans) {
-			if obj.UID == rescueUID && obj.Labels[storageLabelOwner] == multipartOwner {
-				pinnedVersion = lo.Must(strconv.Atoi(obj.Labels[storageLabelVersion]))
-				protected[pinnedVersion] = true
-			}
-		}
-	}
-
-	if len(metadata.orphans) > 0 {
-		if err := backend.removeOrphanStates(ctx, metadata, protected, rescueUID); err != nil {
-			return fmt.Errorf("remove orphan multipart states: %w", err)
-		}
-	}
-
-	prune := func() error {
-		if s.historyLimit > 0 {
-			if err := s.removeOldestRevisions(ctx, s.historyLimit-1, metadata, revisions, protected); err != nil {
-				return fmt.Errorf("remove oldest revisions of release %q: %w", rls.Name, err)
-			}
-		}
-
-		return nil
-	}
-	if pinnedVersion == 0 {
-		if err := prune(); err != nil {
-			return err
-		}
-	}
-
-	if kubeBackend {
-		if err := backend.cleanOldGenerations(ctx, metadata, rescueUID); err != nil {
-			return fmt.Errorf("remove old multipart generations: %w", err)
-		}
-	}
-
-	submitted := obj.Body
-	if write != nil {
-		head, err := backend.publishMultipart(ctx, write, nil)
-		if err != nil {
-			return err
-		}
-
-		metadata.recordRevision(rls.Version, head, write.object)
-	} else {
-		if err := s.backend.create(ctx, obj); err != nil {
-			return fmt.Errorf("create release object %q (namespace: %q): %w", obj.Key, namespace, err)
-		}
-
-		metadata.recordRevision(rls.Version, obj, nil)
-
-		if snapshot := call.ordinary; snapshot != nil && bytes.Equal(obj.Body, submitted) {
-			if err := snapshot.capture(rls, obj); err != nil {
-				return err
-			}
-		}
-	}
-
-	if pinnedVersion != 0 {
-		return prune()
-	}
-
-	return nil
+	})
 }
 
 func (s *releaseStorage) Delete(ctx context.Context, name string, version int) error {
-	metadata := s.historyMetadata(ctx, name)
-	if err := s.deleteRevision(ctx, name, version, metadata); err != nil {
-		return err
-	}
+	return s.withHistoryMetadata(name, func(metadata *historyMetadata) error {
+		if metadata == nil || !metadata.loaded {
+			return s.deleteRevision(ctx, name, version, nil)
+		}
 
-	if metadata != nil {
+		if err := s.deleteRevision(ctx, name, version, metadata); err != nil {
+			return err
+		}
+
 		metadata.deleteRevision(s.namespace, version)
-	}
 
-	return nil
+		return nil
+	})
 }
 
 func (s *releaseStorage) GetRelease(ctx context.Context, name string, version int) (helmrel.Accessor, error) {
@@ -563,30 +439,78 @@ func (s *releaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 }
 
 func (s *releaseStorage) Revisions(ctx context.Context, name string) ([]Revision, error) {
-	objects, orphans, err := s.revisionSnapshot(ctx, name, true)
-	if err != nil {
-		return nil, err
-	}
+	var revisions []Revision
 
-	revisions, err := objectRevisions(ctx, objects, true, true)
-	if err != nil {
-		return nil, err
-	}
+	err := s.withHistoryMetadata(name, func(metadata *historyMetadata) error {
+		if metadata != nil && metadata.loaded {
+			if metadata.readErr != nil {
+				return metadata.readErr
+			}
 
-	if _, kubeBackend := s.backend.(*kubeStorageBackend); !kubeBackend {
-		return revisions, nil
-	}
+			var err error
 
-	if call, ok := ctx.Value(historyMetadataKey{}).(*historyMetadataCall); ok && call.metadata.name == name && call.metadata.storage == nil {
-		call.metadata.storage = s
-		call.metadata.changes = make(map[int]*storedObject)
-		call.metadata.objects, call.metadata.orphans = objects, orphans
-	}
+			revisions, err = objectRevisions(ctx, metadata.objects, true, true)
 
-	return revisions, nil
+			return err
+		}
+
+		objects, orphans, err := s.revisionSnapshot(ctx, name, true)
+		if err != nil {
+			return err
+		}
+
+		revisions, err = objectRevisions(ctx, objects, true, true)
+		if err == nil && metadata != nil {
+			metadata.objects, metadata.orphans, metadata.loaded = objects, orphans, true
+		}
+
+		return err
+	})
+
+	return revisions, err
 }
 
 func (s *releaseStorage) Update(ctx context.Context, rel helmrel.Accessor) error {
+	return s.withHistoryMetadata(rel.Name(), func(metadata *historyMetadata) error {
+		if metadata == nil || !metadata.loaded {
+			return s.update(ctx, rel, nil)
+		}
+
+		err := s.update(ctx, rel, metadata)
+		metadata.recordUnconfirmedMutation(err)
+
+		return err
+	})
+}
+
+func (s *releaseStorage) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
+	namespace, err := s.requireNamespace()
+	if err != nil {
+		return err
+	}
+
+	revision := Revision{Name: name, Namespace: namespace, Version: version}
+
+	return s.withHistoryMetadata(name, func(metadata *historyMetadata) error {
+		if metadata == nil || !metadata.loaded {
+			return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{labels: labels}, nil)
+		}
+
+		err := s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{labels: labels}, metadata)
+		metadata.recordUnconfirmedMutation(err)
+
+		return err
+	})
+}
+
+func (s *releaseStorage) enableRevisionSnapshot(name string) {
+	if _, ok := s.backend.(*kubeStorageBackend); ok && name != "" {
+		s.snapshotRelease = name
+		s.metadata = kdutil.NewConcurrent(&historyMetadata{name: name})
+	}
+}
+
+func (s *releaseStorage) update(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return err
@@ -633,22 +557,178 @@ func (s *releaseStorage) Update(ctx context.Context, rel helmrel.Accessor) error
 				return ErrRevisionUnpublished
 			}
 
-			_, _, err := backend.updateMultipart(ctx, rls, obj, base, state)
+			newHead, index, err := backend.updateMultipart(ctx, rls, obj, base, state)
+			if err == nil && metadata != nil {
+				metadata.recordRevision(newHead, index)
+			}
 
 			return err
 		}
 	}
 
-	return s.updateOrdinaryRelease(ctx, rls, obj, nil, nil)
+	return s.updateOrdinaryRelease(ctx, rls, obj, nil, metadata)
 }
 
-func (s *releaseStorage) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
+func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return err
 	}
 
-	return s.updateRevisionMetadata(ctx, Revision{Name: name, Namespace: namespace, Version: version}, revisionMetadataUpdate{labels: labels})
+	rls, err := ReleaserToV1Release(rel.Releaser())
+	if err != nil {
+		return fmt.Errorf("prepare release for storage: %w", err)
+	}
+
+	backend, kubeBackend := s.backend.(*kubeStorageBackend)
+	if kubeBackend && rls.Version <= 0 {
+		return errors.New("positive revision is required")
+	}
+
+	if rls.Manifest == multipartManifest {
+		return fmt.Errorf("cannot create release %q revision %d from a diagnostic multipart stub", rls.Name, rls.Version)
+	}
+
+	obj, err := newStoredObject(namespace, rls, storageLabelCreatedAt)
+	if err != nil {
+		return err
+	}
+
+	if err := s.backend.validate(obj); err != nil {
+		return fmt.Errorf("validate release object %q: %w", obj.Key, err)
+	}
+
+	var write *multipartWrite
+
+	if kubeBackend && len(obj.Body) > multipartObjectLimit {
+		if _, err := backend.getObjectMetadata(ctx, namespace, obj.Key); err == nil {
+			return ErrReleaseExists
+		} else if !errors.Is(err, ErrReleaseNotFound) {
+			return err
+		}
+
+		write, err = backend.prepareMultipart(rls, obj, nil)
+		if err != nil {
+			return err
+		}
+	}
+
+	if rls.Name == "" {
+		return errors.New("release name is required")
+	}
+
+	if metadata == nil {
+		metadata = &historyMetadata{name: rls.Name}
+		if kubeBackend || s.historyLimit > 0 {
+			metadata.objects, metadata.orphans, err = s.revisionSnapshot(ctx, rls.Name, false)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	revisions, err := objectRevisions(ctx, metadata.objects, false, true)
+	if err != nil {
+		return err
+	}
+
+	for _, revision := range revisions {
+		if revision.Deleting {
+			return deletingRevisionError(revision)
+		}
+
+		if revision.Version == rls.Version {
+			return ErrReleaseExists
+		}
+	}
+
+	if kubeBackend && write == nil && metadata.loaded &&
+		(s.historyLimit > 0 && len(revisions) >= s.historyLimit || len(metadata.orphans) > 0 || slices.ContainsFunc(metadata.objects, func(obj *storedObject) bool { return obj.head != nil })) {
+		if _, err := backend.getObjectMetadata(ctx, namespace, obj.Key); err == nil {
+			return ErrReleaseExists
+		} else if !errors.Is(err, ErrReleaseNotFound) {
+			return err
+		}
+	}
+
+	call := storageHistoryCall(ctx, rls.Name, rls.Version)
+	rescueUID := call.rescueUID
+
+	pinnedVersion := 0
+
+	protected := map[int]bool{}
+	if rescueUID != "" {
+		for _, obj := range slices.Concat(metadata.objects, metadata.orphans) {
+			if obj.UID == rescueUID && obj.Labels[storageLabelOwner] == multipartOwner {
+				pinnedVersion = lo.Must(strconv.Atoi(obj.Labels[storageLabelVersion]))
+				protected[pinnedVersion] = true
+			}
+		}
+	}
+
+	if len(metadata.orphans) > 0 {
+		if err := backend.removeOrphanStates(ctx, metadata, protected, rescueUID); err != nil {
+			return fmt.Errorf("remove orphan multipart states: %w", err)
+		}
+	}
+
+	prune := func() error {
+		if s.historyLimit > 0 {
+			if err := s.removeOldestRevisions(ctx, s.historyLimit-1, metadata, revisions, protected); err != nil {
+				return fmt.Errorf("remove oldest revisions of release %q: %w", rls.Name, err)
+			}
+		}
+
+		return nil
+	}
+	if pinnedVersion == 0 {
+		if err := prune(); err != nil {
+			return err
+		}
+	}
+
+	if kubeBackend {
+		if err := backend.cleanOldGenerations(ctx, metadata, rescueUID); err != nil {
+			return fmt.Errorf("remove old multipart generations: %w", err)
+		}
+	}
+
+	submitted := obj.Body
+	if write != nil {
+		head, err := backend.publishMultipart(ctx, write, nil)
+		if err != nil {
+			return err
+		}
+
+		metadata.recordRevision(head, write.object)
+	} else {
+		if err := s.backend.create(ctx, obj); err != nil {
+			if kubeBackend && !errors.Is(err, ErrReleaseExists) {
+				err = unresolvedHistoryWrite(err)
+			}
+
+			return fmt.Errorf("create release object %q (namespace: %q): %w", obj.Key, namespace, err)
+		}
+
+		if kubeBackend && (obj.Labels[storageLabelOwner] != storageOwner || obj.Labels[storageLabelName] != rls.Name ||
+			obj.Labels[storageLabelVersion] != strconv.Itoa(rls.Version) || obj.Namespace != namespace || obj.Key != storageKey(rls.Name, rls.Version)) {
+			return fmt.Errorf("stored object %q does not match created revision %d", obj.Key, rls.Version)
+		}
+
+		metadata.recordRevision(obj, nil)
+
+		if snapshot := call.ordinary; snapshot != nil && bytes.Equal(obj.Body, submitted) {
+			if err := snapshot.capture(rls, obj); err != nil {
+				return err
+			}
+		}
+	}
+
+	if pinnedVersion != 0 {
+		return prune()
+	}
+
+	return nil
 }
 
 func (s *releaseStorage) deleteRevision(ctx context.Context, name string, version int, metadata *historyMetadata) error {
@@ -731,7 +811,7 @@ func (s *releaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 	errs := &util.MultiError{}
 	for _, revision := range toDelete {
 		if err := s.deleteRevision(ctx, metadata.name, revision.Version, metadata); err != nil && !errors.Is(err, ErrReleaseNotFound) {
-			if metadata.storage != nil {
+			if metadata.loaded {
 				return err
 			}
 
@@ -808,14 +888,14 @@ func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 		}
 
 		if metadata != nil {
-			metadata.recordRevision(rls.Version, head, index)
+			metadata.recordRevision(head, index)
 		}
 
 		return nil
 	}
 
 	if err := s.backend.update(ctx, obj); err != nil {
-		if metadata != nil {
+		if _, ok := s.backend.(*kubeStorageBackend); ok {
 			err = unresolvedHistoryWrite(err)
 		}
 
@@ -823,7 +903,7 @@ func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 	}
 
 	if metadata != nil {
-		metadata.recordRevision(rls.Version, obj, nil)
+		metadata.recordRevision(obj, nil)
 	}
 
 	return nil
@@ -864,6 +944,7 @@ func NewReleaseStorage(ctx context.Context, namespace, storageDriver string, cli
 	}
 
 	storage := newReleaseStorage(namespace, backend, opts.HistoryLimit)
+	storage.enableRevisionSnapshot(opts.SnapshotRelease)
 
 	return storage, nil
 }

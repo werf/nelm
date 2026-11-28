@@ -204,6 +204,11 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 					return true, nil, nil
 				})
 				require.NoError(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "new"}))
+				s.storage.enableRevisionSnapshot(rls.Name)
+				revisions, err := s.storage.Revisions(ctx, rls.Name)
+				require.NoError(t, err)
+				require.Len(t, revisions, 1)
+
 				deleteErr := s.storage.Delete(ctx, rls.Name, 1)
 				_, remaining, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
 				require.NoError(t, err)
@@ -217,6 +222,11 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 					require.ErrorIs(t, err, ErrRevisionDeleting)
 				} else {
 					require.ErrorIs(t, headErr, ErrReleaseNotFound)
+					s.metadataClient.ClearActions()
+					revisions, err := s.storage.Revisions(ctx, rls.Name)
+					require.NoError(t, err)
+					assert.Empty(t, revisions)
+					assert.Empty(t, s.metadataClient.Actions())
 				}
 
 				require.ErrorIs(t, deleteErr, ErrRevisionDeleting)
