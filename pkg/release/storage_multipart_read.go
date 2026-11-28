@@ -61,11 +61,10 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		return nil, errors.New("release name, namespace and a positive revision are required")
 	}
 
-	snapshot := opts.ordinary
 	backend, kubernetes := s.backend.(*kubeStorageBackend)
-	expectedHead, expectedState := s.cachedRevisionMetadata(revision)
-	metadataHead := revision.Multipart || snapshot != nil && snapshot.object != nil ||
-		expectedHead != nil && expectedState != nil && expectedState.head == expectedHead
+	expectedHead, expectedState, readOnly := s.cachedRevisionMetadata(revision)
+	cache := s.revisionCache(revision.Namespace, revision.Name, revision.Version, false)
+	metadataHead := revision.Multipart || expectedHead != nil && expectedState != nil && expectedState.head == expectedHead || hasOrdinaryRevision(cache)
 
 	readHead := s.backend.get
 	if kubernetes && metadataHead {
@@ -82,6 +81,19 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 
 		if cachedObjectMatches(head, expectedHead) && expectedState != nil && expectedState.head == expectedHead {
 			cache = s.revisionCache(revision.Namespace, revision.Name, revision.Version, true)
+			if cache != nil {
+				observed, err := backend.currentStateMetadata(ctx, expectedState, cache)
+				if err != nil && !errors.Is(err, ErrReleaseNotFound) {
+					return nil, err
+				}
+
+				if observed != nil && observed.deleting {
+					revision.deletingObject = observed.Key
+					return nil, deletingRevisionError(revision)
+				}
+
+				expectedState = observed
+			}
 		}
 
 		obj, state, err := backend.loadLinkedMultipartState(ctx, head, revision, expectedState, cache)
@@ -90,26 +102,21 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		}
 
 		if state != nil {
+			if readOnly {
+				cache = nil
+			}
+
 			return backend.loadMultipartDataCached(ctx, obj, state, opts.selected(revision.Version, state.Info.Status.String()), cache)
 		}
 	}
 
-	var rls *helmrelease.Release
-
-	cached := snapshot.matches(head, kubernetes)
-	if cached {
-		rls, err = copyOrdinaryRelease(snapshot.release)
-	} else {
-		if head.Body == nil && kubernetes && metadataHead {
-			head, err = s.backend.get(ctx, revision.Namespace, head.Key)
-			if err != nil {
-				return nil, err
-			}
-		}
-
-		rls, err = decodeStoredObject(head)
+	if readOnly {
+		cache = nil
+	} else if cache == nil && kubernetes {
+		cache = s.revisionCache(revision.Namespace, revision.Name, revision.Version, true)
 	}
 
+	_, rls, _, err := s.loadOrdinaryRevision(ctx, head, cache)
 	if err != nil {
 		return nil, err
 	}
@@ -136,12 +143,6 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		Loaded:    opts,
 		Published: true,
 	}
-	if snapshot != nil && !cached {
-		if err := snapshot.capture(rls, head); err != nil {
-			return nil, err
-		}
-	}
-
 	if rls.Chart != nil && rls.Chart.Metadata != nil {
 		data.Chart = &ReleaseSummaryChart{
 			Name:       rls.Chart.Metadata.Name,
@@ -172,12 +173,15 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		data.ArchiveResources = rls.Info.Resources
 	}
 
+	if cache != nil {
+		return cloneRevisionData(data)
+	}
+
 	return data, nil
 }
 
-func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision, snapshot *ordinarySnapshot) (helmrel.Accessor, error) {
+func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision) (helmrel.Accessor, error) {
 	data, err := s.LoadRevision(ctx, revision, LoadRevisionOptions{
-		ordinary:  snapshot,
 		Resources: true,
 		Config:    true,
 		Defaults:  true,
@@ -381,7 +385,6 @@ func (opts LoadRevisionOptions) selected(version int, status string) LoadRevisio
 
 	opts.CompareDeployed = false
 	opts.FullForVersions = nil
-	opts.ordinary = nil
 
 	return opts
 }

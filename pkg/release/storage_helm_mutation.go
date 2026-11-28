@@ -17,8 +17,11 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 	var result CheckMutationResult
 
 	err := s.withHistoryMetadata(name, func(metadata *historyMetadata) error {
-		if metadata != nil && !metadata.loaded {
-			metadata = nil
+		if metadata != nil {
+			metadata.readOnly = opts.ReadOnly
+			if !metadata.loaded {
+				metadata = nil
+			}
 		}
 
 		var err error

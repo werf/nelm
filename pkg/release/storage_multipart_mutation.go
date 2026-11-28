@@ -19,81 +19,17 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
-type ordinarySnapshot struct {
-	object  *storedObject
-	release *helmrelease.Release
-}
-
-func (s *ordinarySnapshot) capture(rls *helmrelease.Release, obj *storedObject) error {
-	persisted := *rls
-	if chart := rls.Chart; chart != nil {
-		c := *chart
-		c.Raw = nil
-		c.RuntimeFiles = nil
-		c.WerfDataFiles = nil
-		c.ExtraValues = nil
-		c.SecretsRuntimeData = nil
-		persisted.Chart = &c
-	}
-
-	if len(persisted.Config) == 0 {
-		persisted.Config = nil
-	}
-
-	if len(persisted.Hooks) == 0 {
-		persisted.Hooks = nil
-	}
-
-	if len(rls.Info.Resources) == 0 {
-		info := *rls.Info
-		info.Resources = nil
-		persisted.Info = &info
-	}
-
-	cloned, err := copyOrdinaryRelease(&persisted)
-	if err != nil {
-		return err
-	}
-
-	if cloned.Namespace == "" {
-		cloned.Namespace = obj.Namespace
-	}
-
-	cloned.Labels = maps.Clone(obj.Labels)
-	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-		cloned.Info.Annotations = maps.Clone(obj.Annotations)
-	}
-
-	s.object, s.release = obj, cloned
-
-	return nil
-}
-
-func (s *ordinarySnapshot) matches(obj *storedObject, kubernetes bool) bool {
-	if s == nil || s.object == nil || s.object.Key != obj.Key || s.object.Namespace != obj.Namespace {
-		return false
-	}
-
-	if kubernetes {
-		return s.object.UID != "" && s.object.ResourceVersion != "" && s.object.UID == obj.UID && s.object.ResourceVersion == obj.ResourceVersion
-	}
-
-	return bytes.Equal(s.object.Body, obj.Body) && maps.Equal(s.object.Labels, obj.Labels) && maps.Equal(s.object.Annotations, obj.Annotations)
-}
-
 type UpdateRevisionStateOptions struct {
 	DeployedAt time.Time
 	// Release supplies the desired lifecycle fields. The persisted snapshot supplies the payload.
 	Release helmrel.Accessor
 
-	ordinary        *ordinarySnapshot
 	updatedRevision *Revision
 }
 
 type revisionMetadataUpdate struct {
-	labels   map[string]string
-	ordinary *ordinarySnapshot
-	state    *RevisionState
+	labels map[string]string
+	state  *RevisionState
 }
 
 func (s *releaseStorage) FinalizeUninstall(ctx context.Context, name string) error {
@@ -133,10 +69,10 @@ func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revis
 
 	return s.withHistoryMetadata(revision.Name, func(metadata *historyMetadata) error {
 		if metadata == nil || !metadata.loaded {
-			return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{ordinary: opts.ordinary, state: &state}, nil)
+			return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{state: &state}, nil)
 		}
 
-		err := s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{ordinary: opts.ordinary, state: &state}, metadata)
+		err := s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{state: &state}, metadata)
 		if err != nil {
 			metadata.recordUnconfirmedMutation(err)
 
@@ -206,6 +142,7 @@ func (s *releaseStorage) finalizeUninstall(ctx context.Context, name string, met
 
 		if metadata != nil {
 			metadata.deleteRevision(namespace, version)
+			s.forgetRevisionCache(namespace, name, version)
 		}
 	}
 
@@ -260,6 +197,7 @@ func (s *releaseStorage) cleanOldGenerations(ctx context.Context, b *kubeStorage
 
 		next, err := b.changeMultipartState(ctx, current, state)
 		if err != nil {
+			metadata.recordUnconfirmedMutation(unresolvedHistoryWrite(err))
 			return err
 		}
 
@@ -607,24 +545,19 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		}
 	}
 
-	if snapshot := update.ordinary; snapshot.matches(head, kubernetes) {
-		head = snapshot.object
-		copied := *snapshot.release
-		info := *copied.Info
+	var predecessorDigest string
+
+	cache := s.revisionCache(namespace, revision.Name, revision.Version, kubernetes)
+
+	head, rls, predecessorDigest, err = s.loadOrdinaryRevision(ctx, head, cache)
+	if err != nil {
+		return err
+	}
+
+	if cache != nil {
+		copied, info := *rls, *rls.Info
 		copied.Info = &info
 		rls = &copied
-	} else {
-		if kubernetes && head.Body == nil {
-			head, err = s.backend.get(ctx, namespace, key)
-			if err != nil {
-				return err
-			}
-		}
-
-		rls, err = decodeStoredObject(head)
-		if err != nil {
-			return err
-		}
 	}
 
 	if rls.Manifest == multipartManifest {
@@ -659,18 +592,12 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	}
 
 	submitted := next.Body
-	if err := s.updateOrdinaryRelease(ctx, rls, &next, head, metadata); err != nil {
+	if err := s.updateOrdinaryRelease(ctx, rls, &next, head, predecessorDigest, metadata); err != nil {
 		return err
 	}
 
-	if update.ordinary != nil && (!kubernetes || len(next.Body) <= multipartObjectLimit) && bytes.Equal(submitted, next.Body) {
-		rls.Labels = maps.Clone(next.Labels)
-		if next.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-			rls.Info.Annotations = maps.Clone(next.Annotations)
-		}
-
-		update.ordinary.object = &next
-		update.ordinary.release = rls
+	if cache != nil && len(next.Body) <= multipartObjectLimit && bytes.Equal(submitted, next.Body) {
+		rememberOrdinaryWrite(cache, &next, rls)
 	}
 
 	return nil
@@ -683,18 +610,4 @@ func (b *kubeStorageBackend) validateMultipartProjection(state *multipartState, 
 	}
 
 	return b.validateMultipartObject(stub)
-}
-
-func copyOrdinaryRelease(rls *helmrelease.Release) (*helmrelease.Release, error) {
-	acc, err := helmrel.NewAccessor(rls)
-	if err != nil {
-		return nil, fmt.Errorf("access ordinary release: %w", err)
-	}
-
-	cloned, err := acc.Copy()
-	if err != nil {
-		return nil, fmt.Errorf("copy ordinary release: %w", err)
-	}
-
-	return cloned.Releaser().(*helmrelease.Release), nil
 }

@@ -13,6 +13,7 @@ type historyMetadata struct {
 	objects     []*storedObject
 	orphans     []*storedObject
 	loaded      bool
+	readOnly    bool
 	readErr     error
 	mutationErr error
 }

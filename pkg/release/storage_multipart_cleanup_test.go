@@ -420,6 +420,7 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 
 					rel := newTestReleaseWithStatus("ordinary", 1, helmstatus.StatusDeployed)
 					rel.Config = map[string]any{"exact": json.Number("9007199254740993")}
+					s.storage.enableRevisionSnapshot(rel.Name)
 					h, err := BuildHistory(ctx, rel.Name, storage)
 					require.NoError(t, err)
 
@@ -436,6 +437,14 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 					require.NoError(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)))
 
 					if operation != "create" {
+						newCommand := newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit)
+						newCommand.enableRevisionSnapshot(rel.Name)
+
+						storage = newCommand
+						if adapter == "embedded" {
+							storage = struct{ ReleaseStorager }{ReleaseStorager: storage}
+						}
+
 						h, err = BuildHistory(ctx, rel.Name, storage)
 						require.NoError(t, err)
 

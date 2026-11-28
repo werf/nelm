@@ -269,12 +269,12 @@ func TestHistoryPersistedSnapshot(t *testing.T) {
 		rel.Config = map[string]any{}
 		rel.Hooks = []*helmrelease.Hook{}
 		rel.Info.Resources = map[string][]runtime.Object{}
+		storage.enableRevisionSnapshot(rel.Name)
 		h, err := BuildHistory(ctx, rel.Name, struct{ ReleaseStorager }{ReleaseStorager: storage})
 		require.NoError(t, err)
 		require.NoError(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)))
-		require.NotNil(t, h.ordinary[1].object)
 
-		cold, err := BuildHistory(ctx, rel.Name, storage)
+		cold, err := BuildHistory(ctx, rel.Name, newReleaseStorage(storage.namespace, storage.backend, storage.historyLimit))
 		require.NoError(t, err)
 		want, err := cold.Release(ctx, 1)
 		require.NoError(t, err)

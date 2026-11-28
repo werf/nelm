@@ -60,8 +60,6 @@ type LoadRevisionOptions struct {
 	// FullForVersions loads all groups for selected revisions needed for rollback or export.
 	FullForVersions []int
 	Resources       bool
-
-	ordinary *ordinarySnapshot
 }
 
 // RevisionData is a read projection. Loaded distinguishes unrequested groups from empty ones;

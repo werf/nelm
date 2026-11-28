@@ -168,10 +168,8 @@ func (s *releaseStorage) GetRelease(ctx context.Context, name string, version in
 		return nil, errors.New("release name is required")
 	}
 
-	snapshot := storageHistoryCall(ctx, name, version).ordinary
-
 	if version != 0 {
-		return s.loadFullRevision(ctx, Revision{Name: name, Namespace: namespace, Version: version}, snapshot)
+		return s.loadFullRevision(ctx, Revision{Name: name, Namespace: namespace, Version: version})
 	}
 
 	// A concurrent install may prune the latest revision before it is read.
@@ -190,7 +188,7 @@ func (s *releaseStorage) GetRelease(ctx context.Context, name string, version in
 			return nil, deletingRevisionError(revision)
 		}
 
-		rel, err := s.loadFullRevision(ctx, revision, snapshot)
+		rel, err := s.loadFullRevision(ctx, revision)
 
 		if err == nil || !errors.Is(err, ErrReleaseNotFound) || attempt > 0 {
 			return rel, err
@@ -569,7 +567,7 @@ func (s *releaseStorage) update(ctx context.Context, rel helmrel.Accessor, metad
 		}
 	}
 
-	return s.updateOrdinaryRelease(ctx, rls, obj, nil, metadata)
+	return s.updateOrdinaryRelease(ctx, rls, obj, nil, "", metadata)
 }
 
 func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
@@ -654,8 +652,7 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		}
 	}
 
-	call := storageHistoryCall(ctx, rls.Name, rls.Version)
-	rescueUID := call.rescueUID
+	rescueUID := storageRescueUID(ctx, rls.Name, rls.Version)
 
 	pinnedVersion := 0
 
@@ -724,8 +721,8 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 
 		metadata.recordRevision(obj, nil)
 
-		if snapshot := call.ordinary; snapshot != nil && bytes.Equal(obj.Body, submitted) {
-			if err := snapshot.capture(rls, obj); err != nil {
+		if metadata.loaded && bytes.Equal(obj.Body, submitted) {
+			if err := s.rememberOrdinaryCreate(obj, rls); err != nil {
 				return err
 			}
 		}
@@ -866,7 +863,7 @@ func (s *releaseStorage) revisionSnapshot(ctx context.Context, name string, with
 	return objects, orphans, nil
 }
 
-func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject, metadata *historyMetadata) error {
+func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject, predecessorDigest string, metadata *historyMetadata) error {
 	if err := s.backend.validate(obj); err != nil {
 		return fmt.Errorf("validate release object %q: %w", obj.Key, err)
 	}
@@ -883,11 +880,15 @@ func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 			}
 		}
 
+		if predecessorDigest == "" {
+			predecessorDigest = fmt.Sprintf("%x", sha256.Sum256(predecessor.Body))
+		}
+
 		state := newMultipartState(rls)
 		state.Predecessor = &multipartPredecessor{
 			UID:             predecessor.UID,
 			ResourceVersion: predecessor.ResourceVersion,
-			SHA256:          fmt.Sprintf("%x", sha256.Sum256(predecessor.Body)),
+			SHA256:          predecessorDigest,
 		}
 
 		head, index, err := backend.updateMultipart(ctx, rls, obj, nil, state)
@@ -897,6 +898,7 @@ func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 
 		if metadata != nil {
 			metadata.recordRevision(head, index)
+			rememberMultipartWrite(s.revisionCache(obj.Namespace, rls.Name, rls.Version, false), head, index)
 		}
 
 		return nil

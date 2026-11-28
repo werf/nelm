@@ -33,8 +33,6 @@ type UpdateReleaseStateOptions struct {
 
 type History struct {
 	mutationErr error
-	ordinary    map[int]ordinarySnapshot
-	readOnly    bool
 	releaseName string
 	rescueUID   string
 	revisions   []Revision
@@ -56,7 +54,6 @@ func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) 
 		h.revisions = slices.DeleteFunc(h.revisions, func(r Revision) bool { return r.Version == result.IgnoredRevision })
 	}
 
-	h.readOnly = opts.ReadOnly
 	h.rescueUID = result.rescueUID
 
 	return result.RecoverySource, nil
@@ -75,9 +72,7 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	rel.SetLastDeployed(now)
 
 	// A failed plan cancels ctx but must still record the revision.
-	snapshot := &ordinarySnapshot{}
-
-	writeCtx := context.WithValue(context.WithoutCancel(ctx), historyCallKey{name: rel.Name(), version: rel.Version()}, historyCall{ordinary: snapshot, rescueUID: h.rescueUID})
+	writeCtx := context.WithValue(context.WithoutCancel(ctx), historyCallKey{name: rel.Name(), version: rel.Version()}, h.rescueUID)
 	previous := h.revisions
 	createErr := h.storage.Create(writeCtx, rel)
 
@@ -97,10 +92,6 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	if refreshErr != nil {
 		h.mutationErr = refreshErr
 		return fmt.Errorf("refresh release history: %w", refreshErr)
-	}
-
-	if snapshot.object != nil {
-		h.ordinary[rel.Version()] = *snapshot
 	}
 
 	if _, found := lo.Find(h.revisions, func(r Revision) bool { return r.Version == rel.Version() }); !found {
@@ -125,7 +116,6 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 		return nil
 	}
 
-	delete(h.ordinary, revision)
 	h.revisions = slices.Delete(h.revisions, i, i+1)
 
 	return nil
@@ -185,30 +175,19 @@ func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions
 }
 
 func (h *History) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
-	opts.ordinary = h.readSnapshot(revision.Version)
-
 	data, err := h.storage.LoadRevision(ctx, revision, opts)
 	if err != nil {
 		return nil, fmt.Errorf("load revision data: %w", err)
 	}
 
-	h.rememberReadSnapshot(data.Revision.Version, opts.ordinary)
-
 	return data, nil
 }
 
 func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, error) {
-	snapshot := h.readSnapshot(version)
-	if snapshot != nil {
-		ctx = context.WithValue(ctx, historyCallKey{name: h.releaseName, version: version}, historyCall{ordinary: snapshot})
-	}
-
 	rel, err := h.storage.GetRelease(ctx, h.releaseName, version)
 	if err != nil {
 		return nil, fmt.Errorf("get release %q (revision: %d): %w", h.releaseName, version, err)
 	}
-
-	h.rememberReadSnapshot(rel.Version(), snapshot)
 
 	return rel, nil
 }
@@ -259,11 +238,9 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	snapshot := h.ordinary[revision.Version]
-
 	var stored Revision
 
-	update := UpdateRevisionStateOptions{Release: opts.Release, ordinary: &snapshot, updatedRevision: &stored}
+	update := UpdateRevisionStateOptions{Release: opts.Release, updatedRevision: &stored}
 	if !opts.KeepDeployedTimestamps {
 		update.DeployedAt = time.Now()
 	}
@@ -274,12 +251,6 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 		}
 
 		return fmt.Errorf("update release state: %w", err)
-	}
-
-	if stored.Multipart {
-		delete(h.ordinary, revision.Version)
-	} else if snapshot.object != nil {
-		h.ordinary[revision.Version] = snapshot
 	}
 
 	for i := range h.revisions {
@@ -306,23 +277,6 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 	return fmt.Errorf("revision %d not found in release history", revision.Version)
 }
 
-func (h *History) readSnapshot(version int) *ordinarySnapshot {
-	h.updateLock.Lock()
-	defer h.updateLock.Unlock()
-
-	if h.readOnly {
-		return nil
-	}
-
-	if version == 0 && len(h.revisions) > 0 {
-		version = h.revisions[len(h.revisions)-1].Version
-	}
-
-	snapshot := h.ordinary[version]
-
-	return &snapshot
-}
-
 func (h *History) refresh(ctx context.Context) error {
 	revisions, err := h.storage.Revisions(ctx, h.releaseName)
 	if err != nil {
@@ -341,38 +295,14 @@ func (h *History) refresh(ctx context.Context) error {
 	}
 
 	h.revisions = revisions
-	if len(h.ordinary) > 0 {
-		active := lo.SliceToMap(revisions, func(r Revision) (int, bool) { return r.Version, true })
-		for version := range h.ordinary {
-			if !active[version] {
-				delete(h.ordinary, version)
-			}
-		}
-	}
 
 	return nil
-}
-
-func (h *History) rememberReadSnapshot(version int, snapshot *ordinarySnapshot) {
-	if snapshot == nil || snapshot.object == nil || snapshot.release.Version != version {
-		return
-	}
-
-	h.updateLock.Lock()
-	defer h.updateLock.Unlock()
-
-	h.ordinary[version] = *snapshot
 }
 
 // The key scopes a History call to one revision as it passes through storage decorators.
 type historyCallKey struct {
 	name    string
 	version int
-}
-
-type historyCall struct {
-	ordinary  *ordinarySnapshot
-	rescueUID string
 }
 
 type CheckMutationResult struct {
@@ -389,7 +319,7 @@ type CheckMutationOptions struct {
 }
 
 func BuildHistory(ctx context.Context, releaseName string, historyStorage ReleaseStorager) (*History, error) {
-	h := &History{ordinary: map[int]ordinarySnapshot{}, releaseName: releaseName, storage: historyStorage}
+	h := &History{releaseName: releaseName, storage: historyStorage}
 
 	err := h.refresh(ctx)
 	if err != nil {
@@ -399,10 +329,9 @@ func BuildHistory(ctx context.Context, releaseName string, historyStorage Releas
 	return h, nil
 }
 
-func storageHistoryCall(ctx context.Context, name string, version int) historyCall {
-	call, _ := ctx.Value(historyCallKey{name: name, version: version}).(historyCall)
-
-	return call
+func storageRescueUID(ctx context.Context, name string, version int) string {
+	uid, _ := ctx.Value(historyCallKey{name: name, version: version}).(string)
+	return uid
 }
 
 func sameRevisionMetadata(a, b Revision) bool {
