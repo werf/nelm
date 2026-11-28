@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -111,6 +112,7 @@ func TestMultipartCleanupFencesAnUncertainPublication(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
 			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, multipartTestRelease(t, 2))))
 
 			var delayed *storedObject
 
@@ -129,16 +131,101 @@ func TestMultipartCleanupFencesAnUncertainPublication(t *testing.T) {
 			before, err := s.storage.GetRelease(ctx, rel.Name, 1)
 			require.NoError(t, err)
 			s.client.ClearActions()
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmstatus.StatusDeployed))))
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 3, helmstatus.StatusDeployed))))
 			assert.Equal(t, 1, countActions(s.client.Actions(), "update"))
 			require.True(t, apierrors.IsConflict(s.backend.update(ctx, delayed)))
 			after, err := s.storage.GetRelease(ctx, rel.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, before.Config(), after.Config())
 			s.client.ClearActions()
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 3, helmstatus.StatusDeployed))))
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 4, helmstatus.StatusDeployed))))
 			assert.Zero(t, countActions(s.client.Actions(), "update"))
 		})
+	}
+}
+
+func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, scenario := range []string{"complete", "over-limit", "failed-page"} {
+			t.Run(string(kind)+"/"+scenario, func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+
+				var heads []*storedObject
+				for version := 1; version <= 2; version++ {
+					rel := multipartTestRelease(t, version)
+					require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+					head, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rel.Name, version))
+					require.NoError(t, err)
+
+					heads = append(heads, head)
+				}
+
+				objects, orphans, err := s.storage.revisionSnapshot(ctx, "multipart", false)
+				require.NoError(t, err)
+				require.Len(t, objects, 2)
+				require.Empty(t, orphans)
+
+				const staleKey = "nelm.release.v1.multipart.v1.config.stale.part-0"
+				require.NoError(t, s.backend.create(ctx, &storedObject{
+					Namespace: testNamespace, Key: staleKey, DataKey: multipartChunkKey, Body: []byte("stale"), Binary: true,
+					Labels: map[string]string{storageLabelOwner: multipartOwner, storageLabelName: "multipart", storageLabelVersion: "1", multipartRoleLabel: "part", multipartGroupLabel: "config", multipartGenerationLabel: "stale"},
+				}))
+
+				client := paginateTestMultipartListing(t, s, heads)
+				if scenario == "failed-page" {
+					delete(client.pages, "next")
+				}
+
+				if scenario == "over-limit" {
+					ignored := metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
+						storageLabelOwner: multipartOwner, storageLabelName: "multipart", storageLabelVersion: "3",
+					}}}
+					for _, token := range []string{"", "next"} {
+						page := client.pages[token]
+						page.Items = slices.DeleteFunc(page.Items, func(item metav1.PartialObjectMetadata) bool { return item.Labels[storageLabelOwner] != multipartOwner })
+						page.Items = append(page.Items, slices.Repeat([]metav1.PartialObjectMetadata{ignored}, kubeStoragePageSize-len(page.Items))...)
+					}
+
+					client.pages["next"].Continue = "over-limit"
+					client.pages["over-limit"] = &metav1.PartialObjectMetadataList{Items: []metav1.PartialObjectMetadata{ignored}}
+				}
+
+				s.client.ClearActions()
+
+				err = s.storage.cleanOldGenerations(ctx, s.backend, &historyMetadata{name: "multipart", objects: objects}, "")
+				if scenario == "failed-page" {
+					require.ErrorContains(t, err, `unexpected continue token "next"`)
+					assert.Zero(t, countActions(s.client.Actions(), "update"))
+					assert.Zero(t, countActions(s.client.Actions(), "delete"))
+					_, err = s.backend.getObjectMetadata(ctx, testNamespace, staleKey)
+					require.NoError(t, err)
+				} else {
+					require.NoError(t, err)
+					assert.Equal(t, 1, countActions(s.client.Actions(), "update"))
+					assert.Equal(t, 1, countActions(s.client.Actions(), "delete"))
+					_, err = s.backend.getObjectMetadata(ctx, testNamespace, staleKey)
+					require.ErrorIs(t, err, ErrReleaseNotFound)
+				}
+
+				var releaseWide, scoped int
+				for _, request := range client.requests {
+					if strings.Contains(request.LabelSelector, storageLabelVersion+"=") {
+						scoped++
+					} else {
+						releaseWide++
+					}
+				}
+
+				if scenario == "over-limit" {
+					assert.Equal(t, 3, releaseWide)
+					assert.Equal(t, 6, scoped)
+				} else {
+					assert.Equal(t, 2, releaseWide)
+					assert.Zero(t, scoped)
+				}
+			})
+		}
 	}
 }
 

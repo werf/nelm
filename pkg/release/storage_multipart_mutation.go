@@ -149,65 +149,186 @@ func (s *releaseStorage) finalizeUninstall(ctx context.Context, name string, met
 	return nil
 }
 
+const multipartCleanupObjectLimit = 2 * kubeStoragePageSize
+
+var errMultipartCleanupLimit = errors.New("multipart cleanup metadata limit exceeded")
+
+type multipartCleanupRevision struct {
+	state        *storedObject
+	stateMatches bool
+	parts        []multipartCleanupPart
+}
+
+type multipartCleanupPart struct {
+	key, uid, resourceVersion, group, generation string
+}
+
 func (s *releaseStorage) cleanOldGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, pinnedUID string) error {
+	batch, err := b.snapshotGenerationCleanup(ctx, s.namespace, metadata, pinnedUID)
+	if err != nil && !errors.Is(err, errMultipartCleanupLimit) {
+		return err
+	}
+
 	for _, obj := range metadata.objects {
-		if obj.head == nil || obj.UID == pinnedUID || obj.Labels[multipartPhaseLabel] != multipartPhasePublished {
+		if !canCleanMultipartGenerations(obj, pinnedUID) {
 			continue
 		}
 
-		version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
+		versionLabel := obj.Labels[storageLabelVersion]
+
+		version, err := strconv.Atoi(versionLabel)
 		if err != nil {
 			return fmt.Errorf("read multipart revision: %w", err)
 		}
 
-		parts, err := b.snapshotMultipartParts(ctx, obj.Namespace, obj.Labels[storageLabelName], version, obj)
-		if err != nil {
-			return err
+		var parts []multipartCleanupPart
+		if batch != nil {
+			parts = batch[versionLabel].parts
+			delete(batch, versionLabel)
+		} else {
+			objects, err := b.snapshotMultipartParts(ctx, obj.Namespace, obj.Labels[storageLabelName], version, obj)
+			if err != nil {
+				return err
+			}
+
+			parts = make([]multipartCleanupPart, 0, len(objects))
+			for _, part := range objects {
+				parts = append(parts, cleanupPartIdentity(part))
+			}
 		}
 
 		if len(parts) == 0 {
 			continue
 		}
 
-		revision := Revision{Name: metadata.name, Namespace: obj.Namespace, Version: version}
-		cache := s.revisionCache(obj.Namespace, metadata.name, version, false)
-
-		current, state, err := b.loadLinkedMultipartState(ctx, obj.head, revision, obj, cache)
-		if err != nil {
+		if err := s.cleanRevisionGenerations(ctx, b, metadata, obj, version, parts); err != nil {
 			return err
 		}
+	}
 
-		if state == nil || !cachedObjectMatches(current, obj) {
-			return fmt.Errorf("multipart state %q changed during cleanup", obj.Key)
-		}
+	return nil
+}
 
-		var stale []*storedObject
-		for _, part := range parts {
-			if state.Groups[part.Labels[multipartGroupLabel]].Generation != part.Labels[multipartGenerationLabel] {
-				stale = append(stale, part)
-			}
-		}
+func canCleanMultipartGenerations(obj *storedObject, pinnedUID string) bool {
+	return obj.head != nil && obj.UID != pinnedUID && obj.Labels[multipartPhaseLabel] == multipartPhasePublished
+}
 
-		if len(stale) == 0 {
+func cleanupPartIdentity(obj *storedObject) multipartCleanupPart {
+	return multipartCleanupPart{
+		key: obj.Key, uid: obj.UID, resourceVersion: obj.ResourceVersion,
+		group: obj.Labels[multipartGroupLabel], generation: obj.Labels[multipartGenerationLabel],
+	}
+}
+
+func (b *kubeStorageBackend) snapshotGenerationCleanup(ctx context.Context, namespace string, metadata *historyMetadata, pinnedUID string) (map[string]*multipartCleanupRevision, error) {
+	batch := make(map[string]*multipartCleanupRevision)
+	for _, obj := range metadata.objects {
+		if !canCleanMultipartGenerations(obj, pinnedUID) {
 			continue
 		}
 
-		// A timed-out publication may still commit against this version. Fence it before removing its parts.
-		current, state = mutableMultipartState(current, state)
+		if len(batch) == multipartCleanupObjectLimit {
+			return nil, errMultipartCleanupLimit
+		}
 
-		next, err := b.changeMultipartState(ctx, current, state)
+		batch[obj.Labels[storageLabelVersion]] = &multipartCleanupRevision{state: obj}
+	}
+
+	if len(batch) == 0 {
+		return batch, nil
+	}
+
+	selector := labels.Set{storageLabelOwner: multipartOwner, storageLabelName: metadata.name}.AsSelector().String()
+
+	seen := 0
+	if err := b.listMetadataPages(ctx, namespace, selector, func(obj *storedObject) error {
+		seen++
+		// Even ineligible objects count: do not scan unbounded pages before falling back.
+		if seen > multipartCleanupObjectLimit {
+			return errMultipartCleanupLimit
+		}
+
+		version := obj.Labels[storageLabelVersion]
+
+		entry, eligible := batch[version]
+		if !eligible {
+			return nil
+		}
+
+		obj.Annotations = nil
+
+		revision, isState, err := multipartObjectRevision(obj)
 		if err != nil {
-			metadata.recordUnconfirmedMutation(unresolvedHistoryWrite(err))
 			return err
 		}
 
-		metadata.recordRevision(obj.head, next)
-		rememberMultipartWrite(cache, obj.head, next)
+		if revision.Version == 0 {
+			return nil
+		}
 
-		for _, part := range stale {
-			if err := b.deleteMultipartObject(ctx, part); err != nil {
-				return err
-			}
+		if isState {
+			entry.stateMatches = sameHistoryObject(obj, entry.state)
+		} else {
+			entry.parts = append(entry.parts, cleanupPartIdentity(obj))
+		}
+
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	for _, entry := range batch {
+		if !entry.stateMatches {
+			return nil, fmt.Errorf("multipart state %q changed since the history was read; retry the command", entry.state.Key)
+		}
+	}
+
+	return batch, nil
+}
+
+func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, obj *storedObject, version int, parts []multipartCleanupPart) error {
+	revision := Revision{Name: metadata.name, Namespace: obj.Namespace, Version: version}
+	cache := s.revisionCache(obj.Namespace, metadata.name, version, false)
+
+	current, state, err := b.loadLinkedMultipartState(ctx, obj.head, revision, obj, cache)
+	if err != nil {
+		return err
+	}
+
+	if state == nil || !cachedObjectMatches(current, obj) {
+		return fmt.Errorf("multipart state %q changed during cleanup", obj.Key)
+	}
+
+	var stale []multipartCleanupPart
+	for _, part := range parts {
+		if state.Groups[part.group].Generation != part.generation {
+			stale = append(stale, part)
+		}
+	}
+
+	if len(stale) == 0 {
+		return nil
+	}
+
+	// A timed-out publication may still commit against this version. Fence it before removing its parts.
+	current, state = mutableMultipartState(current, state)
+
+	next, err := b.changeMultipartState(ctx, current, state)
+	if err != nil {
+		metadata.recordUnconfirmedMutation(unresolvedHistoryWrite(err))
+		return err
+	}
+
+	metadata.recordRevision(obj.head, next)
+	rememberMultipartWrite(cache, obj.head, next)
+
+	for _, part := range stale {
+		partObject := &storedObject{
+			Key: part.key, Namespace: obj.Namespace, UID: part.uid, ResourceVersion: part.resourceVersion,
+			Labels: map[string]string{storageLabelName: revision.Name, storageLabelVersion: obj.Labels[storageLabelVersion]},
+		}
+		if err := b.deleteMultipartObject(ctx, partObject); err != nil {
+			return err
 		}
 	}
 
