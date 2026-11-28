@@ -30,6 +30,8 @@ type UpdateReleaseStateOptions struct {
 }
 
 type History struct {
+	mutationErr error
+	metadata    historyMetadata
 	ordinary    map[int]ordinarySnapshot
 	readOnly    bool
 	releaseName string
@@ -43,6 +45,8 @@ type History struct {
 func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) (helmrel.Accessor, error) {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
+
+	ctx, _ = h.metadataContext(ctx)
 
 	result, err := h.storage.CheckMutation(ctx, h.releaseName, opts)
 	if err != nil {
@@ -63,6 +67,10 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
+	if h.mutationErr != nil {
+		return fmt.Errorf("cannot create another revision after a storage error; retry the command: %w", h.mutationErr)
+	}
+
 	now := time.Now()
 	rel.SetFirstDeployed(now)
 	rel.SetLastDeployed(now)
@@ -71,16 +79,30 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	snapshot := &ordinarySnapshot{}
 
 	writeCtx := context.WithValue(context.WithoutCancel(ctx), historyCallKey{name: rel.Name(), version: rel.Version()}, historyCall{ordinary: snapshot, rescueUID: h.rescueUID})
-	if err := h.storage.Create(writeCtx, rel); err != nil {
-		return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), err)
+	writeCtx, call := h.metadataContext(writeCtx)
+
+	createErr := h.storage.Create(writeCtx, rel)
+	if call.used {
+		h.mutationErr = createErr
+		if err := h.applyMetadata(); err != nil {
+			h.mutationErr = errors.Join(createErr, err)
+		}
+
+		if h.mutationErr != nil {
+			return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), h.mutationErr)
+		}
+	} else {
+		if createErr != nil {
+			return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), createErr)
+		}
+
+		if err := h.refresh(writeCtx); err != nil {
+			return fmt.Errorf("refresh release history: %w", err)
+		}
 	}
 
 	if snapshot.object != nil {
 		h.ordinary[rel.Version()] = *snapshot
-	}
-
-	if err := h.refresh(context.WithoutCancel(ctx)); err != nil {
-		return fmt.Errorf("refresh release history: %w", err)
 	}
 
 	if _, found := lo.Find(h.revisions, func(r Revision) bool { return r.Version == rel.Version() }); !found {
@@ -94,8 +116,13 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
+	ctx, call := h.metadataContext(ctx)
 	if err := h.storage.Delete(ctx, name, revision); err != nil {
 		return fmt.Errorf("uninstall release %q (revision: %d): %w", name, revision, err)
+	}
+
+	if call.used {
+		return h.applyMetadata()
 	}
 
 	_, i, found := lo.FindIndexOf(h.revisions, func(existing Revision) bool {
@@ -246,12 +273,21 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 		update.DeployedAt = time.Now()
 	}
 
-	if err := h.storage.UpdateRevisionState(context.WithoutCancel(ctx), revision, state, update); err != nil {
+	writeCtx, call := h.metadataContext(context.WithoutCancel(ctx))
+	if err := h.storage.UpdateRevisionState(writeCtx, revision, state, update); err != nil {
+		if call.used && h.mutationErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
+			h.mutationErr = err
+		}
+
 		return fmt.Errorf("update release state: %w", err)
 	}
 
 	if snapshot.object != nil {
 		h.ordinary[revision.Version] = snapshot
+	}
+
+	if call.used {
+		return h.applyMetadata()
 	}
 
 	for i := range h.revisions {
@@ -340,7 +376,9 @@ type CheckMutationOptions struct {
 }
 
 func BuildHistory(ctx context.Context, releaseName string, historyStorage ReleaseStorager) (*History, error) {
-	h := &History{ordinary: map[int]ordinarySnapshot{}, releaseName: releaseName, storage: historyStorage}
+	h := &History{metadata: historyMetadata{name: releaseName}, ordinary: map[int]ordinarySnapshot{}, releaseName: releaseName, storage: historyStorage}
+
+	ctx, _ = h.metadataContext(ctx)
 
 	err := h.refresh(ctx)
 	if err != nil {

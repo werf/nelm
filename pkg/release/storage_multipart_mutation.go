@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -122,7 +123,7 @@ func (s *releaseStorage) FinalizeUninstall(ctx context.Context, name string) err
 	}
 
 	for version := range versions {
-		if err := b.deleteRevision(ctx, namespace, name, version, true); err != nil {
+		if err := b.deleteRevision(ctx, namespace, name, version, true, nil); err != nil {
 			return err
 		}
 	}
@@ -158,8 +159,8 @@ func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revis
 	return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{ordinary: opts.ordinary, state: &state})
 }
 
-func (b *kubeStorageBackend) cleanOldGenerations(ctx context.Context, objects []*storedObject, pinnedUID string) error {
-	for _, obj := range objects {
+func (b *kubeStorageBackend) cleanOldGenerations(ctx context.Context, metadata *historyMetadata, pinnedUID string) error {
+	for _, obj := range metadata.objects {
 		if obj.head == nil || obj.UID == pinnedUID || obj.Labels[multipartPhaseLabel] != multipartPhasePublished {
 			continue
 		}
@@ -169,7 +170,7 @@ func (b *kubeStorageBackend) cleanOldGenerations(ctx context.Context, objects []
 			return fmt.Errorf("read multipart revision: %w", err)
 		}
 
-		parts, err := b.snapshotMultipartParts(ctx, &multipartState{Name: obj.Labels[storageLabelName], Revision: version}, obj.Namespace)
+		parts, err := b.snapshotMultipartParts(ctx, obj.Namespace, obj.Labels[storageLabelName], version, obj)
 		if err != nil {
 			return err
 		}
@@ -204,9 +205,12 @@ func (b *kubeStorageBackend) cleanOldGenerations(ctx context.Context, objects []
 		}
 
 		// A timed-out publication may still commit against this version. Fence it before removing its parts.
-		if _, err := b.changeMultipartState(ctx, current, state); err != nil {
+		next, err := b.changeMultipartState(ctx, current, state)
+		if err != nil {
 			return err
 		}
+
+		metadata.recordRevision(version, obj.head, next)
 
 		for _, part := range stale {
 			if err := b.deleteMultipartObject(ctx, part); err != nil {
@@ -218,14 +222,27 @@ func (b *kubeStorageBackend) cleanOldGenerations(ctx context.Context, objects []
 	return nil
 }
 
-func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name string, version int, headlessOnly bool) error {
+func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name string, version int, headlessOnly bool, metadata *historyMetadata) error {
 	if name == "" || version <= 0 {
 		return errors.New("release name and positive revision are required")
 	}
 
-	head, err := b.getObjectMetadata(ctx, namespace, storageKey(name, version))
-	if err != nil && !errors.Is(err, ErrReleaseNotFound) {
-		return err
+	var head, expectedState *storedObject
+	if metadata != nil {
+		head, expectedState = metadata.revisionObjects(namespace, version)
+	}
+
+	if head == nil {
+		var err error
+
+		head, err = b.getObjectMetadata(ctx, namespace, storageKey(name, version))
+		if err != nil && !errors.Is(err, ErrReleaseNotFound) {
+			return err
+		}
+
+		if metadata != nil && head != nil {
+			return fmt.Errorf("release %q revision %d gained a head since the history was read; retry the command", name, version)
+		}
 	}
 
 	if head != nil {
@@ -263,6 +280,10 @@ func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name
 		} else {
 			parts = append(parts, obj)
 		}
+	}
+
+	if metadata != nil && !sameHistoryObject(state, expectedState) {
+		return fmt.Errorf("state of release %q revision %d changed since the history was read; retry the command", name, version)
 	}
 
 	if head == nil && state == nil && len(parts) == 0 {
@@ -310,19 +331,32 @@ func (b *kubeStorageBackend) multipartMetadata(ctx context.Context, namespace, n
 	return objects, nil
 }
 
-func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, orphans, objects []*storedObject, protected map[int]bool) error {
-	heads := make(map[string]*storedObject, len(objects))
-	for _, obj := range objects {
-		heads[obj.Key] = obj
-	}
+func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *historyMetadata, protected map[int]bool, pinnedUID string) error {
+	for _, obj := range slices.Clone(metadata.orphans) {
+		if obj.UID == pinnedUID {
+			continue
+		}
 
-	for _, obj := range orphans {
 		revision, _, err := multipartObjectRevision(obj)
 		if err != nil {
 			return err
 		}
 
-		if head := heads[storageKey(revision.Name, revision.Version)]; head != nil {
+		key := storageKey(revision.Name, revision.Version)
+
+		head, _ := metadata.revisionObjects(obj.Namespace, revision.Version)
+		if metadata.storage != nil {
+			current, err := b.getObjectMetadata(ctx, obj.Namespace, key)
+			if err != nil && !errors.Is(err, ErrReleaseNotFound) {
+				return err
+			}
+
+			if !sameHistoryObject(current, head) {
+				return fmt.Errorf("head %q changed since the history was read; retry the command", key)
+			}
+		}
+
+		if head != nil {
 			current, err := b.get(ctx, obj.Namespace, obj.Key)
 			if err != nil {
 				return err
@@ -345,7 +379,7 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, orphans, ob
 			}
 		}
 
-		parts, err := b.snapshotMultipartParts(ctx, &multipartState{Name: revision.Name, Revision: revision.Version}, obj.Namespace)
+		parts, err := b.snapshotMultipartParts(ctx, obj.Namespace, revision.Name, revision.Version, obj)
 		if err != nil {
 			return err
 		}
@@ -359,27 +393,42 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, orphans, ob
 		if err := b.deleteMultipartObject(ctx, obj); err != nil {
 			return err
 		}
+
+		metadata.removeOrphan(obj)
 	}
 
 	return nil
 }
 
-func (b *kubeStorageBackend) snapshotMultipartParts(ctx context.Context, state *multipartState, namespace string) ([]*storedObject, error) {
-	objects, err := b.multipartMetadata(ctx, namespace, state.Name, state.Revision)
+func (b *kubeStorageBackend) snapshotMultipartParts(ctx context.Context, namespace, name string, version int, state *storedObject) ([]*storedObject, error) {
+	objects, err := b.multipartMetadata(ctx, namespace, name, version)
 	if err != nil {
 		return nil, err
 	}
 
-	var parts []*storedObject
+	var (
+		parts       []*storedObject
+		listedState *storedObject
+	)
 	for _, obj := range objects {
 		revision, isState, err := multipartObjectRevision(obj)
 		if err != nil {
 			return nil, err
 		}
 
-		if !isState && revision.Version == state.Revision {
+		if revision.Version != version {
+			continue
+		}
+
+		if isState {
+			listedState = obj
+		} else {
 			parts = append(parts, obj)
 		}
+	}
+
+	if state != nil && !sameHistoryObject(listedState, state) {
+		return nil, fmt.Errorf("multipart state %q changed since the history was read; retry the command", state.Key)
 	}
 
 	return parts, nil
@@ -398,6 +447,8 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	if revision.Namespace != namespace {
 		return fmt.Errorf("release namespace %q differs from storage namespace %q", revision.Namespace, namespace)
 	}
+
+	metadata := s.historyMetadata(ctx, revision.Name)
 
 	var (
 		head *storedObject
@@ -439,11 +490,16 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 
 			next, err := backend.changeMultipartState(ctx, obj, stored)
 			if err != nil {
-				return err
+				return unresolvedHistoryWrite(err)
 			}
 
-			if err := backend.syncMultipartStub(ctx, stored, next); err != nil {
-				return fmt.Errorf("release metadata was saved, but its Helm projection is incomplete: %w", err)
+			newHead, err := backend.syncMultipartStub(ctx, stored, next)
+			if err != nil {
+				return fmt.Errorf("%w: release metadata was saved, but its Helm projection is incomplete: %w", errUnconfirmedHistoryMutation, err)
+			}
+
+			if metadata != nil {
+				metadata.recordRevision(revision.Version, newHead, next)
 			}
 
 			return nil
@@ -518,7 +574,7 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	}
 
 	submitted := next.Body
-	if err := s.updateOrdinaryRelease(ctx, rls, &next, head); err != nil {
+	if err := s.updateOrdinaryRelease(ctx, rls, &next, head, metadata); err != nil {
 		return err
 	}
 

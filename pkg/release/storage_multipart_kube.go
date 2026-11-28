@@ -255,7 +255,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 	return &multipartWrite{object: nextObject, parts: parts, state: &next}, nil
 }
 
-func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multipartWrite, base *storedObject) error {
+func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multipartWrite, base *storedObject) (*storedObject, error) {
 	state, nextObject, parts := write.state, write.object, write.parts
 
 	if base == nil {
@@ -264,12 +264,12 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 
 		reservation, err := multipartStateObject(&preparing, nextObject)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		reservation.kubeMeta, reservation.UID, reservation.ResourceVersion = nil, "", ""
 		if err := b.writeMultipartObject(ctx, reservation, true); err != nil {
-			return err
+			return nil, unresolvedHistoryWrite(err)
 		}
 
 		nextObject.Labels = lo.Assign(reservation.kubeMeta.Labels, nextObject.Labels)
@@ -279,7 +279,7 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 
 	for _, part := range parts {
 		if err := b.writeMultipartObject(ctx, part, true); err != nil {
-			return err
+			return nil, fmt.Errorf("%w: %w", errUnconfirmedHistoryMutation, err)
 		}
 	}
 
@@ -289,62 +289,78 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 
 	nextObject.kubeMeta, nextObject.UID, nextObject.ResourceVersion = base.kubeMeta, base.UID, base.ResourceVersion
 	if err := b.writeMultipartObject(ctx, nextObject, false); err != nil {
-		return err
+		return nil, fmt.Errorf("%w: %w", errUnconfirmedHistoryMutation, err)
 	}
 
-	if err := b.syncMultipartStub(ctx, state, nextObject); err != nil {
-		return fmt.Errorf("multipart release %q revision %d was saved, but its Helm projection is incomplete: %w", state.Name, state.Revision, err)
+	head, err := b.syncMultipartStub(ctx, state, nextObject)
+	if err != nil {
+		return nil, fmt.Errorf("%w: multipart release %q revision %d was saved, but its Helm projection is incomplete: %w", errUnconfirmedHistoryMutation, state.Name, state.Revision, err)
 	}
 
-	return nil
+	return head, nil
 }
 
-func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multipartState, stateObj *storedObject) error {
+func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multipartState, stateObj *storedObject) (*storedObject, error) {
 	if state.Deleting {
-		return deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Multipart: true})
+		return nil, deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Multipart: true})
 	}
 
 	if state.Phase != multipartPhasePublished {
-		return ErrRevisionUnpublished
+		return nil, ErrRevisionUnpublished
 	}
 
 	stub, err := newMultipartStub(state, stateObj)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	head, err := b.get(ctx, stateObj.Namespace, stub.Key)
 	if errors.Is(err, ErrReleaseNotFound) {
-		return b.writeMultipartObject(ctx, stub, true)
+		if err := b.writeMultipartObject(ctx, stub, true); err != nil {
+			return nil, err
+		}
+
+		head = stub
+		if !linkedMultipartHead(head, stateObj) {
+			return nil, fmt.Errorf("stored Helm projection %q is not linked to its state", head.Key)
+		}
+
+		return head, nil
 	}
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if !linkedMultipartHead(head, stateObj) && !multipartMatchesPredecessor(head, state.Predecessor) {
-		return fmt.Errorf("conflicting real Helm release at %q; preserving both sources", head.Key)
+		return nil, fmt.Errorf("conflicting real Helm release at %q; preserving both sources", head.Key)
 	}
 
 	if bytes.Equal(head.Body, stub.Body) && reflect.DeepEqual(head.Labels, stub.Labels) && reflect.DeepEqual(head.Annotations, stub.Annotations) {
-		return nil
+		return head, nil
 	}
 
 	stub.kubeMeta, stub.UID, stub.ResourceVersion = head.kubeMeta, head.UID, head.ResourceVersion
 	if err := b.writeMultipartObject(ctx, stub, false); err != nil {
-		return fmt.Errorf("finalize Helm projection for instance %q: %w", head.UID, err)
+		return nil, fmt.Errorf("finalize Helm projection for instance %q: %w", head.UID, err)
 	}
 
-	return nil
+	if !linkedMultipartHead(stub, stateObj) {
+		return nil, fmt.Errorf("stored Helm projection %q is not linked to its state", stub.Key)
+	}
+
+	return stub, nil
 }
 
-func (b *kubeStorageBackend) updateMultipart(ctx context.Context, rls *helmrelease.Release, ordinary, base *storedObject, state *multipartState) error {
+func (b *kubeStorageBackend) updateMultipart(ctx context.Context, rls *helmrelease.Release, ordinary, base *storedObject, state *multipartState) (*storedObject, *storedObject, error) {
 	write, err := b.prepareMultipart(rls, ordinary, state)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 
-	return b.publishMultipart(ctx, write, base)
+	head, err := b.publishMultipart(ctx, write, base)
+
+	return head, write.object, err
 }
 
 func (b *kubeStorageBackend) validateMultipartObject(obj *storedObject) error {

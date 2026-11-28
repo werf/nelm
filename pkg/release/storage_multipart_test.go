@@ -431,7 +431,7 @@ func TestMultipartPublicationFailures(t *testing.T) {
 					assert.Equal(t, multipartPhasePreparing, state.Phase)
 					assert.Empty(t, state.Groups)
 
-					parts, err := s.backend.snapshotMultipartParts(ctx, state, testNamespace)
+					parts, err := s.backend.snapshotMultipartParts(ctx, testNamespace, state.Name, state.Revision, nil)
 					require.NoError(t, err)
 					assert.NotEmpty(t, parts, "unconfirmed publication retains all disputed data")
 				} else {
@@ -584,7 +584,7 @@ func TestMultipartStateUpdateAndUnchangedGroups(t *testing.T) {
 			assert.Equal(t, before.Groups["archive"], after.Groups["archive"])
 			assert.NotEqual(t, before.Groups["config"].Generation, after.Groups["config"].Generation)
 			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))))
-			parts, err := s.backend.snapshotMultipartParts(ctx, after, testNamespace)
+			parts, err := s.backend.snapshotMultipartParts(ctx, testNamespace, after.Name, after.Revision, nil)
 			require.NoError(t, err)
 
 			count := 0
@@ -598,7 +598,7 @@ func TestMultipartStateUpdateAndUnchangedGroups(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, rls.Config, got.Config())
 			require.NoError(t, s.storage.Delete(ctx, rls.Name, 1))
-			parts, err = s.backend.snapshotMultipartParts(ctx, after, testNamespace)
+			parts, err = s.backend.snapshotMultipartParts(ctx, testNamespace, after.Name, after.Revision, nil)
 			require.NoError(t, err)
 			assert.Empty(t, parts)
 		})

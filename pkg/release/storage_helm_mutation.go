@@ -21,9 +21,14 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 		return result, nil
 	}
 
-	objects, orphans, err := s.revisionSnapshot(ctx, name, true)
-	if err != nil {
-		return result, err
+	metadata := s.historyMetadata(ctx, name)
+	if metadata == nil {
+		objects, orphans, err := s.revisionSnapshot(ctx, name, true)
+		if err != nil {
+			return result, err
+		}
+
+		metadata = &historyMetadata{name: name, objects: objects, orphans: orphans}
 	}
 
 	sources := map[int]*storedObject{}
@@ -31,7 +36,7 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 
 	var latest, lastSuccess int
 
-	for _, obj := range append(objects, orphans...) {
+	for _, obj := range slices.Concat(metadata.objects, metadata.orphans) {
 		r, valid, err := logicalObjectRevision(obj)
 		if err != nil {
 			return result, err
@@ -86,10 +91,16 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 
 		body := head
 		if body.Body == nil {
+			var err error
+
 			body, err = b.get(ctx, head.Namespace, head.Key)
 			if err != nil {
 				return result, fmt.Errorf("inspect Helm rollback revision %d: %w", version-1, err)
 			}
+		}
+
+		if body.UID != head.UID || body.ResourceVersion != head.ResourceVersion {
+			return result, fmt.Errorf("helm rollback revision %d changed since the history was read; retry the command", version-1)
 		}
 
 		var diagnostic helmHeadDiagnostic
@@ -133,6 +144,8 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 			return result, fmt.Errorf("release %q has an interrupted Helm rollback followed by revision %d; use Nelm to roll back explicitly to revision %d", name, version, version-2)
 		}
 
+		var err error
+
 		result.RecoverySource, err = b.loadRecoverySource(ctx, sources[version-2])
 		if err != nil {
 			return result, fmt.Errorf("load multipart rollback source revision %d: %w", version-2, err)
@@ -152,6 +165,8 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 			if err := b.deleteMultipartObject(ctx, heads[latest]); err != nil {
 				return result, fmt.Errorf("remove interrupted Helm rollback revision %d: %w", latest, err)
 			}
+
+			metadata.objects = slices.DeleteFunc(metadata.objects, func(obj *storedObject) bool { return obj == heads[latest] })
 		}
 
 		result.IgnoredRevision = latest
