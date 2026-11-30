@@ -243,7 +243,7 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 							measurement.DeleteDuration, measurement.DeleteRequests = time.Since(start), requests.Load()
 							_, err = backend.get(ctx, namespace.Name, multipartStateName(rls.Name, 1))
 							require.ErrorIs(t, err, ErrReleaseNotFound)
-							parts, err := backend.snapshotMultipartParts(ctx, namespace.Name, stored.Name, stored.Revision, nil)
+							parts, err := backend.snapshotMultipartParts(ctx, namespace.Name, stored.Name, stored.Revision, nil, nil)
 							require.NoError(t, err)
 							assert.Empty(t, parts)
 

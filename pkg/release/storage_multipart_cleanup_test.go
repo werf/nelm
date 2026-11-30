@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -144,6 +145,59 @@ func TestMultipartCleanupFencesAnUncertainPublication(t *testing.T) {
 	}
 }
 
+func TestMultipartCreateDoesNotReadStateForCleanGenerations(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			s.client.ClearActions()
+
+			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
+
+			for _, action := range s.client.Actions() {
+				if get, ok := action.(k8stesting.GetAction); ok {
+					assert.NotEqual(t, multipartStateName(rel.Name, 1), get.GetName())
+				}
+			}
+		})
+	}
+}
+
+func TestMultipartCreateSharesCleanupInventory(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			name := multipartTestRelease(t, 2).Name
+			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, name, 1, helmstatus.StatusSuperseded)))
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, multipartTestRelease(t, 2))))
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, multipartTestRelease(t, 3))))
+			require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(name, 3)))
+
+			const staleKey = "nelm.release.v1.multipart.v2.config.stale.part-0"
+			require.NoError(t, s.backend.create(ctx, &storedObject{
+				Namespace: testNamespace, Key: staleKey, DataKey: multipartChunkKey, Body: []byte("stale"), Binary: true,
+				Labels: map[string]string{storageLabelOwner: multipartOwner, storageLabelName: name, storageLabelVersion: "2", multipartRoleLabel: "part", multipartGroupLabel: "config", multipartGenerationLabel: "stale"},
+			}))
+
+			s.storage.historyLimit = 2
+			s.metadataClient.ClearActions()
+			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, name, 4, helmstatus.StatusPendingUpgrade)))
+			assert.Equal(t, 3, countActions(s.metadataClient.Actions(), "list"), "two history lists and one shared cleanup inventory")
+
+			for _, key := range []string{storageKey(name, 1), staleKey, multipartStateName(name, 3)} {
+				_, err := s.backend.getObjectMetadata(ctx, testNamespace, key)
+				require.ErrorIs(t, err, ErrReleaseNotFound)
+			}
+
+			_, err := s.storage.GetRelease(ctx, name, 2)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, scenario := range []string{"complete", "over-limit", "failed-page"} {
@@ -193,7 +247,11 @@ func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 
 				s.client.ClearActions()
 
-				err = s.storage.cleanOldGenerations(ctx, s.backend, &historyMetadata{name: "multipart", objects: objects}, "")
+				inventory, err := s.backend.snapshotCleanup(ctx, testNamespace, "multipart")
+				if err == nil || errors.Is(err, errMultipartCleanupLimit) {
+					err = s.storage.cleanOldGenerations(ctx, s.backend, &historyMetadata{name: "multipart", objects: objects}, "", inventory)
+				}
+
 				if scenario == "failed-page" {
 					require.ErrorContains(t, err, `unexpected continue token "next"`)
 					assert.Zero(t, countActions(s.client.Actions(), "update"))

@@ -144,10 +144,10 @@ func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor) error
 func (s *releaseStorage) Delete(ctx context.Context, name string, version int) error {
 	return s.withHistoryMetadata(name, func(metadata *historyMetadata) error {
 		if metadata == nil || !metadata.loaded {
-			return s.deleteRevision(ctx, name, version, nil)
+			return s.deleteRevision(ctx, name, version, nil, nil)
 		}
 
-		if err := s.deleteRevision(ctx, name, version, metadata); err != nil {
+		if err := s.deleteRevision(ctx, name, version, metadata, nil); err != nil {
 			return err
 		}
 
@@ -666,15 +666,25 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		}
 	}
 
+	var inventory multipartCleanupInventory
+	if kubeBackend && (len(metadata.orphans) > 0 || s.historyLimit > 0 && len(revisions) >= s.historyLimit || slices.ContainsFunc(metadata.objects, func(obj *storedObject) bool {
+		return canCleanMultipartGenerations(obj, rescueUID)
+	})) {
+		inventory, err = backend.snapshotCleanup(ctx, namespace, rls.Name)
+		if err != nil && !errors.Is(err, errMultipartCleanupLimit) {
+			return fmt.Errorf("list multipart objects for cleanup: %w", err)
+		}
+	}
+
 	if len(metadata.orphans) > 0 {
-		if err := backend.removeOrphanStates(ctx, metadata, protected, rescueUID); err != nil {
+		if err := backend.removeOrphanStates(ctx, metadata, protected, rescueUID, inventory); err != nil {
 			return fmt.Errorf("remove orphan multipart states: %w", err)
 		}
 	}
 
 	prune := func() error {
 		if s.historyLimit > 0 {
-			if err := s.removeOldestRevisions(ctx, s.historyLimit-1, metadata, revisions, protected); err != nil {
+			if err := s.removeOldestRevisions(ctx, s.historyLimit-1, metadata, revisions, protected, inventory); err != nil {
 				return fmt.Errorf("remove oldest revisions of release %q: %w", rls.Name, err)
 			}
 		}
@@ -688,7 +698,7 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	}
 
 	if kubeBackend {
-		if err := s.cleanOldGenerations(ctx, backend, metadata, rescueUID); err != nil {
+		if err := s.cleanOldGenerations(ctx, backend, metadata, rescueUID, inventory); err != nil {
 			return fmt.Errorf("remove old multipart generations: %w", err)
 		}
 	}
@@ -735,14 +745,14 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	return nil
 }
 
-func (s *releaseStorage) deleteRevision(ctx context.Context, name string, version int, metadata *historyMetadata) error {
+func (s *releaseStorage) deleteRevision(ctx context.Context, name string, version int, metadata *historyMetadata, inventory multipartCleanupInventory) error {
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return err
 	}
 
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		if err := backend.deleteRevision(ctx, namespace, name, version, false, metadata); err != nil {
+		if err := backend.deleteRevision(ctx, namespace, name, version, false, metadata, inventory); err != nil {
 			return fmt.Errorf("delete release %s/%s revision %d (state %q): %w", namespace, name, version, multipartStateName(name, version), err)
 		}
 	} else if err := s.backend.delete(ctx, namespace, storageKey(name, version)); err != nil {
@@ -783,7 +793,7 @@ func (s *releaseStorage) readableRevisions(ctx context.Context, namespace, name 
 	return revisions, nil
 }
 
-func (s *releaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, protected map[int]bool) error {
+func (s *releaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, protected map[int]bool, inventory multipartCleanupInventory) error {
 	if maximum < 0 {
 		return nil
 	}
@@ -814,7 +824,7 @@ func (s *releaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 
 	errs := &util.MultiError{}
 	for _, revision := range toDelete {
-		if err := s.deleteRevision(ctx, metadata.name, revision.Version, metadata); err != nil && !errors.Is(err, ErrReleaseNotFound) {
+		if err := s.deleteRevision(ctx, metadata.name, revision.Version, metadata, inventory); err != nil && !errors.Is(err, ErrReleaseNotFound) {
 			if metadata.loaded {
 				return err
 			}

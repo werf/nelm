@@ -512,7 +512,7 @@ func TestHistoryPruningStopsWhenRevisionIsReplaced(t *testing.T) {
 
 			err = h.CreateRelease(ctx, newTestReleaseAccessor(t, name, 4, helmreleasecommon.StatusPendingUpgrade))
 			require.True(t, apierrors.IsConflict(err), "%v", err)
-			assert.Equal(t, 4, countActions(s.metadataClient.Actions(), "list"), "no repeat of the history-wide lists")
+			assert.Equal(t, 3, countActions(s.metadataClient.Actions(), "list"), "one inventory for both pruning candidates")
 			assert.Zero(t, countActions(s.client.Actions(), "create"))
 
 			revisions := h.Revisions()

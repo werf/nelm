@@ -136,7 +136,7 @@ func (s *releaseStorage) finalizeUninstall(ctx context.Context, name string, met
 	}
 
 	for version := range versions {
-		if err := b.deleteRevision(ctx, namespace, name, version, true, nil); err != nil {
+		if err := b.deleteRevision(ctx, namespace, name, version, true, nil, nil); err != nil {
 			return err
 		}
 
@@ -153,55 +153,90 @@ const multipartCleanupObjectLimit = 2 * kubeStoragePageSize
 
 var errMultipartCleanupLimit = errors.New("multipart cleanup metadata limit exceeded")
 
-type multipartCleanupRevision struct {
-	state        *storedObject
-	stateMatches bool
-	parts        []multipartCleanupPart
-}
+type multipartCleanupInventory map[string][]*storedObject
 
-type multipartCleanupPart struct {
-	key, uid, resourceVersion, group, generation string
-}
+func (b *kubeStorageBackend) snapshotCleanup(ctx context.Context, namespace, name string) (multipartCleanupInventory, error) {
+	inventory := make(multipartCleanupInventory)
+	selector := labels.Set{storageLabelOwner: multipartOwner, storageLabelName: name}.AsSelector().String()
+	seen := 0
 
-func (s *releaseStorage) cleanOldGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, pinnedUID string) error {
-	batch, err := b.snapshotGenerationCleanup(ctx, s.namespace, metadata, pinnedUID)
-	if err != nil && !errors.Is(err, errMultipartCleanupLimit) {
-		return err
+	err := b.listMetadataPages(ctx, namespace, selector, func(obj *storedObject) error {
+		seen++
+		if seen > multipartCleanupObjectLimit {
+			return errMultipartCleanupLimit
+		}
+
+		obj.Annotations = nil
+		version := obj.Labels[storageLabelVersion]
+		inventory[version] = append(inventory[version], obj)
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
+	return inventory, nil
+}
+
+func (b *kubeStorageBackend) cleanupRevisionObjects(ctx context.Context, namespace, name string, version int, inventory multipartCleanupInventory) (*storedObject, []*storedObject, error) {
+	var objects []*storedObject
+	if inventory != nil {
+		objects = inventory[strconv.Itoa(version)]
+	} else {
+		var err error
+
+		objects, err = b.multipartMetadata(ctx, namespace, name, version)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	var (
+		state *storedObject
+		parts []*storedObject
+	)
+	for _, obj := range objects {
+		r, isState, err := multipartObjectRevision(obj)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if r.Name != name || r.Version != version || obj.Namespace != namespace {
+			continue
+		}
+
+		if isState {
+			state = obj
+		} else {
+			parts = append(parts, obj)
+		}
+	}
+
+	return state, parts, nil
+}
+
+func (s *releaseStorage) cleanOldGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, pinnedUID string, inventory multipartCleanupInventory) error {
 	for _, obj := range metadata.objects {
 		if !canCleanMultipartGenerations(obj, pinnedUID) {
 			continue
 		}
 
-		versionLabel := obj.Labels[storageLabelVersion]
-
-		version, err := strconv.Atoi(versionLabel)
+		version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
 		if err != nil {
 			return fmt.Errorf("read multipart revision: %w", err)
 		}
 
-		var parts []multipartCleanupPart
-		if batch != nil {
-			parts = batch[versionLabel].parts
-			delete(batch, versionLabel)
-		} else {
-			objects, err := b.snapshotMultipartParts(ctx, obj.Namespace, obj.Labels[storageLabelName], version, obj)
-			if err != nil {
-				return err
-			}
-
-			parts = make([]multipartCleanupPart, 0, len(objects))
-			for _, part := range objects {
-				parts = append(parts, cleanupPartIdentity(part))
-			}
+		parts, err := b.snapshotMultipartParts(ctx, obj.Namespace, obj.Labels[storageLabelName], version, obj, inventory)
+		if err != nil {
+			return err
 		}
 
-		if len(parts) == 0 {
+		if len(parts) == 0 || oneMultipartGenerationPerGroup(parts) {
 			continue
 		}
 
-		if err := s.cleanRevisionGenerations(ctx, b, metadata, obj, version, parts); err != nil {
+		if err := s.cleanRevisionGenerations(ctx, b, metadata, obj, version, parts, inventory); err != nil {
 			return err
 		}
 	}
@@ -213,80 +248,21 @@ func canCleanMultipartGenerations(obj *storedObject, pinnedUID string) bool {
 	return obj.head != nil && obj.UID != pinnedUID && obj.Labels[multipartPhaseLabel] == multipartPhasePublished
 }
 
-func cleanupPartIdentity(obj *storedObject) multipartCleanupPart {
-	return multipartCleanupPart{
-		key: obj.Key, uid: obj.UID, resourceVersion: obj.ResourceVersion,
-		group: obj.Labels[multipartGroupLabel], generation: obj.Labels[multipartGenerationLabel],
+func oneMultipartGenerationPerGroup(parts []*storedObject) bool {
+	generations := make(map[string]string, len(multipartGroups))
+	for _, part := range parts {
+		group, generation := part.Labels[multipartGroupLabel], part.Labels[multipartGenerationLabel]
+		if known, found := generations[group]; found && known != generation {
+			return false
+		}
+
+		generations[group] = generation
 	}
+
+	return len(generations) == len(multipartGroups)
 }
 
-func (b *kubeStorageBackend) snapshotGenerationCleanup(ctx context.Context, namespace string, metadata *historyMetadata, pinnedUID string) (map[string]*multipartCleanupRevision, error) {
-	batch := make(map[string]*multipartCleanupRevision)
-	for _, obj := range metadata.objects {
-		if !canCleanMultipartGenerations(obj, pinnedUID) {
-			continue
-		}
-
-		if len(batch) == multipartCleanupObjectLimit {
-			return nil, errMultipartCleanupLimit
-		}
-
-		batch[obj.Labels[storageLabelVersion]] = &multipartCleanupRevision{state: obj}
-	}
-
-	if len(batch) == 0 {
-		return batch, nil
-	}
-
-	selector := labels.Set{storageLabelOwner: multipartOwner, storageLabelName: metadata.name}.AsSelector().String()
-
-	seen := 0
-	if err := b.listMetadataPages(ctx, namespace, selector, func(obj *storedObject) error {
-		seen++
-		// Even ineligible objects count: do not scan unbounded pages before falling back.
-		if seen > multipartCleanupObjectLimit {
-			return errMultipartCleanupLimit
-		}
-
-		version := obj.Labels[storageLabelVersion]
-
-		entry, eligible := batch[version]
-		if !eligible {
-			return nil
-		}
-
-		obj.Annotations = nil
-
-		revision, isState, err := multipartObjectRevision(obj)
-		if err != nil {
-			return err
-		}
-
-		if revision.Version == 0 {
-			return nil
-		}
-
-		if isState {
-			entry.stateMatches = sameHistoryObject(obj, entry.state)
-		} else {
-			entry.parts = append(entry.parts, cleanupPartIdentity(obj))
-		}
-
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-
-	for _, entry := range batch {
-		if !entry.stateMatches {
-			return nil, fmt.Errorf("multipart state %q changed since the history was read; retry the command", entry.state.Key)
-		}
-	}
-
-	return batch, nil
-}
-
-func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, obj *storedObject, version int, parts []multipartCleanupPart) error {
+func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, obj *storedObject, version int, parts []*storedObject, inventory multipartCleanupInventory) error {
 	revision := Revision{Name: metadata.name, Namespace: obj.Namespace, Version: version}
 	cache := s.revisionCache(obj.Namespace, metadata.name, version, false)
 
@@ -299,9 +275,9 @@ func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeSt
 		return fmt.Errorf("multipart state %q changed during cleanup", obj.Key)
 	}
 
-	var stale []multipartCleanupPart
+	var stale []*storedObject
 	for _, part := range parts {
-		if state.Groups[part.group].Generation != part.generation {
+		if state.Groups[part.Labels[multipartGroupLabel]].Generation != part.Labels[multipartGenerationLabel] {
 			stale = append(stale, part)
 		}
 	}
@@ -323,19 +299,26 @@ func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeSt
 	rememberMultipartWrite(cache, obj.head, next)
 
 	for _, part := range stale {
-		partObject := &storedObject{
-			Key: part.key, Namespace: obj.Namespace, UID: part.uid, ResourceVersion: part.resourceVersion,
-			Labels: map[string]string{storageLabelName: revision.Name, storageLabelVersion: obj.Labels[storageLabelVersion]},
-		}
-		if err := b.deleteMultipartObject(ctx, partObject); err != nil {
+		if err := b.deleteMultipartObject(ctx, part); err != nil {
 			return err
 		}
+	}
+
+	if inventory != nil {
+		kept := []*storedObject{historyObjectMetadata(next)}
+		for _, part := range parts {
+			if state.Groups[part.Labels[multipartGroupLabel]].Generation == part.Labels[multipartGenerationLabel] {
+				kept = append(kept, part)
+			}
+		}
+
+		inventory[strconv.Itoa(version)] = kept
 	}
 
 	return nil
 }
 
-func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name string, version int, headlessOnly bool, metadata *historyMetadata) error {
+func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name string, version int, headlessOnly bool, metadata *historyMetadata, inventory multipartCleanupInventory) error {
 	if name == "" || version <= 0 {
 		return errors.New("release name and positive revision are required")
 	}
@@ -369,30 +352,9 @@ func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name
 		}
 	}
 
-	objects, err := b.multipartMetadata(ctx, namespace, name, version)
+	state, parts, err := b.cleanupRevisionObjects(ctx, namespace, name, version, inventory)
 	if err != nil {
 		return err
-	}
-
-	var (
-		parts []*storedObject
-		state *storedObject
-	)
-	for _, obj := range objects {
-		r, isState, err := multipartObjectRevision(obj)
-		if err != nil {
-			return err
-		}
-
-		if r.Name != name || r.Version != version || obj.Namespace != namespace {
-			continue
-		}
-
-		if isState {
-			state = obj
-		} else {
-			parts = append(parts, obj)
-		}
 	}
 
 	if metadata != nil && !sameHistoryObject(state, expectedState) {
@@ -452,7 +414,7 @@ func (b *kubeStorageBackend) multipartMetadata(ctx context.Context, namespace, n
 	return objects, nil
 }
 
-func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *historyMetadata, protected map[int]bool, pinnedUID string) error {
+func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *historyMetadata, protected map[int]bool, pinnedUID string, inventory multipartCleanupInventory) error {
 	for _, obj := range slices.Clone(metadata.orphans) {
 		if obj.UID == pinnedUID {
 			continue
@@ -500,7 +462,7 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *h
 			}
 		}
 
-		parts, err := b.snapshotMultipartParts(ctx, obj.Namespace, revision.Name, revision.Version, obj)
+		parts, err := b.snapshotMultipartParts(ctx, obj.Namespace, revision.Name, revision.Version, obj, inventory)
 		if err != nil {
 			return err
 		}
@@ -516,36 +478,16 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *h
 		}
 
 		metadata.removeOrphan(obj)
+		delete(inventory, strconv.Itoa(revision.Version))
 	}
 
 	return nil
 }
 
-func (b *kubeStorageBackend) snapshotMultipartParts(ctx context.Context, namespace, name string, version int, state *storedObject) ([]*storedObject, error) {
-	objects, err := b.multipartMetadata(ctx, namespace, name, version)
+func (b *kubeStorageBackend) snapshotMultipartParts(ctx context.Context, namespace, name string, version int, state *storedObject, inventory multipartCleanupInventory) ([]*storedObject, error) {
+	listedState, parts, err := b.cleanupRevisionObjects(ctx, namespace, name, version, inventory)
 	if err != nil {
 		return nil, err
-	}
-
-	var (
-		parts       []*storedObject
-		listedState *storedObject
-	)
-	for _, obj := range objects {
-		revision, isState, err := multipartObjectRevision(obj)
-		if err != nil {
-			return nil, err
-		}
-
-		if revision.Version != version {
-			continue
-		}
-
-		if isState {
-			listedState = obj
-		} else {
-			parts = append(parts, obj)
-		}
 	}
 
 	if state != nil && !sameHistoryObject(listedState, state) {
