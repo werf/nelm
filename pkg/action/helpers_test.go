@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,7 +59,20 @@ import (
 	"github.com/werf/nelm/v2/pkg/werfdata"
 )
 
-const secretValuesTypesSecretKey = "0123456789abcdef0123456789abcdef"
+const (
+	// Applied after kept-resource.
+	canceledResourceManifest = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: canceled-resource
+  namespace: progress-ns
+  annotations:
+    werf.io/weight: "10"
+`
+	secretValuesTypesSecretKey = "0123456789abcdef0123456789abcdef"
+)
+
+var _ io.Writer = (*blockingLogWriter)(nil)
 
 type latestReleaseListLoads struct {
 	errs      []error
@@ -167,7 +181,10 @@ type progressPhasesAPIState struct {
 	configMaps            map[string]corev1.ConfigMap
 	deleteNamespaceStatus int
 	// failConfigMaps are the names of the ConfigMaps whose next update or apply is forbidden.
-	failConfigMaps       map[string]bool
+	failConfigMaps map[string]bool
+	// failedApplyPersists makes a forbidden apply of failConfigMaps still store the ConfigMap, as
+	// when the response to a persisted write is lost.
+	failedApplyPersists  bool
 	namespaceDeleted     bool
 	requests             []string
 	retainNamespace      bool
@@ -335,15 +352,20 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 					cm.Namespace = "progress-ns"
 
 					if !dryRun {
+						cm.Kind, cm.APIVersion, cm.ResourceVersion = "ConfigMap", "v1", "1"
+
 						if s.failConfigMaps[key] {
 							delete(s.failConfigMaps, key)
+
+							if s.failedApplyPersists {
+								s.configMaps[key] = cm
+							}
 
 							status = http.StatusForbidden
 
 							break
 						}
 
-						cm.Kind, cm.APIVersion, cm.ResourceVersion = "ConfigMap", "v1", "1"
 						s.configMaps[key] = cm
 						s.appliedConfigMaps = append(s.appliedConfigMaps, cm)
 					}
@@ -415,6 +437,41 @@ type chartCopyTestTarEntry struct {
 	Name string
 }
 
+// Blocks the first write that contains blockOn until releaseCh is closed.
+type blockingLogWriter struct {
+	blockOn   string
+	blockedCh chan struct{}
+	logs      *kdutil.Concurrent[*bytes.Buffer]
+	releaseCh chan struct{}
+}
+
+func (w *blockingLogWriter) String() string {
+	var s string
+
+	w.logs.RTransaction(func(buf *bytes.Buffer) {
+		s = buf.String()
+	})
+
+	return s
+}
+
+func (w *blockingLogWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(w.blockOn)) {
+		select {
+		case w.blockedCh <- struct{}{}:
+		default:
+		}
+
+		<-w.releaseCh
+	}
+
+	w.logs.RWTransaction(func(buf *bytes.Buffer) {
+		lo.Must(buf.Write(p))
+	})
+
+	return len(p), nil
+}
+
 func newDeleteCandidatesInstallOptions(t *testing.T, api *progressPhasesAPI, manifest string) ReleaseInstallOptions {
 	t.Helper()
 
@@ -466,6 +523,21 @@ func addProgressPhaseRevision(t *testing.T, api *progressPhasesAPI, revision int
 	t.Helper()
 
 	addProgressPhaseRevisionWithStatus(t, api, revision, manifest, helmreleasestatus.StatusDeployed)
+}
+
+func newCanceledDeployChart(t *testing.T, api *progressPhasesAPI, keptManifest string) string {
+	t.Helper()
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		s.allowApply = true
+	})
+
+	chartPath := newProgressPhasesChart(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(chartPath, "templates"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(chartPath, "templates", "kept.yaml"), []byte(strings.Replace(keptManifest, `"key":"value"`, `"key":"changed"`, 1)), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(chartPath, "templates", "canceled.yaml"), []byte(canceledResourceManifest), 0o600))
+
+	return chartPath
 }
 
 func newChartCopyTestRegistry(t *testing.T) string {
@@ -741,6 +813,19 @@ func authenticatedMultipartProxy(token string, next http.Handler) http.Handler {
 	})
 }
 
+func appliedKeptResourceValues(api *progressPhasesAPI) []string {
+	var values []string
+	api.state.RTransaction(func(s *progressPhasesAPIState) {
+		for _, cm := range s.appliedConfigMaps {
+			if cm.Name == "kept-resource" {
+				values = append(values, cm.Data["key"])
+			}
+		}
+	})
+
+	return values
+}
+
 // buildChartCopyTestChart returns a chart archive with the files under the app directory.
 func buildChartCopyTestChart(t *testing.T, files map[string]string) []byte {
 	t.Helper()
@@ -759,6 +844,16 @@ func buildChartCopyTestChart(t *testing.T, files map[string]string) []byte {
 	require.NoError(t, gzipWriter.Close())
 
 	return buf.Bytes()
+}
+
+func cancelOnRequest(cancel context.CancelFunc, method string) func(r *http.Request) {
+	var cancelOnce sync.Once
+
+	return func(r *http.Request) {
+		if r.Method == method && r.URL.Query().Get("dryRun") == "" && filepath.Base(r.URL.Path) == "canceled-resource" {
+			cancelOnce.Do(cancel)
+		}
+	}
 }
 
 func chartCopyTestBlobPath(dgst digest.Digest) string {

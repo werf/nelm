@@ -50,6 +50,31 @@ func TestReleaseInstall_AutoRollbackMarksStuckPendingRevisionsFailed(t *testing.
 	}, progressPhaseRevisionStatuses(t, ctx, api))
 }
 
+func TestReleaseInstall_DeployedRevisionPrunedByHistoryLimitDoesNotFailDeploy(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	addProgressPhaseRevisionWithStatus(t, api, 1, "", helmreleasestatus.StatusDeployed)
+	addProgressPhaseRevisionWithStatus(t, api, 2, "", helmreleasestatus.StatusDeployed)
+
+	ctx := newStuckRevisionContext(t)
+
+	opts := newStuckRevisionInstallOptions(t, api)
+	opts.Chart = newStuckRevisionChart(t, api)
+	opts.ReleaseHistoryLimit = 2
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		s.updateMissingConfigMapNotFound = true
+	})
+
+	result, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+	require.NoError(t, err)
+	assert.Equal(t, helmreleasestatus.StatusDeployed, result.Release.Status)
+
+	assert.Equal(t, map[int]helmreleasestatus.Status{
+		2: helmreleasestatus.StatusSuperseded,
+		3: helmreleasestatus.StatusDeployed,
+	}, progressPhaseRevisionStatuses(t, ctx, api))
+}
+
 func TestReleaseInstall_FailureKeepsStuckPendingRevisions(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	addProgressPhaseRevisionWithStatus(t, api, 1, "", helmreleasestatus.StatusDeployed)
@@ -282,8 +307,6 @@ func newStuckRevisionContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// The failing resource has anyone-ownership: a failed apply caches its error in the client, and a
-// rollback that had to delete the resource would read that error back and fail as well.
 func newStuckRevisionFailingChart(t *testing.T, api *progressPhasesAPI) string {
 	t.Helper()
 
@@ -298,8 +321,6 @@ func newStuckRevisionFailingChart(t *testing.T, api *progressPhasesAPI) string {
 kind: ConfigMap
 metadata:
   name: failing-resource
-  annotations:
-    werf.io/ownership: anyone
 `), 0o600))
 
 	return chartPath
