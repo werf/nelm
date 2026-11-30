@@ -1,7 +1,6 @@
 package release
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,13 +28,13 @@ type UpdateReleaseStateOptions struct {
 	// instead of setting them to now.
 	KeepDeployedTimestamps bool
 	Release                helmrel.Accessor
+	FullRelease            helmrel.Accessor
 }
 
 type History struct {
 	mutationErr error
 	releaseName string
-	rescueUID   string
-	revisions   []Revision
+	snapshot    historyMetadata
 	storage     ReleaseStorager
 	updateLock  sync.Mutex
 }
@@ -45,16 +44,18 @@ func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) 
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
+	opts.snapshot = &h.snapshot
+
 	result, err := h.storage.CheckMutation(ctx, h.releaseName, opts)
 	if err != nil {
 		return nil, fmt.Errorf("check storage history for release %q: %w", h.releaseName, err)
 	}
 
-	if result.IgnoredRevision != 0 {
-		h.revisions = slices.DeleteFunc(h.revisions, func(r Revision) bool { return r.Version == result.IgnoredRevision })
+	if entry := h.snapshot.entry(result.IgnoredRevision); entry != nil {
+		entry.ignored = true
 	}
 
-	h.rescueUID = result.rescueUID
+	h.snapshot.pinRescue(result.rescueState)
 
 	return result.RecoverySource, nil
 }
@@ -62,6 +63,10 @@ func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) 
 func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
+
+	if h.releaseName != rel.Name() {
+		return errors.New("release name differs from history")
+	}
 
 	if h.mutationErr != nil {
 		return fmt.Errorf("cannot create another revision after a storage error; retry the command: %w", h.mutationErr)
@@ -72,17 +77,17 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	rel.SetLastDeployed(now)
 
 	// A failed plan cancels ctx but must still record the revision.
-	writeCtx := context.WithValue(context.WithoutCancel(ctx), historyCallKey{name: rel.Name(), version: rel.Version()}, h.rescueUID)
-	previous := h.revisions
-	createErr := h.storage.Create(writeCtx, rel)
+	writeCtx := context.WithoutCancel(ctx)
+	previous := h.snapshot.revisions()
+	createErr := h.storage.Create(writeCtx, rel, ReleaseStorageHistoryOptions{snapshot: &h.snapshot})
 
-	refreshErr := h.refresh(writeCtx)
+	refreshErr := h.readSnapshot(writeCtx)
 	if createErr != nil {
-		if errors.Is(createErr, errUnconfirmedHistoryMutation) || refreshErr != nil || !slices.EqualFunc(previous, h.revisions, sameRevisionMetadata) {
+		if errors.Is(createErr, errUnconfirmedHistoryMutation) || refreshErr != nil || !slices.EqualFunc(previous, h.snapshot.revisions(), sameRevisionMetadata) {
 			h.mutationErr = createErr
 		}
 
-		if refreshErr != nil {
+		if refreshErr != nil && !errors.Is(createErr, refreshErr) {
 			createErr = errors.Join(createErr, refreshErr)
 		}
 
@@ -94,8 +99,9 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 		return fmt.Errorf("refresh release history: %w", refreshErr)
 	}
 
-	if _, found := lo.Find(h.revisions, func(r Revision) bool { return r.Version == rel.Version() }); !found {
-		h.revisions = append(h.revisions, NewRevisionFromAccessor(rel))
+	if h.snapshot.entry(rel.Version()) == nil {
+		entry := h.snapshot.ensureEntry(rel.Version())
+		entry.revision, entry.visible = NewRevisionFromAccessor(rel), true
 	}
 
 	return nil
@@ -105,18 +111,19 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	if err := h.storage.Delete(ctx, name, revision); err != nil {
+	if h.releaseName != name {
+		return errors.New("release name differs from history")
+	}
+
+	if entry := h.snapshot.entry(revision); entry != nil && entry.state != nil && entry.state.unresolvedHead {
+		return fmt.Errorf("delete release revision %d with unresolved Helm head: %w", revision, errUnconfirmedHistoryMutation)
+	}
+
+	if err := h.storage.Delete(ctx, name, revision, ReleaseStorageHistoryOptions{snapshot: &h.snapshot}); err != nil {
 		return fmt.Errorf("uninstall release %q (revision: %d): %w", name, revision, err)
 	}
 
-	_, i, found := lo.FindIndexOf(h.revisions, func(existing Revision) bool {
-		return existing.Version == revision
-	})
-	if !found {
-		return nil
-	}
-
-	h.revisions = slices.Delete(h.revisions, i, i+1)
+	h.snapshot.deleteRevision("", revision)
 
 	return nil
 }
@@ -159,11 +166,8 @@ func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions
 			}
 
 			h.updateLock.Lock()
-			for j := range h.revisions {
-				if h.revisions[j].Version == revision.Version {
-					h.revisions[j].PayloadAbsent = true
-					break
-				}
+			if entry := h.snapshot.entry(revision.Version); entry != nil {
+				entry.revision.PayloadAbsent = true
 			}
 			h.updateLock.Unlock()
 		}
@@ -175,6 +179,12 @@ func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions
 }
 
 func (h *History) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+	h.updateLock.Lock()
+	defer h.updateLock.Unlock()
+
+	opts.snapshot = &h.snapshot
+	opts.forStatusUpdate = !h.snapshot.readOnly
+
 	data, err := h.storage.LoadRevision(ctx, revision, opts)
 	if err != nil {
 		return nil, fmt.Errorf("load revision data: %w", err)
@@ -184,6 +194,25 @@ func (h *History) LoadRevision(ctx context.Context, revision Revision, opts Load
 }
 
 func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, error) {
+	if h.snapshot.loaded {
+		revisions := h.Revisions()
+		if version == 0 && len(revisions) > 0 {
+			version = revisions[len(revisions)-1].Version
+		}
+
+		revision, found := lo.Find(revisions, func(r Revision) bool { return r.Version == version })
+		if !found {
+			return nil, ErrReleaseNotFound
+		}
+
+		data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+		if err != nil {
+			return nil, err
+		}
+
+		return FullRevisionAccessor(ctx, data)
+	}
+
 	rel, err := h.storage.GetRelease(ctx, h.releaseName, version)
 	if err != nil {
 		return nil, fmt.Errorf("get release %q (revision: %d): %w", h.releaseName, version, err)
@@ -196,7 +225,7 @@ func (h *History) Revisions() []Revision {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	return slices.Clone(h.revisions)
+	return h.snapshot.revisions()
 }
 
 // RollbackRevision selects metadata only; payload availability is checked when loaded.
@@ -238,9 +267,24 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
+	if h.releaseName != revision.Name {
+		return errors.New("release name differs from history")
+	}
+
+	if h.snapshot.loaded {
+		entry := h.snapshot.entry(revision.Version)
+		if entry == nil || !entry.visible || entry.ignored {
+			return ErrReleaseNotFound
+		}
+
+		if entry.state != nil && entry.state.unresolvedHead {
+			return fmt.Errorf("update release state: %w", errUnconfirmedHistoryMutation)
+		}
+	}
+
 	var stored Revision
 
-	update := UpdateRevisionStateOptions{Release: opts.Release, updatedRevision: &stored}
+	update := UpdateRevisionStateOptions{Release: opts.Release, FullRelease: opts.FullRelease, updatedRevision: &stored, snapshot: &h.snapshot}
 	if !opts.KeepDeployedTimestamps {
 		update.DeployedAt = time.Now()
 	}
@@ -253,23 +297,21 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 		return fmt.Errorf("update release state: %w", err)
 	}
 
-	for i := range h.revisions {
-		if h.revisions[i].Version == revision.Version {
-			if stored.Version != 0 {
-				h.revisions[i] = stored
-			} else if opts.Release != nil {
-				h.revisions[i].Status = opts.Release.Status()
-			} else {
-				h.revisions[i].Status = state.Status.String()
-			}
-
-			return nil
+	if entry := h.snapshot.entry(revision.Version); entry != nil {
+		if stored.Version != 0 {
+			entry.revision, entry.visible = stored, true
+		} else if opts.Release != nil {
+			entry.revision.Status = opts.Release.Status()
+		} else {
+			entry.revision.Status = state.Status.String()
 		}
+
+		return nil
 	}
 
 	if stored.Version != 0 {
-		h.revisions = append(h.revisions, stored)
-		slices.SortFunc(h.revisions, func(a, b Revision) int { return cmp.Compare(a.Version, b.Version) })
+		entry := h.snapshot.ensureEntry(stored.Version)
+		entry.revision, entry.visible = stored, true
 
 		return nil
 	}
@@ -277,61 +319,53 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 	return fmt.Errorf("revision %d not found in release history", revision.Version)
 }
 
-func (h *History) refresh(ctx context.Context) error {
-	revisions, err := h.storage.Revisions(ctx, h.releaseName)
+func (h *History) readSnapshot(ctx context.Context) error {
+	if h.snapshot.loaded {
+		for _, entry := range h.snapshot.entries {
+			if entry.revisionErr != nil {
+				return entry.revisionErr
+			}
+		}
+
+		return h.snapshot.readErr
+	}
+
+	revisions, err := h.storage.Revisions(ctx, h.releaseName, ReleaseStorageHistoryOptions{snapshot: &h.snapshot})
 	if err != nil {
 		return fmt.Errorf("list revisions: %w", err)
 	}
 
-	for _, previous := range h.revisions {
-		if previous.Multipart || !previous.PayloadAbsent {
-			continue
-		}
-
-		i, found := slices.BinarySearchFunc(revisions, previous.Version, func(r Revision, version int) int { return cmp.Compare(r.Version, version) })
-		if found && sameRevisionMetadata(previous, revisions[i]) {
-			revisions[i].PayloadAbsent = true
-		}
+	if !h.snapshot.loaded {
+		h.snapshot.replaceRevisions(revisions)
 	}
 
-	h.revisions = revisions
-
 	return nil
-}
-
-// The key scopes a History call to one revision as it passes through storage decorators.
-type historyCallKey struct {
-	name    string
-	version int
 }
 
 type CheckMutationResult struct {
 	IgnoredRevision int
 	RecoverySource  helmrel.Accessor
 
-	rescueUID string
+	rescueState *storedObject
 }
 
 type CheckMutationOptions struct {
 	ReadOnly         bool
 	ReleaseLocked    bool
 	RollbackRevision int
+
+	snapshot *historyMetadata
 }
 
 func BuildHistory(ctx context.Context, releaseName string, historyStorage ReleaseStorager) (*History, error) {
-	h := &History{releaseName: releaseName, storage: historyStorage}
+	h := &History{releaseName: releaseName, storage: historyStorage, snapshot: historyMetadata{name: releaseName}}
 
-	err := h.refresh(ctx)
+	err := h.readSnapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list revisions for release %q: %w", releaseName, err)
 	}
 
 	return h, nil
-}
-
-func storageRescueUID(ctx context.Context, name string, version int) string {
-	uid, _ := ctx.Value(historyCallKey{name: name, version: version}).(string)
-	return uid
 }
 
 func sameRevisionMetadata(a, b Revision) bool {

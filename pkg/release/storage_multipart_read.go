@@ -13,7 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -62,41 +61,35 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 	}
 
 	backend, kubernetes := s.backend.(*kubeStorageBackend)
-	expectedHead, expectedState, readOnly := s.cachedRevisionMetadata(revision)
-	cache := s.revisionCache(revision.Namespace, revision.Name, revision.Version, false)
-	metadataHead := revision.Multipart || expectedHead != nil && expectedState != nil && expectedState.head == expectedHead || hasOrdinaryRevision(cache)
 
-	readHead := s.backend.get
-	if kubernetes && metadataHead {
-		readHead = backend.getObjectMetadata
+	snapshot := opts.snapshot
+	if snapshot != nil && (!snapshot.loaded || snapshot.readErr != nil || snapshot.name != revision.Name || s.namespace != revision.Namespace) {
+		snapshot = nil
 	}
 
-	head, err := readHead(ctx, revision.Namespace, storageKey(revision.Name, revision.Version))
+	key := storageKey(revision.Name, revision.Version)
+
+	var (
+		head *storedObject
+		err  error
+	)
+	if kubernetes && revision.Multipart {
+		head, err = backend.getObjectMetadata(ctx, revision.Namespace, key)
+	} else {
+		head, err = s.backend.get(ctx, revision.Namespace, key)
+	}
+
 	if err != nil {
 		return nil, err
 	}
 
+	if head.deleting {
+		revision.deletingObject = head.Key
+		return nil, deletingRevisionError(revision)
+	}
+
 	if kubernetes {
-		var cache *kdutil.Concurrent[*revisionCache]
-
-		if cachedObjectMatches(head, expectedHead) && expectedState != nil && expectedState.head == expectedHead {
-			cache = s.revisionCache(revision.Namespace, revision.Name, revision.Version, true)
-			if cache != nil {
-				observed, err := backend.currentStateMetadata(ctx, expectedState, cache)
-				if err != nil && !errors.Is(err, ErrReleaseNotFound) {
-					return nil, err
-				}
-
-				if observed != nil && observed.deleting {
-					revision.deletingObject = observed.Key
-					return nil, deletingRevisionError(revision)
-				}
-
-				expectedState = observed
-			}
-		}
-
-		obj, state, err := backend.loadLinkedMultipartState(ctx, head, revision, expectedState, cache)
+		obj, state, err := backend.loadHistoryState(ctx, head, revision, snapshot)
 		if err != nil {
 			return nil, err
 		}
@@ -106,13 +99,20 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		}
 	}
 
-	if readOnly {
-		cache = nil
-	} else if cache == nil && kubernetes {
-		cache = s.revisionCache(revision.Namespace, revision.Name, revision.Version, true)
+	if head.Body == nil {
+		expected := head
+
+		head, err = s.backend.get(ctx, revision.Namespace, key)
+		if err != nil {
+			return nil, err
+		}
+
+		if head.deleting || !cachedObjectMatches(head, expected) {
+			return nil, fmt.Errorf("release head %q changed while reading its body; retry the command", key)
+		}
 	}
 
-	_, rls, _, err := s.loadOrdinaryRevision(ctx, head, cache)
+	rls, err := decodeStoredObject(head)
 	if err != nil {
 		return nil, err
 	}
@@ -128,6 +128,10 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		}
 
 		return nil, fmt.Errorf("%w: revision %d of release %q has a multipart stub but its state is unavailable; retry reading and check the storage objects", ErrReleaseUndecodable, revision.Version, revision.Name)
+	}
+
+	if opts.forStatusUpdate {
+		opts.Archive, opts.Config, opts.Defaults, opts.Resources = true, true, true, true
 	}
 
 	opts = opts.selected(revision.Version, rls.Info.Status.String())
@@ -169,8 +173,13 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		data.ArchiveResources = rls.Info.Resources
 	}
 
-	if cache != nil {
-		return cloneRevisionData(data)
+	if opts.Archive && opts.Config && opts.Defaults && opts.Resources {
+		data.ordinary = rls
+
+		if snapshot != nil && snapshot.entry(revision.Version) != nil {
+			snapshot.recordRevision(head, nil)
+			snapshot.entry(revision.Version).ordinaryObserved = true
+		}
 	}
 
 	return data, nil
@@ -413,6 +422,10 @@ func classifyMultipartHead(ctx context.Context, diagnostic *helmHeadDiagnostic, 
 func revisionDataRelease(data *RevisionData) (*helmrelease.Release, error) {
 	if !data.Published || !data.Loaded.Resources || !data.Loaded.Config || !data.Loaded.Defaults || !data.Loaded.Archive {
 		return nil, errors.New("a full published revision is required")
+	}
+
+	if data.ordinary != nil {
+		return data.ordinary, nil
 	}
 
 	info := releaseFromRevisionState(data.State)

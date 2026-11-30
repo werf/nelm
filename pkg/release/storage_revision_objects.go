@@ -1,0 +1,55 @@
+package release
+
+import (
+	"context"
+	"fmt"
+	"maps"
+)
+
+func cachedObjectMatches(observed, expected *storedObject) bool {
+	return expected != nil && observed != nil && expected.UID != "" && expected.ResourceVersion != "" &&
+		observed.Namespace == expected.Namespace && observed.Key == expected.Key && sameHistoryObject(observed, expected)
+}
+
+func mutableMultipartState(obj *storedObject, state *multipartState) (*storedObject, *multipartState) {
+	copyObject, copyState := *obj, *state
+	copyObject.Labels = maps.Clone(obj.Labels)
+
+	return &copyObject, &copyState
+}
+
+func copyMultipartChartSummary(summary *ReleaseSummaryChart) *ReleaseSummaryChart {
+	if summary == nil {
+		return nil
+	}
+
+	copied := *summary
+
+	return &copied
+}
+
+func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedObject, revision Revision, snapshot *historyMetadata) (*storedObject, *multipartState, error) {
+	entry := snapshot.entry(revision.Version)
+	if snapshot != nil && !snapshot.readOnly && entry != nil && entry.state != nil && !entry.state.unresolvedHead && !head.deleting && cachedObjectMatches(head, entry.head) && entry.state.object.head == entry.head && entry.state.decoded != nil {
+		return entry.state.object, entry.state.decoded, nil
+	}
+
+	obj, state, err := b.linkedMultipartState(ctx, head, revision)
+	if err != nil || state == nil {
+		return obj, state, err
+	}
+
+	if entry != nil && entry.state != nil && cachedObjectMatches(head, entry.head) && entry.state.object.UID != obj.UID {
+		return nil, nil, fmt.Errorf("multipart state %q changed since the history was read; retry the command", obj.Key)
+	}
+
+	if snapshot != nil {
+		snapshot.recordRevision(head, obj)
+
+		if !snapshot.readOnly {
+			snapshot.recordState(obj, state, false)
+		}
+	}
+
+	return obj, state, nil
+}

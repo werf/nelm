@@ -19,7 +19,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
@@ -39,8 +38,18 @@ func (b *kubeStorageBackend) changeMultipartState(ctx context.Context, obj *stor
 		return nil, err
 	}
 
+	submitted := next.Body
 	if err := b.writeMultipartObject(ctx, next, false); err != nil {
 		return nil, err
+	}
+
+	if !bytes.Equal(submitted, next.Body) {
+		confirmed, err := decodeMultipartState(next)
+		if err != nil {
+			return nil, fmt.Errorf("%w: confirm multipart state: %w", errUnconfirmedHistoryMutation, err)
+		}
+
+		*state = *confirmed
 	}
 
 	return next, nil
@@ -107,6 +116,7 @@ func (b *kubeStorageBackend) getObjectMetadata(ctx context.Context, namespace, k
 		ResourceVersion: object.ResourceVersion,
 		Labels:          object.Labels,
 		Annotations:     object.Annotations,
+		kubeMeta:        &object.ObjectMeta,
 	}, nil
 }
 
@@ -256,7 +266,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 	return &multipartWrite{object: nextObject, parts: parts, state: &next}, nil
 }
 
-func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multipartWrite, base *storedObject) (*storedObject, error) {
+func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multipartWrite, base *storedObject, creatingRevision bool, snapshot *historyMetadata) (*storedObject, error) {
 	state, nextObject, parts := write.state, write.object, write.parts
 
 	if base == nil {
@@ -275,7 +285,11 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 
 		nextObject.Labels = lo.Assign(reservation.kubeMeta.Labels, nextObject.Labels)
 		nextObject.Annotations = lo.Assign(reservation.kubeMeta.Annotations, nextObject.Annotations)
+
 		base = reservation
+		if snapshot != nil {
+			snapshot.recordState(reservation, nil, true)
+		}
 	}
 
 	for _, part := range parts {
@@ -289,11 +303,35 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 	}
 
 	nextObject.kubeMeta, nextObject.UID, nextObject.ResourceVersion = base.kubeMeta, base.UID, base.ResourceVersion
+
+	submitted := nextObject.Body
 	if err := b.writeMultipartObject(ctx, nextObject, false); err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnconfirmedHistoryMutation, err)
 	}
 
-	head, err := b.syncMultipartStub(ctx, state, nextObject)
+	if !bytes.Equal(submitted, nextObject.Body) {
+		confirmed, err := decodeMultipartState(nextObject)
+		if err != nil {
+			return nil, fmt.Errorf("%w: confirm multipart publication: %w", errUnconfirmedHistoryMutation, err)
+		}
+
+		state = confirmed
+	}
+
+	if snapshot != nil {
+		snapshot.recordState(nextObject, state, true)
+	}
+
+	var (
+		head *storedObject
+		err  error
+	)
+	if creatingRevision {
+		head, err = b.createMultipartStub(ctx, state, nextObject)
+	} else {
+		head, err = b.syncMultipartStub(ctx, state, nextObject)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("%w: multipart release %q revision %d was saved, but its Helm projection is incomplete: %w", errUnconfirmedHistoryMutation, state.Name, state.Revision, err)
 	}
@@ -301,11 +339,28 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 	return head, nil
 }
 
-func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multipartState, stateObj *storedObject) (*storedObject, error) {
-	return b.syncMultipartStubUsingHead(ctx, state, stateObj, nil, nil)
+func (b *kubeStorageBackend) createMultipartStub(ctx context.Context, state *multipartState, stateObj *storedObject) (*storedObject, error) {
+	stub, err := newMultipartStub(state, stateObj)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := b.writeMultipartObject(ctx, stub, true); err != nil {
+		return nil, err
+	}
+
+	if !linkedMultipartHead(stub, stateObj) {
+		return nil, fmt.Errorf("stored Helm projection %q is not linked to its state", stub.Key)
+	}
+
+	return stub, nil
 }
 
-func (b *kubeStorageBackend) syncMultipartStubUsingHead(ctx context.Context, state *multipartState, stateObj, expectedHead *storedObject, cache *kdutil.Concurrent[*revisionCache]) (*storedObject, error) {
+func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multipartState, stateObj *storedObject) (*storedObject, error) {
+	return b.syncMultipartStubUsingHead(ctx, state, stateObj, nil)
+}
+
+func (b *kubeStorageBackend) syncMultipartStubUsingHead(ctx context.Context, state *multipartState, stateObj, expectedHead *storedObject) (*storedObject, error) {
 	if state.Deleting {
 		return nil, deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Multipart: true})
 	}
@@ -319,7 +374,11 @@ func (b *kubeStorageBackend) syncMultipartStubUsingHead(ctx context.Context, sta
 		return nil, err
 	}
 
-	head, err := b.knownMultipartHead(ctx, stateObj.Namespace, stub.Key, expectedHead, cache)
+	head := expectedHead
+	if head == nil {
+		head, err = b.get(ctx, stateObj.Namespace, stub.Key)
+	}
+
 	if errors.Is(err, ErrReleaseNotFound) {
 		if err := b.writeMultipartObject(ctx, stub, true); err != nil {
 			return nil, err
@@ -342,17 +401,6 @@ func (b *kubeStorageBackend) syncMultipartStubUsingHead(ctx context.Context, sta
 	}
 
 	if bytes.Equal(head.Body, stub.Body) && reflect.DeepEqual(head.Labels, stub.Labels) && reflect.DeepEqual(head.Annotations, stub.Annotations) {
-		if cache != nil {
-			observed, err := b.getObjectMetadata(ctx, head.Namespace, head.Key)
-			if err != nil {
-				return nil, err
-			}
-
-			if !cachedObjectMatches(observed, head) || observed.deleting {
-				return nil, fmt.Errorf("helm head %q changed while updating its state; retry the command", head.Key)
-			}
-		}
-
 		return head, nil
 	}
 
@@ -374,7 +422,7 @@ func (b *kubeStorageBackend) updateMultipart(ctx context.Context, rls *helmrelea
 		return nil, nil, err
 	}
 
-	head, err := b.publishMultipart(ctx, write, base)
+	head, err := b.publishMultipart(ctx, write, base, false, nil)
 
 	return head, write.object, err
 }
@@ -414,6 +462,10 @@ func (b *kubeStorageBackend) writeMultipartObject(ctx context.Context, obj *stor
 		}
 
 		return nil
+	}
+
+	if !creating && apierrors.IsConflict(writeErr) {
+		return writeErr
 	}
 
 	observed, err := b.get(ctx, obj.Namespace, obj.Key)

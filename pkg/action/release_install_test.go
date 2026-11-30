@@ -1,7 +1,11 @@
 package action
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -379,6 +383,37 @@ func TestReleaseInstall_ClosesProgressReportChannelOnEarlyError(t *testing.T) {
 	}
 }
 
+func TestReleaseInstall_OrdinaryUpgradeReadsPreviousBodyOnce(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	manifest := addProgressPhasesConfigMap(t, api)
+	addProgressPhaseRevision(t, api, 1, "")
+	chartPath := newProgressPhasesChart(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(chartPath, "templates"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(chartPath, "templates", "cm.yaml"), []byte(manifest), 0o600))
+
+	ctx, cancel := context.WithTimeout(logboek.NewContext(t.Context(), logboek.NewLogger(io.Discard, io.Discard)), 10*time.Second)
+	defer cancel()
+
+	result, err := ReleaseInstall(ctx, "progress-release", "progress-ns", ReleaseInstallOptions{
+		Chart: chartPath, KubeConnectionOptions: api.kubeOpts,
+		LegacyNoReleaseLock: true, NoCreateNamespace: true, NoShowNotes: true, TempDirPath: t.TempDir(),
+		TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true, NoFinalTracking: true},
+		ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{
+			ReleaseStorageDriver: "configmap", ResourceValidationOptions: common.ResourceValidationOptions{NoResourceValidation: true},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result.Release)
+	assert.Equal(t, 2, result.Release.Revision)
+	assert.Equal(t, helmreleasestatus.StatusDeployed, result.Release.Status)
+	api.state.RTransaction(func(s *progressPhasesAPIState) {
+		reads := lo.Filter(s.requests, func(req string, _ int) bool {
+			return strings.HasPrefix(req, "GET /api/v1/namespaces/progress-ns/configmaps/sh.helm.release.v1.progress-release.")
+		})
+		assert.Equal(t, []string{"GET /api/v1/namespaces/progress-ns/configmaps/sh.helm.release.v1.progress-release.v1"}, reads)
+	})
+}
+
 func TestReleaseInstall_PlanArtifactKeepsInstallHistoryLimit(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 
@@ -406,6 +441,22 @@ func TestReleaseInstall_PlanArtifactKeepsInstallHistoryLimit(t *testing.T) {
 	planArtifact, err := ReadPlanArtifact(ctx, artifactPath, "", t.TempDir())
 	require.NoError(t, err)
 
+	const previousKey = "sh.helm.release.v1.progress-release.v4"
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		object := s.configMaps[previousKey]
+		raw, err := base64.StdEncoding.DecodeString(object.Data["release"])
+		require.NoError(t, err)
+
+		var content map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(raw, &content))
+		content["config"] = json.RawMessage(`{"current":9007199254740993}`)
+		raw, err = json.Marshal(content)
+		require.NoError(t, err)
+
+		object.Data["release"] = base64.StdEncoding.EncodeToString(raw)
+		s.configMaps[previousKey] = object
+	})
+
 	bodyReads := make(chan string, 16)
 	api.onRequest = func(req *http.Request) {
 		if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/sh.helm.release.v1.progress-release.") && !strings.Contains(req.Header.Get("Accept"), "PartialObjectMetadata") {
@@ -430,6 +481,17 @@ func TestReleaseInstall_PlanArtifactKeepsInstallHistoryLimit(t *testing.T) {
 	assert.ElementsMatch(t, []string{"sh.helm.release.v1.progress-release.v3", "sh.helm.release.v1.progress-release.v4"}, reads)
 	t.Logf("ordinary body GETs for saved DAG: %v", reads)
 	api.state.RTransaction(func(s *progressPhasesAPIState) {
+		raw, err := base64.StdEncoding.DecodeString(s.configMaps[previousKey].Data["release"])
+		require.NoError(t, err)
+		reader, err := gzip.NewReader(bytes.NewReader(raw))
+
+		require.NoError(t, err)
+		defer func() { require.NoError(t, reader.Close()) }()
+
+		var content map[string]json.RawMessage
+		require.NoError(t, json.NewDecoder(reader).Decode(&content))
+		assert.Equal(t, `{"current":9007199254740993}`, string(content["config"]))
+
 		deletedRevisions := lo.Filter(s.requests, func(req string, _ int) bool {
 			return strings.HasPrefix(req, "DELETE /api/v1/namespaces/progress-ns/configmaps/sh.helm.release.v1.")
 		})

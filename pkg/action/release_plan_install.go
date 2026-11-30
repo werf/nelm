@@ -219,8 +219,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 	}
 
 	releaseStorage, err := release.NewReleaseStorage(ctx, releaseNamespace, opts.ReleaseStorageDriver, clientFactory, release.ReleaseStorageOptions{
-		SQLConnection:   opts.ReleaseStorageSQLConnection,
-		SnapshotRelease: releaseName,
+		SQLConnection: opts.ReleaseStorageSQLConnection,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("construct release storage: %w", err)

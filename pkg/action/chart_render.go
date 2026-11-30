@@ -252,8 +252,7 @@ func ChartRender(ctx context.Context, opts ChartRenderOptions) (*ChartRenderResu
 	}
 
 	releaseStorageOptions := release.ReleaseStorageOptions{
-		SQLConnection:   opts.ReleaseStorageSQLConnection,
-		SnapshotRelease: opts.ReleaseName,
+		SQLConnection: opts.ReleaseStorageSQLConnection,
 	}
 
 	releaseStorage, err := release.NewReleaseStorage(ctx, opts.ReleaseNamespace, opts.ReleaseStorageDriver, clientFactory, releaseStorageOptions)

@@ -372,8 +372,14 @@ func execOpUpdateRelease(ctx context.Context, op *Operation, history release.His
 		state = &release.RevisionState{Status: helmreleasecommon.Status(full.Status())}
 	}
 
+	payload := full
+	if state != nil && opConfig.Release != nil {
+		payload = opConfig.Release.Accessor
+	}
+
 	if err := history.UpdateReleaseState(ctx, revision, *state, release.UpdateReleaseStateOptions{
 		Release:                full,
+		FullRelease:            payload,
 		KeepDeployedTimestamps: opConfig.KeepDeployedTimestamps,
 	}); err != nil {
 		if (opConfig.IgnoreNotFound || state.Status == helmreleasecommon.StatusSuperseded) && errors.Is(err, release.ErrReleaseNotFound) {

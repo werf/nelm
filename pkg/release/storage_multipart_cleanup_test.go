@@ -145,6 +145,52 @@ func TestMultipartCleanupFencesAnUncertainPublication(t *testing.T) {
 	}
 }
 
+func TestMultipartCleanupFencesDelayedStatusWrite(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			history, err := BuildHistory(ctx, rel.Name, s.storage)
+			require.NoError(t, err)
+
+			revision := history.Revisions()[0]
+			_, err = history.LoadRevision(ctx, revision, LoadRevisionOptions{})
+			require.NoError(t, err)
+
+			before := history.snapshot.entry(1).state
+
+			var delayed *storedObject
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+				delayed = multipartActionObject(t, kind, action)
+				require.Equal(t, before.object.Key, delayed.Key)
+
+				return true, nil, apierrors.NewTimeoutError("status write is still pending", 1)
+			})
+			require.ErrorContains(t, history.UpdateReleaseState(ctx, revision, RevisionState{Status: helmstatus.StatusSuperseded}, UpdateReleaseStateOptions{}), "unconfirmed")
+
+			s.client.ReactionChain = s.client.ReactionChain[1:]
+
+			require.Equal(t, before.object.ResourceVersion, delayed.ResourceVersion)
+			require.Equal(t, before.object.UID, delayed.UID)
+
+			rel.Config = map[string]any{"new": true}
+			require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
+
+			key := multipartPartName(before.decoded, "config", before.decoded.Groups["config"].Generation, 0)
+			_, err = s.backend.getObjectMetadata(ctx, testNamespace, key)
+			require.ErrorIs(t, err, ErrReleaseNotFound)
+			require.True(t, apierrors.IsConflict(s.backend.update(ctx, delayed)))
+
+			stored, err := s.storage.GetRelease(ctx, rel.Name, 1)
+			require.NoError(t, err)
+			assert.Equal(t, rel.Config, stored.Config())
+		})
+	}
+}
+
 func TestMultipartCreateDoesNotReadStateForCleanGenerations(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -161,6 +207,44 @@ func TestMultipartCreateDoesNotReadStateForCleanGenerations(t *testing.T) {
 					assert.NotEqual(t, multipartStateName(rel.Name, 1), get.GetName())
 				}
 			}
+		})
+	}
+}
+
+func TestMultipartCleanupPreservesLinkedStateWithBackupHead(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+			require.NoError(t, err)
+
+			stateObj, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
+			require.NoError(t, err)
+
+			stateObj.head = head
+			backup := *head
+			backup.Key += "-backup"
+			backup.UID, backup.ResourceVersion = "", ""
+			require.NoError(t, s.backend.create(ctx, &backup))
+
+			for _, objects := range [][]*storedObject{{stateObj, &backup}, {&backup, stateObj}} {
+				snapshot := &historyMetadata{name: rel.Name}
+				snapshot.setObjects(objects, nil)
+				assert.Empty(t, snapshot.orphans())
+				storedHead, storedState := snapshot.revisionObjects(testNamespace, 1)
+				require.NotNil(t, storedHead)
+				require.NotNil(t, storedState)
+				assert.Equal(t, head.UID, storedHead.UID)
+				assert.Equal(t, stateObj.UID, storedState.UID)
+			}
+
+			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
+			loaded, err := s.storage.GetRelease(ctx, rel.Name, 1)
+			require.NoError(t, err)
+			assert.Equal(t, rel.Config, loaded.Config())
 		})
 	}
 }
@@ -249,7 +333,9 @@ func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 
 				inventory, err := s.backend.snapshotCleanup(ctx, testNamespace, "multipart")
 				if err == nil || errors.Is(err, errMultipartCleanupLimit) {
-					err = s.storage.cleanOldGenerations(ctx, s.backend, &historyMetadata{name: "multipart", objects: objects}, "", inventory)
+					metadata := &historyMetadata{name: "multipart"}
+					metadata.setObjects(objects, nil)
+					err = s.storage.cleanOldGenerations(ctx, s.backend, metadata, "", inventory)
 				}
 
 				if scenario == "failed-page" {
@@ -426,7 +512,6 @@ func TestMultipartRescueRetainsSourceThroughReservationFailure(t *testing.T) {
 					next := multipartTestRelease(t, 5)
 					for _, denied := range []bool{true, false} {
 						commandStorage := newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit)
-						commandStorage.enableRevisionSnapshot(source.Name)
 
 						var storage ReleaseStorager = commandStorage
 						if adapter == "embedded" {
@@ -565,7 +650,7 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 
 					rel := newTestReleaseWithStatus("ordinary", 1, helmstatus.StatusDeployed)
 					rel.Config = map[string]any{"exact": json.Number("9007199254740993")}
-					s.storage.enableRevisionSnapshot(rel.Name)
+
 					h, err := BuildHistory(ctx, rel.Name, storage)
 					require.NoError(t, err)
 
@@ -579,11 +664,12 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 
 						return false, nil, nil
 					})
-					require.NoError(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)))
+
+					full := multipartTestAccessor(t, rel)
+					require.NoError(t, h.CreateRelease(ctx, full))
 
 					if operation != "create" {
 						newCommand := newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit)
-						newCommand.enableRevisionSnapshot(rel.Name)
 
 						storage = newCommand
 						if adapter == "embedded" {
@@ -594,9 +680,12 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 						require.NoError(t, err)
 
 						if operation != "unseen" {
-							_, found, err := h.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
+							data, found, err := h.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
 							require.NoError(t, err)
 							require.True(t, found)
+
+							full, err = FullRevisionAccessor(ctx, data)
+							require.NoError(t, err)
 						}
 					}
 
@@ -608,11 +697,15 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 						require.NoError(t, s.backend.update(ctx, head))
 					}
 
+					if operation == "stale" || operation == "unseen" {
+						full = nil
+					}
+
 					s.client.ClearActions()
 
 					state := revisionStateFromRelease(rel)
 					state.Status = helmstatus.StatusSuperseded
-					require.NoError(t, h.UpdateReleaseState(ctx, revisionFromRelease(rel), state, UpdateReleaseStateOptions{}))
+					require.NoError(t, h.UpdateReleaseState(ctx, revisionFromRelease(rel), state, UpdateReleaseStateOptions{FullRelease: full}))
 
 					want := 0
 					if operation == "stale" || operation == "unseen" {
@@ -621,7 +714,7 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 
 					assert.Equal(t, want, countActions(s.client.Actions(), "get"))
 					s.client.ClearActions()
-					require.NoError(t, h.UpdateReleaseState(ctx, revisionFromRelease(rel), state, UpdateReleaseStateOptions{}))
+
 					loaded, err := h.Release(ctx, 1)
 					require.NoError(t, err)
 					assert.Equal(t, "superseded", loaded.Labels()["status"])
@@ -629,7 +722,7 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 					again, err := h.Release(ctx, 1)
 					require.NoError(t, err)
 					assert.Equal(t, json.Number("9007199254740993"), again.Config()["exact"])
-					assert.Zero(t, countActions(s.client.Actions(), "get"))
+					assert.Equal(t, 2, countActions(s.client.Actions(), "get"), "independent reads do not share ordinary payloads")
 
 					saved, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
 					require.NoError(t, err)
@@ -755,19 +848,21 @@ func TestCommandStorageReusesMultipartState(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
 			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
-			s.storage.enableRevisionSnapshot(rel.Name)
-			revisions, err := s.storage.Revisions(ctx, rel.Name)
+
+			history, err := BuildHistory(ctx, rel.Name, s.storage)
 			require.NoError(t, err)
+
+			revisions := history.Revisions()
 			require.Len(t, revisions, 1)
 			s.client.ClearActions()
 
 			revision := revisions[0]
-			_, err = s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
+			_, err = history.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
-			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
+			require.NoError(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
 			state := revisionStateFromRelease(rel)
 			state.Status = helmstatus.StatusSuperseded
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revision, state, UpdateRevisionStateOptions{}))
+			require.NoError(t, history.UpdateReleaseState(ctx, revision, state, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 
 			stateReads := 0
 			for _, action := range s.client.Actions() {
@@ -778,10 +873,8 @@ func TestCommandStorageReusesMultipartState(t *testing.T) {
 
 			assert.Equal(t, 1, stateReads)
 			s.client.ClearActions()
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revision, state, UpdateRevisionStateOptions{}))
-			loaded, err := s.storage.GetRelease(ctx, rel.Name, 1)
-			require.NoError(t, err)
-			assert.Equal(t, state.Status.String(), loaded.Status())
+			require.NoError(t, history.UpdateReleaseState(ctx, revision, state, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+			assert.Equal(t, state.Status.String(), history.Revisions()[0].Status)
 
 			for _, action := range s.client.Actions() {
 				if get, ok := action.(k8stesting.GetAction); ok {

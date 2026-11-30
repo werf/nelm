@@ -87,7 +87,6 @@ func TestHelmPendingRollbackCleanup(t *testing.T) {
 					require.NoError(t, s.backend.create(ctx, obj))
 				}
 
-				s.storage.enableRevisionSnapshot(rls.Name)
 				h, err := BuildHistory(ctx, rls.Name, s.storage)
 				require.NoError(t, err)
 				s.client.ClearActions()

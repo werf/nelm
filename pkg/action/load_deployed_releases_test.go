@@ -23,11 +23,11 @@ type countingStorager struct {
 	revisions []release.Revision
 }
 
-func (s *countingStorager) Create(ctx context.Context, rls helmrel.Accessor) error {
+func (s *countingStorager) Create(ctx context.Context, rls helmrel.Accessor, opts ...release.ReleaseStorageHistoryOptions) error {
 	return nil
 }
 
-func (s *countingStorager) Delete(ctx context.Context, name string, version int) error {
+func (s *countingStorager) Delete(ctx context.Context, name string, version int, opts ...release.ReleaseStorageHistoryOptions) error {
 	return nil
 }
 
@@ -53,7 +53,7 @@ func (s *countingStorager) LoadRevisionSummary(ctx context.Context, revision rel
 	return nil, errors.ErrUnsupported
 }
 
-func (s *countingStorager) Revisions(ctx context.Context, name string) ([]release.Revision, error) {
+func (s *countingStorager) Revisions(ctx context.Context, name string, opts ...release.ReleaseStorageHistoryOptions) ([]release.Revision, error) {
 	return s.revisions, nil
 }
 

@@ -344,6 +344,17 @@ func loadDeployedAndPendingReleases(ctx context.Context, history *release.Histor
 		if rel, found := lo.Find(preloaded, func(r helmrel.Accessor) bool {
 			return r != nil && r.Version() == revision.Version
 		}); found {
+			if opts.skipPruned && rel.Status() != revision.Status {
+				var err error
+
+				rel, err = rel.Copy()
+				if err != nil {
+					return nil, fmt.Errorf("reuse revision %d with current status: %w", revision.Version, err)
+				}
+
+				rel.SetStatus(helmreleasestatus.Status(revision.Status))
+			}
+
 			rels = append(rels, rel)
 
 			continue
@@ -481,7 +492,7 @@ func resolveDeployState(revisions []release.Revision) (int, common.DeployType) {
 	}
 }
 
-func runFailurePlan(ctx context.Context, releaseNamespace string, failedPlan *plan.Plan, installableInfos []*plan.InstallableResourceInfo, releaseInfos []*plan.ReleaseInfo, taskStore *kdutil.Concurrent[*statestore.TaskStore], logStore *kdutil.Concurrent[*logstore.LogStore], informerFactory *kdutil.Concurrent[*informer.InformerFactory], history *release.History, clientFactory *kube.ClientFactory, opts runFailureInstallPlanOptions) (result *runFailurePlanResult, nonCritErrs, critErrs *util.MultiError) {
+func runFailurePlan(ctx context.Context, releaseNamespace string, failedPlan *plan.Plan, installableInfos []*plan.InstallableResourceInfo, releaseInfos []*plan.ReleaseInfo, taskStore *kdutil.Concurrent[*statestore.TaskStore], logStore *kdutil.Concurrent[*logstore.LogStore], informerFactory *kdutil.Concurrent[*informer.InformerFactory], history release.Historier, clientFactory *kube.ClientFactory, opts runFailureInstallPlanOptions) (result *runFailurePlanResult, nonCritErrs, critErrs *util.MultiError) {
 	critErrs = &util.MultiError{}
 	nonCritErrs = &util.MultiError{}
 

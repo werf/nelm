@@ -27,11 +27,11 @@ type prunedRevisionStorager struct {
 	undecodableSet map[int]bool
 }
 
-func (s *prunedRevisionStorager) Create(ctx context.Context, rls helmrel.Accessor) error {
+func (s *prunedRevisionStorager) Create(ctx context.Context, rls helmrel.Accessor, opts ...release.ReleaseStorageHistoryOptions) error {
 	return nil
 }
 
-func (s *prunedRevisionStorager) Delete(ctx context.Context, name string, version int) error {
+func (s *prunedRevisionStorager) Delete(ctx context.Context, name string, version int, opts ...release.ReleaseStorageHistoryOptions) error {
 	return nil
 }
 
@@ -67,7 +67,7 @@ func (s *prunedRevisionStorager) LoadRevisionSummary(ctx context.Context, revisi
 	return nil, errors.ErrUnsupported
 }
 
-func (s *prunedRevisionStorager) Revisions(ctx context.Context, name string) ([]release.Revision, error) {
+func (s *prunedRevisionStorager) Revisions(ctx context.Context, name string, opts ...release.ReleaseStorageHistoryOptions) ([]release.Revision, error) {
 	return s.revisions, nil
 }
 

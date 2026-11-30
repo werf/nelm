@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -117,6 +118,43 @@ func TestOrdinaryStateUpdateReusesReadObjects(t *testing.T) {
 			assert.Equal(t, rls.Config, full.Config())
 		})
 	}
+}
+
+func TestOrdinaryHistoryDoesNotReusePayloadRewrittenOnUpdate(t *testing.T) {
+	ctx := t.Context()
+	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
+	rel := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+	rel.Manifest = "original"
+	full := multipartTestAccessor(t, rel)
+	history, err := BuildHistory(ctx, rel.Name, s.storage)
+	require.NoError(t, err)
+	require.NoError(t, history.CreateRelease(ctx, full))
+	revision := history.Revisions()[0]
+
+	s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		object := action.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap)
+		admitted, err := decodeRelease([]byte(object.Data[kubeStorageDataKey]))
+		require.NoError(t, err)
+
+		admitted.Manifest = "server rewrite"
+		body, err := encodeRelease(admitted)
+		require.NoError(t, err)
+
+		object.Data[kubeStorageDataKey] = string(body)
+
+		return false, nil, nil
+	})
+
+	opts := UpdateReleaseStateOptions{FullRelease: full}
+	require.NoError(t, history.UpdateReleaseState(ctx, revision, RevisionState{Status: helmreleasecommon.StatusFailed}, opts))
+
+	s.client.ReactionChain = s.client.ReactionChain[1:]
+	_, err = history.LoadRevision(ctx, revision, LoadRevisionOptions{})
+	require.NoError(t, err)
+	require.NoError(t, history.UpdateReleaseState(ctx, revision, RevisionState{Status: helmreleasecommon.StatusSuperseded}, opts))
+	stored, err := s.storage.GetRelease(ctx, rel.Name, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "server rewrite", stored.Manifest())
 }
 
 func TestRevisionMetadataPublicationPartialCompletion(t *testing.T) {

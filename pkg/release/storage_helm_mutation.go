@@ -14,24 +14,15 @@ import (
 )
 
 func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts CheckMutationOptions) (CheckMutationResult, error) {
-	var result CheckMutationResult
-
-	err := s.withHistoryMetadata(name, func(metadata *historyMetadata) error {
-		if metadata != nil {
-			metadata.readOnly = opts.ReadOnly
-			if !metadata.loaded {
-				metadata = nil
-			}
+	metadata := opts.snapshot
+	if metadata != nil {
+		metadata.readOnly = opts.ReadOnly
+		if !metadata.loaded {
+			metadata = nil
 		}
+	}
 
-		var err error
-
-		result, err = s.checkMutation(ctx, name, opts, metadata)
-
-		return err
-	})
-
-	return result, err
+	return s.checkMutation(ctx, name, opts, metadata)
 }
 
 func (s *releaseStorage) checkMutation(ctx context.Context, name string, opts CheckMutationOptions, metadata *historyMetadata) (CheckMutationResult, error) {
@@ -48,7 +39,8 @@ func (s *releaseStorage) checkMutation(ctx context.Context, name string, opts Ch
 			return result, err
 		}
 
-		metadata = &historyMetadata{name: name, objects: objects, orphans: orphans}
+		metadata = &historyMetadata{name: name}
+		metadata.setObjects(objects, orphans)
 	}
 
 	sources := map[int]*storedObject{}
@@ -56,7 +48,7 @@ func (s *releaseStorage) checkMutation(ctx context.Context, name string, opts Ch
 
 	var latest, lastSuccess int
 
-	for _, obj := range slices.Concat(metadata.objects, metadata.orphans) {
+	for _, obj := range slices.Concat(metadata.objects(), metadata.orphans()) {
 		r, valid, err := logicalObjectRevision(obj)
 		if err != nil {
 			return result, err
@@ -171,7 +163,7 @@ func (s *releaseStorage) checkMutation(ctx context.Context, name string, opts Ch
 			return result, fmt.Errorf("load multipart rollback source revision %d: %w", version-2, err)
 		}
 
-		result.rescueUID = sources[version-2].UID
+		result.rescueState = sources[version-2]
 
 		return result, nil
 	}
@@ -186,7 +178,7 @@ func (s *releaseStorage) checkMutation(ctx context.Context, name string, opts Ch
 				return result, fmt.Errorf("remove interrupted Helm rollback revision %d: %w", latest, err)
 			}
 
-			metadata.objects = slices.DeleteFunc(metadata.objects, func(obj *storedObject) bool { return obj == heads[latest] })
+			metadata.deleteRevision(heads[latest].Namespace, latest)
 		}
 
 		result.IgnoredRevision = latest

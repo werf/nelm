@@ -34,6 +34,8 @@ func TestMultipartCreateWritesFinalHeadOnce(t *testing.T) {
 	rls := multipartTestRelease(t, 1)
 	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
 
+	assert.Zero(t, countActions(s.client.Actions(), "get"), "publication must create the head without probing again")
+
 	created := 0
 	for _, action := range s.client.Actions() {
 		if action.GetVerb() != "create" && action.GetVerb() != "update" {

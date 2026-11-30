@@ -165,9 +165,34 @@ type ReleaseInstallOptions struct {
 	Timeout time.Duration
 }
 
+var _ release.Historier = (*savedPlanHistory)(nil)
+
+type savedPlanHistory struct {
+	release.Historier
+
+	newVersion   int
+	predecessors []helmrel.Accessor
+}
+
+func (h *savedPlanHistory) UpdateReleaseState(ctx context.Context, revision release.Revision, state release.RevisionState, opts release.UpdateReleaseStateOptions) error {
+	if revision.Version != h.newVersion {
+		opts.FullRelease, _ = lo.Find(h.predecessors, func(rel helmrel.Accessor) bool {
+			return rel != nil && rel.Name() == revision.Name && rel.Namespace() == revision.Namespace && rel.Version() == revision.Version
+		})
+	}
+
+	if err := h.Historier.UpdateReleaseState(ctx, revision, state, opts); err != nil {
+		return fmt.Errorf("update release state: %w", err)
+	}
+
+	return nil
+}
+
 type runRollbackPlanOptions struct {
 	common.ReleaseInstallRuntimeOptions
 	common.TrackingOptions
+
+	preloaded []helmrel.Accessor
 
 	LegacyPatches      spec.Patches
 	NetworkParallelism int
@@ -365,9 +390,8 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 	}
 
 	releaseStorage, err := release.NewReleaseStorage(ctx, releaseNamespace, opts.ReleaseStorageDriver, clientFactory, release.ReleaseStorageOptions{
-		HistoryLimit:    opts.ReleaseHistoryLimit,
-		SQLConnection:   opts.ReleaseStorageSQLConnection,
-		SnapshotRelease: releaseName,
+		HistoryLimit:  opts.ReleaseHistoryLimit,
+		SQLConnection: opts.ReleaseStorageSQLConnection,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("construct release storage: %w", err)
@@ -823,7 +847,12 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 	log.Default.Debug(ctx, "Execute release install plan")
 
-	executePlanErr := plan.ExecutePlan(ctx, releaseNamespace, installPlan, taskStore, logStore, informerFactory, history, clientFactory, plan.ExecutePlanOptions{
+	var executionHistory release.Historier = history
+	if usePlan {
+		executionHistory = &savedPlanHistory{Historier: history, newVersion: newRevision, predecessors: []helmrel.Accessor{prevRelease, prevDeployedRelease}}
+	}
+
+	executePlanErr := plan.ExecutePlan(ctx, releaseNamespace, installPlan, taskStore, logStore, informerFactory, executionHistory, clientFactory, plan.ExecutePlanOptions{
 		LegacyProgressReporter:   reporter,
 		TrackingOptions:          opts.TrackingOptions,
 		NetworkParallelism:       opts.NetworkParallelism,
@@ -853,7 +882,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		failureCtx, failureCtxCancelFn := newFailureContext(trackingCtx, opts.Timeout)
 		defer failureCtxCancelFn()
 
-		runFailurePlanResult, nonCritErrs, critErrs := runFailurePlan(failureCtx, releaseNamespace, installPlan, instResInfos, relInfos, taskStore, logStore, informerFactory, history, clientFactory, runFailureInstallPlanOptions{
+		runFailurePlanResult, nonCritErrs, critErrs := runFailurePlan(failureCtx, releaseNamespace, installPlan, instResInfos, relInfos, taskStore, logStore, informerFactory, executionHistory, clientFactory, runFailureInstallPlanOptions{
 			LegacyProgressReporter: reporter,
 			TrackingOptions:        opts.TrackingOptions,
 			NetworkParallelism:     opts.NetworkParallelism,
@@ -869,7 +898,15 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		}
 
 		if opts.AutoRollback && prevDeployedRelease != nil {
+			preloaded := []helmrel.Accessor{prevDeployedRelease, prevRelease}
+			for _, info := range relInfos {
+				if !usePlan && info.Release != nil && info.Release.Accessor.Version() != newRevision {
+					preloaded = append(preloaded, info.Release.Accessor)
+				}
+			}
+
 			runRollbackPlanResult, nonCritErrs, critErrs := runRollbackPlan(failureCtx, releaseName, releaseNamespace, newRelease, prevDeployedRelease, taskStore, logStore, informerFactory, history, clientFactory, runRollbackPlanOptions{
+				preloaded:                    preloaded,
 				ReleaseInstallRuntimeOptions: rollbackRuntimeOptions,
 				TrackingOptions:              opts.TrackingOptions,
 				LegacyPatches:                opts.LegacyPatches,
@@ -1223,7 +1260,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, nil, previousReleaseOptions{skipPruned: true})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, opts.preloaded, previousReleaseOptions{skipPruned: true})
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("load deployed and pending releases: %w", err))
 	}

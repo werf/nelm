@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strconv"
 	"testing"
@@ -73,6 +74,8 @@ func newTestKubeStorage(t *testing.T, kind kubeStorageKind, namespace string, hi
 				UID:               meta.GetUID(),
 				ResourceVersion:   meta.GetResourceVersion(),
 				DeletionTimestamp: meta.GetDeletionTimestamp(),
+				Finalizers:        slices.Clone(meta.GetFinalizers()),
+				OwnerReferences:   slices.Clone(meta.GetOwnerReferences()),
 				Labels:            maps.Clone(meta.GetLabels()),
 				Annotations:       maps.Clone(meta.GetAnnotations()),
 			},
@@ -438,6 +441,8 @@ func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorag
 						UID:               meta.GetUID(),
 						ResourceVersion:   meta.GetResourceVersion(),
 						DeletionTimestamp: meta.GetDeletionTimestamp(),
+						Finalizers:        slices.Clone(meta.GetFinalizers()),
+						OwnerReferences:   slices.Clone(meta.GetOwnerReferences()),
 						Labels:            maps.Clone(meta.GetLabels()),
 						Annotations:       maps.Clone(meta.GetAnnotations()),
 					},
@@ -660,8 +665,8 @@ func testLatestBodySelectors(t *testing.T, create func(*storedObject), list func
 
 type storageWithoutContextValues struct{ ReleaseStorager }
 
-func (s storageWithoutContextValues) Revisions(_ context.Context, name string) ([]Revision, error) {
-	revisions, err := s.ReleaseStorager.Revisions(context.Background(), name)
+func (s storageWithoutContextValues) Revisions(_ context.Context, name string, opts ...ReleaseStorageHistoryOptions) ([]Revision, error) {
+	revisions, err := s.ReleaseStorager.Revisions(context.Background(), name, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("read revisions: %w", err)
 	}
@@ -678,8 +683,8 @@ func (s storageWithoutContextValues) CheckMutation(_ context.Context, name strin
 	return result, nil
 }
 
-func (s storageWithoutContextValues) Create(_ context.Context, rel helmrel.Accessor) error {
-	if err := s.ReleaseStorager.Create(context.Background(), rel); err != nil {
+func (s storageWithoutContextValues) Create(_ context.Context, rel helmrel.Accessor, opts ...ReleaseStorageHistoryOptions) error {
+	if err := s.ReleaseStorager.Create(context.Background(), rel, opts...); err != nil {
 		return fmt.Errorf("create release: %w", err)
 	}
 
@@ -696,8 +701,8 @@ func (s storageWithoutContextValues) UpdateRevisionState(_ context.Context, revi
 
 type storageWithCreatePostWriteError struct{ ReleaseStorager }
 
-func (s storageWithCreatePostWriteError) Create(ctx context.Context, rel helmrel.Accessor) error {
-	if err := s.ReleaseStorager.Create(ctx, rel); err != nil {
+func (s storageWithCreatePostWriteError) Create(ctx context.Context, rel helmrel.Accessor, opts ...ReleaseStorageHistoryOptions) error {
+	if err := s.ReleaseStorager.Create(ctx, rel, opts...); err != nil {
 		return fmt.Errorf("create release: %w", err)
 	}
 

@@ -251,6 +251,7 @@ func (b *kubeStorageBackend) listMetadataPages(ctx context.Context, namespace, s
 				Key:             item.Name,
 				Labels:          item.Labels,
 				Annotations:     item.Annotations,
+				kubeMeta:        &item.ObjectMeta,
 			}); err != nil {
 				return err
 			}

@@ -193,9 +193,8 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 	}
 
 	releaseStorage, err := release.NewReleaseStorage(ctx, releaseNamespace, opts.ReleaseStorageDriver, clientFactory, release.ReleaseStorageOptions{
-		HistoryLimit:    opts.ReleaseHistoryLimit,
-		SQLConnection:   opts.ReleaseStorageSQLConnection,
-		SnapshotRelease: releaseName,
+		HistoryLimit:  opts.ReleaseHistoryLimit,
+		SQLConnection: opts.ReleaseStorageSQLConnection,
 	})
 	if err != nil {
 		return fmt.Errorf("construct release storage: %w", err)

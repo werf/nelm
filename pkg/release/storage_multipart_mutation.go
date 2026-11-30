@@ -1,7 +1,6 @@
 package release
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/labels"
 
-	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
@@ -23,23 +21,21 @@ type UpdateRevisionStateOptions struct {
 	DeployedAt time.Time
 	// Release supplies the desired lifecycle fields. The persisted snapshot supplies the payload.
 	Release helmrel.Accessor
+	// FullRelease is the complete ordinary payload, not a read projection.
+	FullRelease helmrel.Accessor
 
 	updatedRevision *Revision
+	snapshot        *historyMetadata
 }
 
 type revisionMetadataUpdate struct {
 	labels map[string]string
 	state  *RevisionState
+	full   helmrel.Accessor
 }
 
 func (s *releaseStorage) FinalizeUninstall(ctx context.Context, name string) error {
-	return s.withHistoryMetadata(name, func(metadata *historyMetadata) error {
-		if metadata != nil && !metadata.loaded {
-			metadata = nil
-		}
-
-		return s.finalizeUninstall(ctx, name, metadata)
-	})
+	return s.finalizeUninstall(ctx, name, nil)
 }
 
 func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error {
@@ -67,44 +63,43 @@ func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revis
 		state.FirstDeployed, state.LastDeployed = opts.DeployedAt, opts.DeployedAt
 	}
 
-	return s.withHistoryMetadata(revision.Name, func(metadata *historyMetadata) error {
-		if metadata == nil || !metadata.loaded {
-			return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{state: &state}, nil)
+	metadata := opts.snapshot
+	if metadata == nil || !metadata.loaded {
+		return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{state: &state, full: opts.FullRelease}, nil)
+	}
+
+	err := s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{state: &state, full: opts.FullRelease}, metadata)
+	if err != nil {
+		metadata.recordUnconfirmedMutation(err)
+
+		return err
+	}
+
+	if opts.updatedRevision != nil {
+		head, state := metadata.revisionObjects(revision.Namespace, revision.Version)
+
+		obj := head
+		if state != nil && state.head == head && head != nil {
+			obj = state
 		}
 
-		err := s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{state: &state}, metadata)
-		if err != nil {
-			metadata.recordUnconfirmedMutation(err)
+		if obj == nil {
+			return fmt.Errorf("updated revision %d is missing from release history", revision.Version)
+		}
 
+		stored, valid, err := logicalObjectRevision(obj)
+		if err != nil {
 			return err
 		}
 
-		if opts.updatedRevision != nil {
-			head, state := metadata.revisionObjects(revision.Namespace, revision.Version)
-
-			obj := head
-			if state != nil && state.head == head && head != nil {
-				obj = state
-			}
-
-			if obj == nil {
-				return fmt.Errorf("updated revision %d is missing from release history", revision.Version)
-			}
-
-			stored, valid, err := logicalObjectRevision(obj)
-			if err != nil {
-				return err
-			}
-
-			if !valid || stored.Name != revision.Name || stored.Version != revision.Version {
-				return fmt.Errorf("stored object %q does not match updated revision %d", obj.Key, revision.Version)
-			}
-
-			*opts.updatedRevision = stored
+		if !valid || stored.Name != revision.Name || stored.Version != revision.Version {
+			return fmt.Errorf("stored object %q does not match updated revision %d", obj.Key, revision.Version)
 		}
 
-		return nil
-	})
+		*opts.updatedRevision = stored
+	}
+
+	return nil
 }
 
 func (s *releaseStorage) finalizeUninstall(ctx context.Context, name string, metadata *historyMetadata) error {
@@ -142,7 +137,6 @@ func (s *releaseStorage) finalizeUninstall(ctx context.Context, name string, met
 
 		if metadata != nil {
 			metadata.deleteRevision(namespace, version)
-			s.forgetRevisionCache(namespace, name, version)
 		}
 	}
 
@@ -217,7 +211,24 @@ func (b *kubeStorageBackend) cleanupRevisionObjects(ctx context.Context, namespa
 }
 
 func (s *releaseStorage) cleanOldGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, pinnedUID string, inventory multipartCleanupInventory) error {
-	for _, obj := range metadata.objects {
+	if inventory != nil {
+		for _, obj := range metadata.objects() {
+			if !canCleanMultipartGenerations(obj, pinnedUID) {
+				continue
+			}
+
+			version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
+			if err != nil {
+				return fmt.Errorf("read multipart revision: %w", err)
+			}
+
+			if _, err := b.snapshotMultipartParts(ctx, obj.Namespace, metadata.name, version, obj, inventory); err != nil {
+				return err
+			}
+		}
+	}
+
+	for _, obj := range metadata.objects() {
 		if !canCleanMultipartGenerations(obj, pinnedUID) {
 			continue
 		}
@@ -236,7 +247,7 @@ func (s *releaseStorage) cleanOldGenerations(ctx context.Context, b *kubeStorage
 			continue
 		}
 
-		if err := s.cleanRevisionGenerations(ctx, b, metadata, obj, version, parts, inventory); err != nil {
+		if err := s.cleanRevisionGenerations(ctx, b, metadata, obj, version, parts); err != nil {
 			return err
 		}
 	}
@@ -262,11 +273,10 @@ func oneMultipartGenerationPerGroup(parts []*storedObject) bool {
 	return len(generations) == len(multipartGroups)
 }
 
-func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, obj *storedObject, version int, parts []*storedObject, inventory multipartCleanupInventory) error {
+func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, obj *storedObject, version int, parts []*storedObject) error {
 	revision := Revision{Name: metadata.name, Namespace: obj.Namespace, Version: version}
-	cache := s.revisionCache(obj.Namespace, metadata.name, version, false)
 
-	current, state, err := b.loadLinkedMultipartState(ctx, obj.head, revision, obj, cache)
+	current, state, err := b.loadHistoryState(ctx, obj.head, revision, metadata)
 	if err != nil {
 		return err
 	}
@@ -289,6 +299,8 @@ func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeSt
 	// A timed-out publication may still commit against this version. Fence it before removing its parts.
 	current, state = mutableMultipartState(current, state)
 
+	groups := state.Groups
+
 	next, err := b.changeMultipartState(ctx, current, state)
 	if err != nil {
 		metadata.recordUnconfirmedMutation(unresolvedHistoryWrite(err))
@@ -296,23 +308,16 @@ func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeSt
 	}
 
 	metadata.recordRevision(obj.head, next)
-	rememberMultipartWrite(cache, obj.head, next)
+	metadata.recordState(next, state, false)
+
+	if !maps.Equal(groups, state.Groups) {
+		return fmt.Errorf("multipart state %q references different groups after the cleanup fence; retry the command", next.Key)
+	}
 
 	for _, part := range stale {
 		if err := b.deleteMultipartObject(ctx, part); err != nil {
 			return err
 		}
-	}
-
-	if inventory != nil {
-		kept := []*storedObject{historyObjectMetadata(next)}
-		for _, part := range parts {
-			if state.Groups[part.Labels[multipartGroupLabel]].Generation == part.Labels[multipartGenerationLabel] {
-				kept = append(kept, part)
-			}
-		}
-
-		inventory[strconv.Itoa(version)] = kept
 	}
 
 	return nil
@@ -374,7 +379,7 @@ func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name
 			metadata.deleteRevision(namespace, version)
 
 			if state != nil {
-				metadata.orphans = append(metadata.orphans, state)
+				metadata.recordState(state, nil, false)
 			}
 		}
 	}
@@ -415,7 +420,7 @@ func (b *kubeStorageBackend) multipartMetadata(ctx context.Context, namespace, n
 }
 
 func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *historyMetadata, protected map[int]bool, pinnedUID string, inventory multipartCleanupInventory) error {
-	for _, obj := range slices.Clone(metadata.orphans) {
+	for _, obj := range slices.Clone(metadata.orphans()) {
 		if obj.UID == pinnedUID {
 			continue
 		}
@@ -517,25 +522,33 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	)
 
 	backend, kubernetes := s.backend.(*kubeStorageBackend)
-	if kubernetes {
-		head, err = backend.getObjectMetadata(ctx, namespace, storageKey(revision.Name, revision.Version))
-		if err != nil {
-			return err
-		}
 
-		var (
-			expectedState *storedObject
-			cache         *kdutil.Concurrent[*revisionCache]
-		)
-		if metadata != nil && metadata.readErr == nil {
-			expectedHead, state := metadata.revisionObjects(namespace, revision.Version)
-			if state != nil && state.head == expectedHead && cachedObjectMatches(head, expectedHead) {
-				expectedState = state
-				cache = s.revisionCache(namespace, revision.Name, revision.Version, true)
+	if metadata != nil && metadata.name != revision.Name {
+		return errors.New("release name differs from history")
+	}
+
+	entry := metadata.entry(revision.Version)
+	if metadata != nil && metadata.readErr != nil {
+		entry = nil
+	}
+
+	if kubernetes {
+		key := storageKey(revision.Name, revision.Version)
+		if entry != nil && entry.head != nil && (update.full != nil && entry.ordinaryObserved && !entry.ordinaryPayloadChanged && !entry.revision.Multipart || entry.state != nil && entry.state.decoded != nil && entry.state.object.head == entry.head) {
+			head = entry.head
+		} else {
+			head, err = backend.get(ctx, namespace, key)
+			if err != nil {
+				return err
 			}
 		}
 
-		obj, stored, err := backend.loadLinkedMultipartState(ctx, head, revision, expectedState, cache)
+		var snapshot *historyMetadata
+		if metadata != nil && metadata.readErr == nil {
+			snapshot = metadata
+		}
+
+		obj, stored, err := backend.loadHistoryState(ctx, head, revision, snapshot)
 		if err != nil {
 			return err
 		}
@@ -567,14 +580,17 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 				return unresolvedHistoryWrite(err)
 			}
 
-			newHead, err := backend.syncMultipartStubUsingHead(ctx, stored, next, head, cache)
+			if metadata != nil {
+				metadata.recordState(next, stored, true)
+			}
+
+			newHead, err := backend.syncMultipartStubUsingHead(ctx, stored, next, head)
 			if err != nil {
 				return fmt.Errorf("%w: release metadata was saved, but its Helm projection is incomplete: %w", errUnconfirmedHistoryMutation, err)
 			}
 
 			if metadata != nil {
 				metadata.recordRevision(newHead, next)
-				rememberMultipartWrite(cache, newHead, next)
 			}
 
 			return nil
@@ -608,19 +624,42 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		}
 	}
 
-	var predecessorDigest string
+	if update.full != nil && entry != nil && entry.ordinaryObserved && !entry.ordinaryPayloadChanged && !entry.revision.Multipart {
+		if update.full.Name() != revision.Name || update.full.Namespace() != revision.Namespace || update.full.Version() != revision.Version {
+			return errors.New("full release identity differs from selected revision")
+		}
 
-	cache := s.revisionCache(namespace, revision.Name, revision.Version, kubernetes)
+		rls, err = ReleaserToV1Release(update.full.Releaser())
+	} else {
+		if head.Body == nil {
+			head, err = s.backend.get(ctx, namespace, key)
+			if err != nil {
+				return err
+			}
 
-	head, rls, predecessorDigest, err = s.loadOrdinaryRevision(ctx, head, cache)
+			if head.deleting || head.Labels[multipartStateUIDLabel] != "" {
+				return fmt.Errorf("release head %q changed while reading its body; retry the command", key)
+			}
+		}
+
+		rls, err = decodeStoredObject(head)
+	}
+
 	if err != nil {
 		return err
 	}
 
-	if cache != nil {
-		copied, info := *rls, *rls.Info
-		copied.Info = &info
-		rls = &copied
+	if rls.Info == nil {
+		return errors.New("full release info is required for state update")
+	}
+
+	copied, info := *rls, *rls.Info
+	copied.Info = &info
+	rls = &copied
+
+	rls.Labels = maps.Clone(head.Labels)
+	if head.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+		rls.Info.Annotations = maps.Clone(head.Annotations)
 	}
 
 	if rls.Manifest == multipartManifest {
@@ -654,16 +693,16 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		return fmt.Errorf("encode release metadata: %w", err)
 	}
 
-	submitted := next.Body
-	if err := s.updateOrdinaryRelease(ctx, rls, &next, head, predecessorDigest, metadata); err != nil {
-		return err
+	var predecessor *storedObject
+	if len(head.Body) > 0 {
+		predecessor = head
 	}
 
-	if cache != nil && len(next.Body) <= multipartObjectLimit && bytes.Equal(submitted, next.Body) {
-		rememberOrdinaryWrite(cache, &next, rls)
+	if kubernetes && len(next.Body) <= multipartObjectLimit {
+		next.ResourceVersion = ""
 	}
 
-	return nil
+	return s.updateOrdinaryRelease(ctx, rls, &next, predecessor, "", metadata)
 }
 
 func (b *kubeStorageBackend) validateMultipartProjection(state *multipartState, obj *storedObject) error {

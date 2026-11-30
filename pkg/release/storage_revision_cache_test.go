@@ -1,7 +1,6 @@
 package release
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
-	chartv2 "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
 	helmstatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
@@ -26,7 +24,7 @@ func TestCommandStorageDoesNotRetainMultipartGroups(t *testing.T) {
 			rel.Config["precise"] = json.Number("9007199254740993")
 			rel.Chart.Files = []*chartcommon.File{{Name: "payload", Data: []byte("unmodified file")}}
 			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
-			s.storage.enableRevisionSnapshot(rel.Name)
+
 			revisions, err := s.storage.Revisions(ctx, rel.Name)
 			require.NoError(t, err)
 			require.Len(t, revisions, 1)
@@ -72,19 +70,6 @@ func TestCommandStorageDoesNotRetainMultipartGroups(t *testing.T) {
 	}
 }
 
-func BenchmarkCloneRevisionArchive(b *testing.B) {
-	data := &RevisionData{Archive: &chartv2.Chart{Files: []*chartcommon.File{{Name: "archive", Data: bytes.Repeat([]byte{1}, 2<<20)}}}}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-
-	for range b.N {
-		if _, err := cloneRevisionData(data); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
 func TestCommandStorageObservesStateOnlyChange(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
@@ -92,7 +77,7 @@ func TestCommandStorageObservesStateOnlyChange(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
 			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
-			s.storage.enableRevisionSnapshot(rel.Name)
+
 			revisions, err := s.storage.Revisions(ctx, rel.Name)
 			require.NoError(t, err)
 			require.Len(t, revisions, 1)
@@ -125,7 +110,7 @@ func TestCommandStorageObservesStateOnlyChange(t *testing.T) {
 				}
 			}
 
-			assert.Equal(t, 1, stateReads, "read only the changed state version")
+			assert.Equal(t, 2, stateReads, "independent reads must see current state")
 
 			withResources, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)

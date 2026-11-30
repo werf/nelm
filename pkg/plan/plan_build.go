@@ -580,7 +580,7 @@ func addFailedReleaseOps(plan *Plan, info *ReleaseInfo) error {
 	if info.State != nil {
 		state := *info.State
 		state.Status = helmreleasecommon.StatusFailed
-		op := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Config: &OperationConfigUpdateRelease{Revision: info.Revision, State: &state}}
+		op := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Config: &OperationConfigUpdateRelease{Revision: info.Revision, State: &state, Release: info.Release}}
 		lo.Must0(plan.AddOperationChain().AddOperation(op).Stage(common.StageInit).Do())
 
 		return nil
@@ -876,7 +876,7 @@ func addSupersedeReleaseOps(plan *Plan, info *ReleaseInfo) error {
 func addUninstallReleaseOps(plan *Plan, info *ReleaseInfo) error {
 	state := *info.State
 	state.Status = helmreleasecommon.StatusUninstalling
-	uninstallingOp := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Config: &OperationConfigUpdateRelease{Revision: info.Revision, State: &state}}
+	uninstallingOp := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Config: &OperationConfigUpdateRelease{Revision: info.Revision, State: &state, Release: info.Release}}
 	lo.Must0(plan.AddOperationChain().AddOperation(uninstallingOp).Stage(common.StageInit).Do())
 
 	uninstalledOp := &Operation{Type: OperationTypeDeleteRelease, Version: OperationVersionDeleteRelease, Category: OperationCategoryRelease, Config: &OperationConfigDeleteRelease{ReleaseName: info.Revision.Name, ReleaseNamespace: info.Revision.Namespace, ReleaseRevision: info.Revision.Version}}
