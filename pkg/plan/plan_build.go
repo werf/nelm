@@ -602,9 +602,9 @@ func addFailureResourceOperations(failedPlan, plan *Plan, infos []*InstallableRe
 			continue
 		}
 
-		trackReadinessOp := lo.Must(failedPlan.Operation(OperationID(OperationTypeTrackReadiness, OperationVersionTrackReadiness, OperationIteration(info.Iteration), info.ID())))
-
-		if trackReadinessOp.Status != OperationStatusFailed {
+		// Disabled final tracking drops this op when no resource operation depends on it.
+		trackReadinessOp, found := failedPlan.Operation(OperationID(OperationTypeTrackReadiness, OperationVersionTrackReadiness, OperationIteration(info.Iteration), info.ID()))
+		if !found || trackReadinessOp.Status != OperationStatusFailed {
 			continue
 		}
 
