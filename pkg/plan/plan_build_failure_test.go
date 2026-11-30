@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"context"
 	"sort"
 	"testing"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/werf/nelm/v2/pkg/common"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
@@ -44,6 +46,11 @@ func TestBuildFailurePlan(t *testing.T) {
 		{
 			name:               "keeps a resource whose readiness tracking succeeded",
 			failedPlanOps:      []*Operation{trackReadinessTestOp("a", OperationStatusCompleted)},
+			installableInfos:   []*InstallableResourceInfo{installableInfoToDeleteOnFailedInstall("a")},
+			expectedOperations: []string{},
+		},
+		{
+			name:               "keeps a resource whose readiness tracking was dropped from the failed plan",
 			installableInfos:   []*InstallableResourceInfo{installableInfoToDeleteOnFailedInstall("a")},
 			expectedOperations: []string{},
 		},
@@ -125,6 +132,26 @@ func TestBuildFailurePlan(t *testing.T) {
 			assert.Equal(t, tt.expectedOperations, meaningfulOperationIDs(failurePlan))
 		})
 	}
+}
+
+func TestBuildFailurePlanAfterPlanWithoutFinalTracking(t *testing.T) {
+	app := realInstallableInfo("app", common.StageInstall)
+	hook := realInstallableInfo("hook", common.StagePostInstall)
+	hook.MustDeleteOnFailedInstall = true
+
+	failedPlan, err := BuildPlan(context.Background(), []*InstallableResourceInfo{app, hook}, nil, nil, "default", BuildPlanOptions{NoFinalTracking: true})
+	require.NoError(t, err)
+
+	appTrackOp := lo.Must(failedPlan.Operation(OperationID(OperationTypeTrackReadiness, OperationVersionTrackReadiness, 0, app.ID())))
+	appTrackOp.Status = OperationStatusFailed
+
+	_, found := failedPlan.Operation(OperationID(OperationTypeTrackReadiness, OperationVersionTrackReadiness, 0, hook.ID()))
+	require.False(t, found)
+
+	failurePlan, err := BuildFailurePlan(failedPlan, []*InstallableResourceInfo{app, hook}, nil, BuildFailurePlanOptions{NoFinalTracking: true})
+	require.NoError(t, err)
+
+	assert.Empty(t, meaningfulOperationIDs(failurePlan))
 }
 
 func createReleaseTestOp(rel *release.VersionedRelease, status OperationStatus) *Operation {
