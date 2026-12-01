@@ -77,7 +77,7 @@ func renderValuesToleratingExtraValues(ctx context.Context, chrt helmchart.Chart
 	}
 
 	violations = lo.Filter(violations, func(v valuesSchemaViolation, _ int) bool {
-		return !dropExtraValuesViolations(v, extraFreeVals)
+		return !dropExtraValuesViolations(v, coalescedVals, extraFreeVals)
 	})
 
 	if len(violations) > 0 {
@@ -108,11 +108,15 @@ func renderValuesToleratingExtraValues(ctx context.Context, chrt helmchart.Chart
 }
 
 // dropExtraValuesViolations removes from the schema violation of the chart the errors caused
-// only by the values injected by the extra values, which are absent from the extra-free values,
-// and reports whether nothing is left.
-func dropExtraValuesViolations(violation valuesSchemaViolation, extraFreeVals map[string]interface{}) bool {
+// only by the values injected by the extra values, and reports whether nothing is left.
+func dropExtraValuesViolations(violation valuesSchemaViolation, vals, extraFreeVals map[string]interface{}) bool {
 	var verr *jsonschema.ValidationError
 	if !errors.As(violation.Err, &verr) {
+		return false
+	}
+
+	chartVals, ok := valueAtValuesPath(vals, violation.ValuesPath)
+	if !ok {
 		return false
 	}
 
@@ -121,7 +125,7 @@ func dropExtraValuesViolations(violation valuesSchemaViolation, extraFreeVals ma
 		return false
 	}
 
-	return pruneExtraValuesErrors(verr, chartExtraFreeVals) == nil
+	return pruneExtraValuesErrors(verr, chartVals, chartExtraFreeVals) == nil
 }
 
 // deleteExtraValues deletes from the coalesced values of the chart the values injected by the
@@ -140,7 +144,7 @@ func deleteExtraValues(chrt helmchart.Charter, vals, extraVals, parentGlobalExtr
 		return fmt.Errorf("create chart accessor: %w", err)
 	}
 
-	globalExtraVals := chartcommon.MergeMaps(parentGlobalExtraVals, tableValue(extraVals, "global"))
+	globalExtraVals := chartcommon.MergeMaps(tableValue(extraVals, "global"), parentGlobalExtraVals)
 
 	for _, dep := range acc.Dependencies() {
 		depAcc, err := helmchart.NewAccessor(dep)
@@ -163,19 +167,24 @@ func deleteExtraValues(chrt helmchart.Charter, vals, extraVals, parentGlobalExtr
 
 // pruneExtraValuesErrors removes from the validation error the errors caused only by the values
 // injected by the extra values and returns what is left, nil if nothing. An error is caused by
-// them if its value is absent from the extra-free values, or if it is about unknown keys whose
-// values are absent from them. An anyOf error whose alternative fails only because of them is
-// removed too.
-func pruneExtraValuesErrors(verr *jsonschema.ValidationError, extraFreeVals interface{}) *jsonschema.ValidationError {
-	if _, ok := valueAtValuesPath(extraFreeVals, verr.InstanceLocation); !ok {
+// them if its value is deleted from the values with the extra values deleted, or if it is about
+// unknown keys whose values are deleted. An anyOf error whose alternative fails only because of
+// them is removed too.
+func pruneExtraValuesErrors(verr *jsonschema.ValidationError, vals, extraFreeVals interface{}) *jsonschema.ValidationError {
+	isDeleted := func(path []string) bool {
+		_, exists := valueAtValuesPath(vals, path)
+		_, existsWithoutExtraValues := valueAtValuesPath(extraFreeVals, path)
+
+		return exists && !existsWithoutExtraValues
+	}
+
+	if isDeleted(verr.InstanceLocation) {
 		return nil
 	}
 
 	if additional, ok := verr.ErrorKind.(*kind.AdditionalProperties); ok {
-		additional.Properties = lo.Filter(additional.Properties, func(property string, _ int) bool {
-			_, ok := valueAtValuesPath(extraFreeVals, append(slices.Clone(verr.InstanceLocation), property))
-
-			return ok
+		additional.Properties = lo.Reject(additional.Properties, func(property string, _ int) bool {
+			return isDeleted(append(slices.Clone(verr.InstanceLocation), property))
 		})
 
 		if len(additional.Properties) == 0 {
@@ -191,7 +200,7 @@ func pruneExtraValuesErrors(verr *jsonschema.ValidationError, extraFreeVals inte
 
 	var causes []*jsonschema.ValidationError
 	for _, cause := range verr.Causes {
-		pruned := pruneExtraValuesErrors(cause, extraFreeVals)
+		pruned := pruneExtraValuesErrors(cause, vals, extraFreeVals)
 		if pruned == nil && isAnyOf {
 			return nil
 		}
@@ -211,7 +220,8 @@ func pruneExtraValuesErrors(verr *jsonschema.ValidationError, extraFreeVals inte
 }
 
 // deleteEqualValues deletes the values of vals equal to the values at the same paths of
-// deletedVals, and the maps left empty, except the global values unless pruneGlobal.
+// deletedVals, and the maps left empty. The global values are left as an empty map unless
+// pruneGlobal.
 func deleteEqualValues(vals, deletedVals map[string]interface{}, pruneGlobal bool) {
 	for key, deletedVal := range deletedVals {
 		val, ok := vals[key]
@@ -223,24 +233,24 @@ func deleteEqualValues(vals, deletedVals map[string]interface{}, pruneGlobal boo
 		valMap, valIsMap := val.(map[string]interface{})
 
 		switch {
-		case deletedIsMap && valIsMap:
-			if len(valMap) == 0 {
-				continue
-			}
-
+		case deletedIsMap && valIsMap && len(valMap) > 0:
 			deleteEqualValues(valMap, deletedMap, false)
 
-			if len(valMap) == 0 && (key != "global" || pruneGlobal) {
-				delete(vals, key)
+			if len(valMap) > 0 {
+				continue
 			}
-		case reflect.DeepEqual(val, deletedVal):
+		case !reflect.DeepEqual(val, deletedVal):
+			continue
+		}
+
+		if key == "global" && !pruneGlobal {
+			vals[key] = map[string]interface{}{}
+		} else {
 			delete(vals, key)
 		}
 	}
 }
 
-// userValuesExtraValues returns the extra values of all values layers, at their paths in the
-// root chart values.
 func userValuesExtraValues(userVals userValues) map[string]interface{} {
 	var extraVals map[string]interface{}
 	for _, layer := range userValuesLayers(userVals) {
@@ -252,8 +262,6 @@ func userValuesExtraValues(userVals userValues) map[string]interface{} {
 	return extraVals
 }
 
-// valueAtValuesPath returns the value at the path, whose elements are map keys or list indexes,
-// and whether it exists.
 func valueAtValuesPath(vals interface{}, path []string) (interface{}, bool) {
 	for _, key := range path {
 		switch v := vals.(type) {

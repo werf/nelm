@@ -3,6 +3,7 @@ package chart
 import (
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,6 +19,7 @@ func TestRenderChart_ValuesSchemaWithExtraValues(t *testing.T) {
 	tests := []struct {
 		name                     string
 		chart                    map[string]string
+		extraValues              string
 		noDeployExtraValues      bool
 		noValuesSchemaValidation bool
 		values                   string
@@ -101,6 +103,32 @@ func TestRenderChart_ValuesSchemaWithExtraValues(t *testing.T) {
 			wantErr: `root:\n- at '': additional properties 'fooo' not allowed\n`,
 		},
 		{
+			name: "empty maps of extra values are tolerated by root chart schema without additional properties",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", "", ""),
+				map[string]string{"values.schema.json": strictRootSchema},
+			),
+			extraValues: "werf:\n  name: proj\n  image: {}\n  tag: {}\nglobal:\n  werf:\n    name: proj\n    images: {}\n",
+		},
+		{
+			name: "list item error is reported when its location is wrong",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", "", ""),
+				map[string]string{"values.schema.json": `{"type":"object","properties":{"rows":{"type":"array","prefixItems":[{}],"items":{"properties":{"x":{"type":"integer"}}}}}}`},
+			),
+			values:  "rows:\n- {}\n- x: bad\n",
+			wantErr: `root:\n- at '/rows/0/x': got string, want integer\n`,
+		},
+		{
+			name: "global extra values of root chart override those of published subchart in its subchart",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", "", ""),
+				prefixTestFiles("charts/sub/", werfDataFlagsAsFiles(t, werfDataFlags{ExtraValues: "global:\n  env: staging\n"})),
+				map[string]string{"charts/sub/charts/subsub/values.schema.json": `{"type":"object","properties":{"global":{"type":"object","additionalProperties":false}}}`},
+			),
+			extraValues: "global:\n  env: production\n",
+		},
+		{
 			name: "published subchart extra values are tolerated by schemas of the subchart and its subchart",
 			chart: mergeTestFiles(
 				werfServiceValuesTestChart("", "", ""),
@@ -118,7 +146,7 @@ func TestRenderChart_ValuesSchemaWithExtraValues(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			flags := werfDataFlags{Values: tt.values}
 			if !tt.noDeployExtraValues {
-				flags.ExtraValues = werfStubServiceValues("")
+				flags.ExtraValues = lo.CoalesceOrEmpty(tt.extraValues, werfStubServiceValues(""))
 			}
 
 			opts := werfDataFlagsAsOptions(t, flags, RenderChartOptions{NoValuesSchemaValidation: tt.noValuesSchemaValidation})
