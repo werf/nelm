@@ -111,6 +111,24 @@ func TestRenderChart_ValuesSchemaWithExtraValues(t *testing.T) {
 			extraValues: "werf:\n  name: proj\n  image: {}\n  tag: {}\nglobal:\n  werf:\n    name: proj\n    images: {}\n",
 		},
 		{
+			name: "extra values image named global is tolerated by root chart schema without additional properties",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", "", ""),
+				map[string]string{"values.schema.json": strictRootSchema},
+			),
+			extraValues: "werf:\n  name: proj\n  image:\n    global: REPO:TAG\nglobal:\n  werf:\n    name: proj\n",
+		},
+		{
+			name: "extra values of disabled published subchart don't hide violation of equal values",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("  condition: sub.enabled\n", "", ""),
+				prefixTestFiles("charts/sub/", werfDataFlagsAsFiles(t, werfDataFlags{ExtraValues: "mode: b\n"})),
+				map[string]string{"values.schema.json": `{"type":"object","properties":{"sub":{"type":"object","properties":{"mode":{"enum":["a"]}}}}}`},
+			),
+			values:  "sub:\n  enabled: false\n  mode: b\n",
+			wantErr: `root:\n- at '/sub/mode': value must be 'a'\n`,
+		},
+		{
 			name: "list item error is reported when its location is wrong",
 			chart: mergeTestFiles(
 				werfServiceValuesTestChart("", "", ""),

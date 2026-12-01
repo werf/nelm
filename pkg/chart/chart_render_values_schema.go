@@ -38,7 +38,7 @@ type valuesSchemaViolation struct {
 // without the injected extra values are caused by the extra values too, e.g. by a schema that
 // forbids one of their keys, and are dropped as well. The violations left describe the rendered values.
 func renderValuesToleratingExtraValues(ctx context.Context, chrt helmchart.Charter, vals map[string]interface{}, userVals userValues, releaseOptions chartcommon.ReleaseOptions, caps *chartcommon.Capabilities, skipSchemaValidation bool) (chartcommon.Values, error) {
-	extraVals := userValuesExtraValues(userVals)
+	extraVals := userValuesExtraValues(chrt, userVals)
 	if skipSchemaValidation || len(extraVals) == 0 {
 		renderedValues, err := chartcommonutil.ToRenderValuesWithSchemaValidation(chrt, vals, releaseOptions, caps, skipSchemaValidation)
 		if err != nil {
@@ -131,33 +131,42 @@ func dropExtraValuesViolations(violation valuesSchemaViolation, vals, extraFreeV
 // deleteExtraValues deletes from the coalesced values of the chart the values injected by the
 // extra values of the chart and by the global extra values of its parent charts, and the maps
 // left empty. A value that differs from the extra value at its path is set by other values and
-// is kept. The global values of a dependency are kept as a map, like Helm coalesces them.
+// is kept. A dependency keeps its global values as a map, like Helm coalesces them.
 func deleteExtraValues(chrt helmchart.Charter, vals, extraVals, parentGlobalExtraVals map[string]interface{}, isRoot bool) error {
-	deleteEqualValues(vals, extraVals, isRoot)
-
-	if parentGlobalExtraVals != nil {
-		deleteEqualValues(vals, map[string]interface{}{"global": parentGlobalExtraVals}, isRoot)
-	}
-
 	acc, err := helmchart.NewAccessor(chrt)
 	if err != nil {
 		return fmt.Errorf("create chart accessor: %w", err)
 	}
 
-	globalExtraVals := chartcommon.MergeMaps(tableValue(extraVals, "global"), parentGlobalExtraVals)
-
+	deps := map[string]helmchart.Charter{}
 	for _, dep := range acc.Dependencies() {
 		depAcc, err := helmchart.NewAccessor(dep)
 		if err != nil {
 			return fmt.Errorf("create dependency accessor: %w", err)
 		}
 
-		depVals, ok := vals[depAcc.Name()].(map[string]interface{})
+		deps[depAcc.Name()] = dep
+	}
+
+	deleteEqualValues(vals, lo.OmitByKeys(extraVals, lo.Keys(deps)))
+
+	if parentGlobalExtraVals != nil {
+		deleteEqualValues(vals, map[string]interface{}{"global": parentGlobalExtraVals})
+	}
+
+	if _, ok := vals["global"]; !ok && !isRoot {
+		vals["global"] = map[string]interface{}{}
+	}
+
+	globalExtraVals := chartcommon.MergeMaps(tableValue(extraVals, "global"), parentGlobalExtraVals)
+
+	for name, dep := range deps {
+		depVals, ok := vals[name].(map[string]interface{})
 		if !ok {
 			continue
 		}
 
-		if err := deleteExtraValues(dep, depVals, tableValue(extraVals, depAcc.Name()), globalExtraVals, false); err != nil {
+		if err := deleteExtraValues(dep, depVals, tableValue(extraVals, name), globalExtraVals, false); err != nil {
 			return err
 		}
 	}
@@ -220,9 +229,8 @@ func pruneExtraValuesErrors(verr *jsonschema.ValidationError, vals, extraFreeVal
 }
 
 // deleteEqualValues deletes the values of vals equal to the values at the same paths of
-// deletedVals, and the maps left empty. The global values are left as an empty map unless
-// pruneGlobal.
-func deleteEqualValues(vals, deletedVals map[string]interface{}, pruneGlobal bool) {
+// deletedVals, and the maps left empty.
+func deleteEqualValues(vals, deletedVals map[string]interface{}) {
 	for key, deletedVal := range deletedVals {
 		val, ok := vals[key]
 		if !ok {
@@ -232,29 +240,24 @@ func deleteEqualValues(vals, deletedVals map[string]interface{}, pruneGlobal boo
 		deletedMap, deletedIsMap := deletedVal.(map[string]interface{})
 		valMap, valIsMap := val.(map[string]interface{})
 
-		switch {
-		case deletedIsMap && valIsMap && len(valMap) > 0:
-			deleteEqualValues(valMap, deletedMap, false)
+		if deletedIsMap && valIsMap && len(valMap) > 0 {
+			deleteEqualValues(valMap, deletedMap)
 
-			if len(valMap) > 0 {
-				continue
+			if len(valMap) == 0 {
+				delete(vals, key)
 			}
-		case !reflect.DeepEqual(val, deletedVal):
-			continue
-		}
-
-		if key == "global" && !pruneGlobal {
-			vals[key] = map[string]interface{}{}
-		} else {
+		} else if reflect.DeepEqual(val, deletedVal) {
 			delete(vals, key)
 		}
 	}
 }
 
-func userValuesExtraValues(userVals userValues) map[string]interface{} {
+// userValuesExtraValues returns the extra values of the values layers applied to the chart: those of
+// the disabled dependencies are not.
+func userValuesExtraValues(chrt helmchart.Charter, userVals userValues) map[string]interface{} {
 	var extraVals map[string]interface{}
 	for _, layer := range userValuesLayers(userVals) {
-		if layer.IsService && len(layer.Values) > 0 {
+		if layer.IsService && len(layer.Values) > 0 && hasDependencyAtPath(chrt, layer.DependencyPath) {
 			extraVals = chartcommon.MergeMaps(extraVals, layer.Values)
 		}
 	}
