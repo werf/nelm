@@ -44,6 +44,10 @@ func ProcessDependencies(c *chart.Chart, v common.Values) error {
 // ProcessDependenciesWithMergedValues processes dependencies like ProcessDependencies, except that v
 // must already contain the service values and the custom secret values.
 func ProcessDependenciesWithMergedValues(c *chart.Chart, v common.Values) error {
+	if err := util.SetNullValuesBeforeProcessing(c); err != nil {
+		return fmt.Errorf("save null values before processing: %w", err)
+	}
+
 	if err := processDependencyEnabled(c, v, ""); err != nil {
 		return fmt.Errorf("process dependency enabled: %w", err)
 	}

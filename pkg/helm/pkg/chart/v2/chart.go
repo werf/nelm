@@ -65,6 +65,10 @@ type Chart struct {
 	WerfDataFiles      []*common.File         `json:"-"`
 	ExtraValues        map[string]interface{} `json:"-"`
 	SecretsRuntimeData common.RuntimeData     `json:"-"`
+	// NullValuesBeforeProcessing are the nulls of the values of the chart with its secret-values.yaml
+	// before processing dependencies merged the values of other charts into them. Set by
+	// ProcessDependenciesWithMergedValues.
+	NullValuesBeforeProcessing map[string]interface{} `json:"-"`
 
 	parent       *Chart
 	dependencies []*Chart

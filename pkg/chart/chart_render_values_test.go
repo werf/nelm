@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRenderChart_NoDefaultSecretValuesIgnoresSubchartSecretValues(t *testing.T) {
@@ -28,6 +29,165 @@ func TestRenderChart_NoDefaultSecretValuesIgnoresSubchartSecretValues(t *testing
 
 			assert.Equal(t, absentValue{}, valueAtPath(t, vals, tt.subchartKey+".s"))
 			assert.Equal(t, "sub-values", valueAtPath(t, vals, tt.subchartKey+".k"))
+		})
+	}
+}
+
+func TestRenderChart_NullInParentValuesDeletesDefaultOfSubchartOfSubchartReplacingNull(t *testing.T) {
+	files := map[string]string{
+		"Chart.yaml":                         "apiVersion: v2\nname: root\nversion: 1.0.0\n",
+		"values.yaml":                        "mid:\n  leaf:\n    cfg:\n      x: null\n      keep: root\n",
+		"charts/mid/Chart.yaml":              "apiVersion: v2\nname: mid\nversion: 1.0.0\n",
+		"charts/mid/values.yaml":             "leaf:\n  cfg: null\n",
+		"charts/mid/charts/leaf/Chart.yaml":  "apiVersion: v2\nname: leaf\nversion: 1.0.0\n",
+		"charts/mid/charts/leaf/values.yaml": "cfg:\n  x: leaf\n",
+	}
+
+	result, err := renderWerfDataTestChart(t, writeWerfDataTestChart(t, files), RenderChartOptions{})
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]interface{}{"keep": "root"}, valueAtPath(t, renderedChartValues(t, result), "mid.leaf.cfg"))
+}
+
+func TestRenderChart_NullInParentValuesDeletesSubchartDefault(t *testing.T) {
+	subchartFiles := map[string]string{
+		"values.yaml":               "limits:\n  cpu: 1m\nrequests:\n  cpu: 1m\n  default-nil: null\n",
+		"charts/subsub/Chart.yaml":  "apiVersion: v2\nname: subsub\nversion: 1.0.0\n",
+		"charts/subsub/values.yaml": "x: sub\nz: sub\n",
+	}
+
+	tests := []struct {
+		name            string
+		dependencies    string
+		subDependencies string
+		subchartKey     string
+	}{
+		{name: "declared dependencies", dependencies: "- name: sub\n  version: 1.0.0", subDependencies: "- name: subsub\n  version: 1.0.0", subchartKey: "sub"},
+		{name: "alias", dependencies: "- name: sub\n  version: 1.0.0\n  alias: al", subDependencies: "- name: subsub\n  version: 1.0.0", subchartKey: "al"},
+		{name: "undeclared dependencies", subchartKey: "sub"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{
+				"Chart.yaml":  "apiVersion: v2\nname: root\nversion: 1.0.0\n",
+				"values.yaml": tt.subchartKey + ":\n  limits: null\n  subsub:\n    x: null\n",
+			}
+			if tt.dependencies != "" {
+				files["Chart.yaml"] += "dependencies:\n" + tt.dependencies + "\n"
+			}
+
+			sub := mergeTestFiles(subchartFiles, map[string]string{"Chart.yaml": "apiVersion: v2\nname: sub\nversion: 1.0.0\n"})
+			if tt.subDependencies != "" {
+				sub["Chart.yaml"] += "dependencies:\n" + tt.subDependencies + "\n"
+			}
+
+			result, err := renderWerfDataTestChart(t, writeWerfDataTestChart(t, files, prefixTestFiles("charts/sub/", sub)), RenderChartOptions{})
+			require.NoError(t, err)
+
+			vals := renderedChartValues(t, result)
+			assert.Equal(t, absentValue{}, valueAtPath(t, vals, tt.subchartKey+".limits"))
+			assert.Equal(t, map[string]interface{}{"cpu": "1m"}, valueAtPath(t, vals, tt.subchartKey+".requests"))
+			assert.Equal(t, absentValue{}, valueAtPath(t, vals, tt.subchartKey+".subsub.x"))
+			assert.Equal(t, "sub", valueAtPath(t, vals, tt.subchartKey+".subsub.z"))
+		})
+	}
+}
+
+func TestRenderChart_SubchartDefaultNullsAreNotLeaked(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  map[string]interface{}
+	}{
+		{
+			name: "global default null of a dependency nested under a map of the chart globals",
+			files: map[string]string{
+				"Chart.yaml":             "apiVersion: v2\nname: root\nversion: 1.0.0\ndependencies:\n- name: sub\n  version: 1.0.0\n",
+				"values.yaml":            "global:\n  hash:\n    inner:\n      k: root\n",
+				"charts/sub/Chart.yaml":  "apiVersion: v2\nname: sub\nversion: 1.0.0\n",
+				"charts/sub/values.yaml": "global:\n  hash:\n    inner:\n      default-nil: null\n",
+			},
+			want: map[string]interface{}{
+				"global.hash.inner":     map[string]interface{}{"k": "root"},
+				"sub.global.hash.inner": map[string]interface{}{"k": "root"},
+			},
+		},
+		{
+			name: "global default null of a dependency nested under a map of the chart globals, with a non-null default in another dependency",
+			files: map[string]string{
+				"Chart.yaml":           "apiVersion: v2\nname: root\nversion: 1.0.0\ndependencies:\n- name: a\n  version: 1.0.0\n- name: b\n  version: 1.0.0\n",
+				"charts/a/Chart.yaml":  "apiVersion: v2\nname: a\nversion: 1.0.0\n",
+				"charts/b/Chart.yaml":  "apiVersion: v2\nname: b\nversion: 1.0.0\n",
+				"charts/b/values.yaml": "global:\n  hash:\n    inner:\n      x: b\n",
+				"values.yaml":          "global:\n  hash:\n    inner:\n      k: root\n",
+				"charts/a/values.yaml": "global:\n  hash:\n    inner:\n      x: null\n",
+			},
+			want: map[string]interface{}{
+				"global.hash.inner":   map[string]interface{}{"k": "root", "x": "b"},
+				"a.global.hash.inner": map[string]interface{}{"k": "root", "x": "b"},
+				"b.global.hash.inner": map[string]interface{}{"k": "root", "x": "b"},
+			},
+		},
+		{
+			name: "null under the globals of a dependency in the chart values, with a non-null default in another dependency",
+			files: map[string]string{
+				"Chart.yaml":           "apiVersion: v2\nname: root\nversion: 1.0.0\ndependencies:\n- name: a\n  version: 1.0.0\n- name: b\n  version: 1.0.0\n",
+				"charts/a/Chart.yaml":  "apiVersion: v2\nname: a\nversion: 1.0.0\n",
+				"charts/b/Chart.yaml":  "apiVersion: v2\nname: b\nversion: 1.0.0\n",
+				"charts/b/values.yaml": "global:\n  hash:\n    inner:\n      x: b\n",
+				"values.yaml":          "global:\n  hash:\n    inner:\n      k: root\na:\n  global:\n    hash:\n      inner:\n        x: null\n",
+			},
+			want: map[string]interface{}{
+				"global.hash.inner":   map[string]interface{}{"k": "root", "x": "b"},
+				"a.global.hash.inner": map[string]interface{}{"k": "root", "x": "b"},
+				"b.global.hash.inner": map[string]interface{}{"k": "root", "x": "b"},
+			},
+		},
+		{
+			name: "default null replaced by the secret-values.yaml of a dependency declared last",
+			files: map[string]string{
+				"Chart.yaml":                  "apiVersion: v2\nname: root\nversion: 1.0.0\ndependencies:\n- name: a\n  version: 1.0.0\n- name: b\n  version: 1.0.0\n",
+				"charts/a/Chart.yaml":         "apiVersion: v2\nname: a\nversion: 1.0.0\n",
+				"charts/b/Chart.yaml":         "apiVersion: v2\nname: b\nversion: 1.0.0\n",
+				"charts/b/values.yaml":        "token: null\n",
+				"charts/b/secret-values.yaml": "token: secret\n",
+			},
+			want: map[string]interface{}{"b.token": "secret"},
+		},
+		{
+			name: "default null replaced by the secret-values.yaml of a dependency declared first",
+			files: map[string]string{
+				"Chart.yaml":                  "apiVersion: v2\nname: root\nversion: 1.0.0\ndependencies:\n- name: b\n  version: 1.0.0\n- name: a\n  version: 1.0.0\n",
+				"charts/a/Chart.yaml":         "apiVersion: v2\nname: a\nversion: 1.0.0\n",
+				"charts/b/Chart.yaml":         "apiVersion: v2\nname: b\nversion: 1.0.0\n",
+				"charts/b/values.yaml":        "token: null\n",
+				"charts/b/secret-values.yaml": "token: secret\n",
+			},
+			want: map[string]interface{}{"b.token": "secret"},
+		},
+		{
+			name: "default null of an undeclared dependency of an undeclared dependency next to a declared one",
+			files: map[string]string{
+				"Chart.yaml":                         "apiVersion: v2\nname: root\nversion: 1.0.0\ndependencies:\n- name: sib\n  version: 1.0.0\n",
+				"charts/sib/Chart.yaml":              "apiVersion: v2\nname: sib\nversion: 1.0.0\n",
+				"charts/mid/Chart.yaml":              "apiVersion: v2\nname: mid\nversion: 1.0.0\n",
+				"charts/mid/charts/leaf/Chart.yaml":  "apiVersion: v2\nname: leaf\nversion: 1.0.0\n",
+				"charts/mid/charts/leaf/values.yaml": "nested:\n  a: leaf\n  default-nil: null\n",
+			},
+			want: map[string]interface{}{"mid.leaf.nested": map[string]interface{}{"a": "leaf"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := renderWerfDataTestChart(t, writeWerfDataTestChart(t, tt.files), RenderChartOptions{})
+			require.NoError(t, err)
+
+			vals := renderedChartValues(t, result)
+			for path, want := range tt.want {
+				assert.Equal(t, want, valueAtPath(t, vals, path), path)
+			}
 		})
 	}
 }
