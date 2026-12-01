@@ -26,46 +26,6 @@ import (
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
 
-var _ http.RoundTripper = (*multipartCountingTransport)(nil)
-
-type multipartCountingTransport struct {
-	next     http.RoundTripper
-	requests *atomic.Int64
-}
-
-func (t *multipartCountingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	t.requests.Add(1)
-
-	response, err := t.next.RoundTrip(request)
-	if err != nil {
-		return nil, fmt.Errorf("perform API request: %w", err)
-	}
-
-	return response, nil
-}
-
-type multipartMeasurement struct {
-	Sample              int           `json:"sample"`
-	Backend             string        `json:"backend"`
-	Corpus              string        `json:"corpus"`
-	StoredBytes         int           `json:"storedBytes"`
-	Objects             int           `json:"objects"`
-	WriteRequests       int64         `json:"writeRequests"`
-	FullReadRequests    int64         `json:"fullReadRequests"`
-	PartialReadRequests int64         `json:"partialReadRequests"`
-	StateWriteRequests  int64         `json:"stateWriteRequests"`
-	WriteDuration       time.Duration `json:"writeDurationNs"`
-	FullReadDuration    time.Duration `json:"fullReadDurationNs"`
-	PartialReadDuration time.Duration `json:"partialReadDurationNs"`
-	StateWriteDuration  time.Duration `json:"stateWriteDurationNs"`
-	DeleteRequests      int64         `json:"deleteRequests"`
-	DeleteDuration      time.Duration `json:"deleteDurationNs"`
-	RepairRequests      int64         `json:"repairRequests"`
-	RepairDuration      time.Duration `json:"repairDurationNs"`
-	QPS                 int           `json:"qps"`
-	Burst               int           `json:"burst"`
-}
-
 func TestMultipartKubernetesAPI(t *testing.T) {
 	kubeconfig := os.Getenv("NELM_MULTIPART_KUBECONFIG")
 	if kubeconfig == "" {

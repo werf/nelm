@@ -158,3 +158,29 @@ func TestEncodeRelease_ReadableByHelm(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, helmDecoded))
 	assert.Equal(t, rls, helmDecoded)
 }
+
+func TestOrdinaryStorageReadsExactNumbers(t *testing.T) {
+	ctx := t.Context()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
+			rls.Config = map[string]any{"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), "3"}}
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+
+			ordinary, err := getTestRelease(ctx, s.storage, rls.Name, rls.Version)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Config, ordinary.Config())
+
+			history, err := BuildHistory(ctx, rls.Name, s.storage)
+			require.NoError(t, err)
+			fromHistory, err := history.Release(ctx, rls.Version)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Config, fromHistory.Config())
+
+			cached, err := history.Release(ctx, rls.Version)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Config, cached.Config())
+		})
+	}
+}

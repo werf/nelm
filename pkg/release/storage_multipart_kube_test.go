@@ -1,11 +1,16 @@
 package release
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -77,5 +82,246 @@ func TestMultipartStateRejectsDelayedStatusWrite(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, helmreleasecommon.StatusFailed, data.State.Status)
 		})
+	}
+}
+
+func TestMultipartStubMetadataAfterInterruptedSync(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+			require.NoError(t, err)
+
+			head.Labels["external"] = "yes"
+			head.Annotations["audit.example/id"] = "keep"
+			head.kubeMeta.Finalizers = []string{"external.example/hold"}
+			head.kubeMeta.OwnerReferences = []metav1.OwnerReference{{Name: "owner", UID: "owner-id"}}
+			require.NoError(t, s.backend.update(ctx, head))
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if multipartActionObject(t, kind, action).Key == head.Key {
+					return true, nil, assert.AnError
+				}
+
+				return false, nil, nil
+			})
+
+			state := revisionStateFromRelease(rel)
+			state.Status = helmreleasecommon.StatusFailed
+			require.Error(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state, UpdateRevisionStateOptions{}))
+			s.client.ReactionChain = s.client.ReactionChain[1:]
+			state.Status = helmreleasecommon.StatusSuperseded
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state, UpdateRevisionStateOptions{}))
+			got, err := s.backend.get(ctx, testNamespace, head.Key)
+			require.NoError(t, err)
+			assert.Equal(t, "superseded", got.Labels[storageLabelStatus])
+			assert.NotContains(t, got.Labels, "external")
+			assert.NotContains(t, got.Annotations, "audit.example/id")
+			assert.Equal(t, head.kubeMeta.Finalizers, got.kubeMeta.Finalizers)
+			assert.Equal(t, head.kubeMeta.OwnerReferences, got.kubeMeta.OwnerReferences)
+		})
+	}
+}
+
+func TestReservationAdmissionMetadataSurvivesPublication(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			s.client.PrependReactor("create", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				metadata, err := apimeta.Accessor(a.(k8stesting.CreateAction).GetObject())
+				require.NoError(t, err)
+
+				if metadata.GetLabels()[multipartRoleLabel] == "state" {
+					annotations := metadata.GetAnnotations()
+					annotations["example.org/audit-id"] = "create-only"
+					metadata.SetAnnotations(annotations)
+					metadata.GetLabels()["example.org/policy"] = "admitted"
+				}
+
+				return false, nil, nil
+			})
+
+			rls := multipartTestRelease(t, 1)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+			obj, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
+			require.NoError(t, err)
+			assert.Equal(t, "create-only", obj.Annotations["example.org/audit-id"])
+			assert.Equal(t, "admitted", obj.Labels["example.org/policy"])
+		})
+	}
+}
+
+func TestMultipartCreateWritesFinalHeadOnce(t *testing.T) {
+	ctx := context.Background()
+	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
+	rls := multipartTestRelease(t, 1)
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+
+	assert.Zero(t, countActions(s.client.Actions(), "get"), "publication must create the head without probing again")
+
+	created := 0
+	for _, action := range s.client.Actions() {
+		if action.GetVerb() != "create" && action.GetVerb() != "update" {
+			continue
+		}
+
+		obj := multipartActionObject(t, kubeStorageKindConfigMap, action)
+		if obj.Key != storageKey(rls.Name, rls.Version) {
+			continue
+		}
+
+		assert.Equal(t, "create", action.GetVerb())
+
+		created++
+		stored, err := decodeStoredObject(obj)
+		require.NoError(t, err)
+		assert.Equal(t, multipartManifest, stored.Manifest)
+	}
+
+	assert.Equal(t, 1, created)
+}
+
+func TestMultipartPreparingPromotionKeepsPredecessorMetadata(t *testing.T) {
+	ctx := context.Background()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	s.storage.historyLimit = 1
+	ordinary := newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusDeployed)
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
+	s.client.PrependReactor("create", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		obj := multipartActionObject(t, kubeStorageKindSecret, action)
+		if obj.DataKey == multipartChunkKey {
+			return true, nil, apierrors.NewTimeoutError("part outcome unknown", 1)
+		}
+
+		return false, nil, nil
+	})
+
+	changed := multipartTestRelease(t, 1)
+	changed.Info.Status = helmreleasecommon.StatusFailed
+	require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, changed))
+	s.client.ReactionChain = s.client.ReactionChain[1:]
+	s.client.ClearActions()
+	revisions, err := s.storage.Revisions(ctx, ordinary.Name)
+	require.NoError(t, err)
+	require.Len(t, revisions, 1)
+	assert.Equal(t, "deployed", revisions[0].Status)
+	assert.Empty(t, s.client.Actions(), "promotion metadata must not load either body")
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(ordinary.Name, 2, helmreleasecommon.StatusPendingUpgrade))))
+	previous, err := getTestRelease(ctx, s.storage, ordinary.Name, 1)
+	require.NoError(t, err, "the last deployed predecessor must survive pruning")
+	assert.Equal(t, "deployed", previous.Status())
+}
+
+func TestMultipartUnfinishedPromotionAllowsOrdinaryUpdate(t *testing.T) {
+	ctx := context.Background()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	ordinary := newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusDeployed)
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
+	s.client.PrependReactor("update", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if multipartActionObject(t, kubeStorageKindSecret, action).DataKey == multipartStateKey {
+			return true, nil, apierrors.NewTimeoutError("publication outcome unknown", 1)
+		}
+
+		return false, nil, nil
+	})
+	require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, multipartTestRelease(t, 1)))
+	s.client.ReactionChain = s.client.ReactionChain[1:]
+	ordinary.Manifest = "changed later"
+	require.NoError(t, writeTestOrdinaryRelease(ctx, t, s.storage, ordinary))
+	old, err := getTestRelease(ctx, s.storage, ordinary.Name, 1)
+	require.NoError(t, err)
+	assert.Equal(t, ordinary.Manifest, old.Manifest())
+}
+
+func TestMultipartOversizedStateAndReservedLabelsAreNotPublished(t *testing.T) {
+	for _, oversized := range []bool{false, true} {
+		t.Run(fmt.Sprint(oversized), func(t *testing.T) {
+			ctx := context.Background()
+			s := newTestMultipartStorage(t, kubeStorageKindSecret)
+
+			rls := multipartTestRelease(t, 1)
+			if oversized {
+				rls.Info.Description = strings.Repeat("x", multipartObjectLimit)
+			} else {
+				rls.Labels = map[string]string{multipartRoleLabel: "user"}
+			}
+
+			require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+
+			for _, action := range s.client.Actions() {
+				assert.NotEqual(t, "create", action.GetVerb())
+			}
+		})
+	}
+}
+
+func TestMultipartPublicationFailures(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, failure := range []string{"reservation", "part", "publication", "stub"} {
+			t.Run(string(kind)+"/"+failure, func(t *testing.T) {
+				ctx := context.Background()
+				s := newTestMultipartStorage(t, kind)
+				rls := multipartTestRelease(t, 1)
+				partWrites := 0
+				s.client.PrependReactor("*", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if action.GetVerb() != "create" && action.GetVerb() != "update" {
+						return false, nil, nil
+					}
+
+					object := multipartActionObject(t, kind, action)
+
+					match := failure == "reservation" && action.GetVerb() == "create" && object.DataKey == multipartStateKey
+					if failure == "part" && object.DataKey == multipartChunkKey {
+						partWrites++
+						match = partWrites > 1
+					}
+
+					match = match || failure == "publication" && action.GetVerb() == "update" && object.DataKey == multipartStateKey
+
+					match = match || failure == "stub" && action.GetVerb() == "create" && object.DataKey == kubeStorageDataKey
+					if match {
+						return true, nil, apierrors.NewTimeoutError("injected lost response", 1)
+					}
+
+					return false, nil, nil
+				})
+				err := createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls))
+				require.Error(t, err)
+
+				revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
+
+				_, state, stateErr := s.backend.readMultipartState(ctx, revision)
+				if failure == "reservation" {
+					require.ErrorIs(t, stateErr, ErrReleaseNotFound)
+
+					for _, action := range s.client.Actions() {
+						if action.GetVerb() == "create" {
+							assert.NotEqual(t, multipartChunkKey, multipartActionObject(t, kind, action).DataKey)
+						}
+					}
+
+					return
+				}
+
+				require.NoError(t, stateErr)
+
+				if failure == "publication" || failure == "part" {
+					assert.Equal(t, multipartPhasePreparing, state.Phase)
+					assert.Empty(t, state.Groups)
+
+					parts, err := s.backend.snapshotMultipartParts(ctx, testNamespace, state.Name, state.Revision, nil, nil)
+					require.NoError(t, err)
+					assert.NotEmpty(t, parts, "unconfirmed publication retains all disputed data")
+				} else {
+					assert.Equal(t, multipartPhasePublished, state.Phase)
+
+					_, err := getTestRelease(ctx, s.storage, rls.Name, 1)
+					require.ErrorIs(t, err, ErrReleaseNotFound)
+				}
+			})
+		}
 	}
 }
