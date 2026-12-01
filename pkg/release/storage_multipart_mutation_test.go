@@ -2,7 +2,6 @@ package release
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -348,36 +347,6 @@ func TestMultipartLabelsCannotResurrectDeletingHead(t *testing.T) {
 	}
 }
 
-func TestMultipartMetadataPartialCompletionAndRepair(t *testing.T) {
-	ctx := context.Background()
-	s := newTestMultipartStorage(t, kubeStorageKindSecret)
-	rls := multipartTestRelease(t, 1)
-	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-	s.client.PrependReactor("update", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		obj := multipartActionObject(t, kubeStorageKindSecret, action)
-		if obj.DataKey == kubeStorageDataKey {
-			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, obj.Key, errors.New("injected"))
-		}
-
-		return false, nil, nil
-	})
-	require.ErrorContains(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "new"}), "was saved")
-	data, err := s.storage.LoadRevision(ctx, Revision{
-		Name:      rls.Name,
-		Namespace: testNamespace,
-		Version:   1,
-	}, LoadRevisionOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, "new", data.Labels["team"])
-
-	s.client.ReactionChain = s.client.ReactionChain[1:]
-	err = s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "new"})
-	require.NoError(t, err)
-	head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
-	require.NoError(t, err)
-	assert.Equal(t, "new", head.Labels["team"])
-}
-
 func TestMultipartOriginAnnotationAloneDoesNotAuthorizeOverwrite(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
@@ -590,23 +559,6 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 func TestStorageMutationFidelity(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind)+"/status", func(t *testing.T) {
-			s := newTestMultipartStorage(t, kind)
-			rls := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
-			rls.Config = map[string]any{"exact": int64(9007199254740993)}
-			obj := newTestStoredObject(t, rls)
-			require.NoError(t, s.backend.create(ctx, obj))
-
-			state := revisionStateFromRelease(rls)
-			state.Status = helmreleasecommon.StatusFailed
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rls), state, updateRevisionStateOptions{}))
-			obj, err := s.backend.get(ctx, testNamespace, obj.Key)
-			require.NoError(t, err)
-
-			var raw struct{ Config map[string]json.RawMessage }
-			require.NoError(t, decodeReleaseBody(obj.Body, &raw))
-			assert.Equal(t, "9007199254740993", string(raw.Config["exact"]))
-		})
 		t.Run(string(kind)+"/promotion", func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)

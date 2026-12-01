@@ -277,11 +277,6 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 					assert.False(t, strings.Contains(name, ".config.") || strings.Contains(name, ".defaults.") || strings.Contains(name, ".archive."), name)
 				}
 			}
-
-			revisions, err := s.storage.Revisions(ctx, rls.Name)
-			require.NoError(t, err)
-			require.Len(t, revisions, 1)
-			assert.True(t, revisions[0].Multipart)
 		})
 	}
 }

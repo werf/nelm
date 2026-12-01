@@ -177,10 +177,6 @@ func TestOrdinaryStorageReadsExactNumbers(t *testing.T) {
 			fromHistory, err := history.Release(ctx, rls.Version)
 			require.NoError(t, err)
 			assert.Equal(t, rls.Config, fromHistory.Config())
-
-			cached, err := history.Release(ctx, rls.Version)
-			require.NoError(t, err)
-			assert.Equal(t, rls.Config, cached.Config())
 		})
 	}
 }

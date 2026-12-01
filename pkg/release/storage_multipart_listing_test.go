@@ -396,28 +396,6 @@ func TestMultipartSummaryAPIErrors(t *testing.T) {
 	}
 }
 
-func TestMultipartRevisionMetadataNeverLoadsBodies(t *testing.T) {
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			ctx := context.Background()
-			s := newTestMultipartStorage(t, kind)
-			rls := multipartTestRelease(t, 1)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			s.client.ClearActions()
-
-			revisions, err := s.storage.Revisions(ctx, rls.Name)
-			require.NoError(t, err)
-			require.Len(t, revisions, 1)
-			assert.Equal(t, 1, revisions[0].Version)
-
-			latest, err := s.storage.LatestRevisions(ctx, LatestRevisionsOptions{})
-			require.NoError(t, err)
-			require.Len(t, latest, 1)
-			assert.Empty(t, s.client.Actions(), "metadata listings must not call the body client")
-		})
-	}
-}
-
 func TestMultipartAuthoritativeSelectorAndSummary(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
@@ -492,13 +470,18 @@ func TestForeignNelmObjectsDoNotBreakReleaseListings(t *testing.T) {
 				require.NoError(t, s.backend.create(ctx, &storedObject{Namespace: testNamespace, Key: key, DataKey: "settings", Body: []byte("settings"), Labels: labels}))
 			}
 
+			s.client.ClearActions()
+
 			revisions, err := s.storage.Revisions(ctx, rls.Name)
 			require.NoError(t, err)
 			require.Len(t, revisions, 1)
+			assert.Equal(t, 1, revisions[0].Version)
+			assert.True(t, revisions[0].Multipart)
 
 			latest, err := s.storage.LatestRevisions(ctx, LatestRevisionsOptions{})
 			require.NoError(t, err)
 			require.Len(t, latest, 1)
+			assert.Empty(t, s.client.Actions(), "metadata listings must not call the body client")
 
 			summaries, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
 			require.NoError(t, err)

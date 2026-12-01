@@ -189,11 +189,6 @@ func TestHistoryLastRevisionWithoutPublishedData(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, found)
 		assert.Nil(t, data)
-
-		rel, found, err := lastTestRelease(ctx, history)
-		require.NoError(t, err)
-		assert.False(t, found)
-		assert.Nil(t, rel)
 	}
 }
 

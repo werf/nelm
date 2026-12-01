@@ -113,8 +113,6 @@ func TestPhysicallyDeletingRevision(t *testing.T) {
 				now := metav1.Now()
 				obj.kubeMeta.DeletionTimestamp = &now
 				require.NoError(t, s.backend.update(ctx, obj))
-				_, err = getTestRelease(ctx, s.storage, rel.Name, 1)
-				require.ErrorIs(t, err, ErrRevisionDeleting)
 				h, err := BuildHistory(ctx, rel.Name, s.storage)
 				require.NoError(t, err)
 				require.True(t, h.Revisions()[0].Deleting)

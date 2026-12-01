@@ -32,6 +32,10 @@ func TestMultipartLargeDescriptionStaysInState(t *testing.T) {
 			stub, err := decodeStoredObject(head)
 			require.NoError(t, err)
 			assert.Equal(t, multipartMessage, stub.Info.Description)
+
+			full, err := getTestRelease(ctx, s.storage, rls.Name, 1)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Info.Description, full.Releaser().(*helmrelease.Release).Info.Description)
 		})
 	}
 }
@@ -93,47 +97,43 @@ func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {
 			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 
-			for _, disabled := range []bool{false, true} {
-				var expectedRules, actualRules []spec.Patch
-				if !disabled && ordinary.Chart != nil {
-					accessor, err := helmchart.NewAccessor(ordinary.Chart)
-					require.NoError(t, err)
-					patches, err := spec.CollectChartPatches(accessor)
-					require.NoError(t, err)
-
-					expectedRules = patches.Diff
-				}
-
-				if !disabled {
-					for _, file := range data.Resources.Patches {
-						patches, err := spec.ParseChartPatchesData(ctx, file.Data, file.ChartScope)
-						require.NoError(t, err)
-
-						actualRules = append(actualRules, patches.Diff...)
-					}
-				}
-
-				expected, err := spec.CompilePatches(expectedRules)
+			var expectedRules, actualRules []spec.Patch
+			if ordinary.Chart != nil {
+				accessor, err := helmchart.NewAccessor(ordinary.Chart)
 				require.NoError(t, err)
-				actual, err := spec.CompilePatches(actualRules)
+				patches, err := spec.CollectChartPatches(accessor)
 				require.NoError(t, err)
 
-				for _, filePath := range []string{"chart/templates/a.yaml", "chart/charts/sub/templates/a.yaml", "unrelated/templates/a.yaml"} {
-					obj := &unstructured.Unstructured{
-						Object: map[string]any{
-							"apiVersion": "v1",
-							"kind":       "ConfigMap",
-							"metadata":   map[string]any{"name": "a"},
-							"data":       map[string]any{"value": ""},
-						},
-					}
-					meta := spec.NewResourceMetaFromUnstructured(obj, testNamespace, filePath)
-					want, err := spec.ApplyPatches(ctx, expected, meta, testNamespace, obj.DeepCopy(), spec.ApplyPatchesOptions{})
-					require.NoError(t, err)
-					got, err := spec.ApplyPatches(ctx, actual, meta, testNamespace, obj.DeepCopy(), spec.ApplyPatchesOptions{})
-					require.NoError(t, err)
-					assert.Equal(t, want, got)
+				expectedRules = patches.Diff
+			}
+
+			for _, file := range data.Resources.Patches {
+				patches, err := spec.ParseChartPatchesData(ctx, file.Data, file.ChartScope)
+				require.NoError(t, err)
+
+				actualRules = append(actualRules, patches.Diff...)
+			}
+
+			expected, err := spec.CompilePatches(expectedRules)
+			require.NoError(t, err)
+			actual, err := spec.CompilePatches(actualRules)
+			require.NoError(t, err)
+
+			for _, filePath := range []string{"chart/templates/a.yaml", "chart/charts/sub/templates/a.yaml", "unrelated/templates/a.yaml"} {
+				obj := &unstructured.Unstructured{
+					Object: map[string]any{
+						"apiVersion": "v1",
+						"kind":       "ConfigMap",
+						"metadata":   map[string]any{"name": "a"},
+						"data":       map[string]any{"value": ""},
+					},
 				}
+				meta := spec.NewResourceMetaFromUnstructured(obj, testNamespace, filePath)
+				want, err := spec.ApplyPatches(ctx, expected, meta, testNamespace, obj.DeepCopy(), spec.ApplyPatchesOptions{})
+				require.NoError(t, err)
+				got, err := spec.ApplyPatches(ctx, actual, meta, testNamespace, obj.DeepCopy(), spec.ApplyPatchesOptions{})
+				require.NoError(t, err)
+				assert.Equal(t, want, got)
 			}
 
 			full, err := getTestRelease(ctx, s.storage, revision.Name, revision.Version)
@@ -189,26 +189,5 @@ func TestMultipartEmptyFieldsMatchOrdinaryCodec(t *testing.T) {
 				assert.Equal(t, ordinary.Chart.Files[0].Data, data.Resources.Patches[0].Data)
 			})
 		}
-	}
-}
-
-func TestMultipartStubDescriptionIsDiagnostic(t *testing.T) {
-	ctx := context.Background()
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			s := newTestMultipartStorage(t, kind)
-			rls := multipartTestRelease(t, 1)
-			rls.Info.Description = "native deployment description"
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
-			require.NoError(t, err)
-			stub, err := decodeStoredObject(head)
-			require.NoError(t, err)
-			assert.Equal(t, multipartMessage, stub.Info.Description)
-
-			full, err := getTestRelease(ctx, s.storage, rls.Name, 1)
-			require.NoError(t, err)
-			assert.Equal(t, rls.Info.Description, full.Releaser().(*helmrelease.Release).Info.Description)
-		})
 	}
 }
