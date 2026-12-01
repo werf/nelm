@@ -424,10 +424,11 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		return fmt.Errorf("prepare release for storage: %w", err)
 	}
 
-	backend, kubeBackend := s.backend.(*kubeStorageBackend)
-	if kubeBackend && rls.Version <= 0 {
+	if rls.Version <= 0 {
 		return errors.New("positive revision is required")
 	}
+
+	backend, kubeBackend := s.backend.(*kubeStorageBackend)
 
 	if rls.Manifest == multipartManifest {
 		return fmt.Errorf("release %q revision %d is a diagnostic multipart stub, not a release to store", rls.Name, rls.Version)
@@ -447,7 +448,7 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	if kubeBackend && len(obj.Body) > multipartObjectLimit {
 		write, err = backend.prepareMultipart(rls, obj, nil)
 		if err != nil {
-			return fmt.Errorf("split release into multipart objects: %w", err)
+			return err
 		}
 	}
 
@@ -704,7 +705,7 @@ func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 			SHA256:          fmt.Sprintf("%x", sha256.Sum256(predecessor.Body)),
 		})
 		if err != nil {
-			return fmt.Errorf("split release into multipart objects: %w", err)
+			return err
 		}
 
 		head, err := backend.publishMultipart(ctx, write, false, nil)

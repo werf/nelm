@@ -71,10 +71,6 @@ func (s *prunedRevisionStorager) Revisions(ctx context.Context, name string, opt
 	return s.revisions, nil
 }
 
-func (s *prunedRevisionStorager) Update(ctx context.Context, rls helmrel.Accessor) error {
-	return nil
-}
-
 func (s *prunedRevisionStorager) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
 	return nil
 }

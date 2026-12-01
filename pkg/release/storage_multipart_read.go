@@ -95,10 +95,13 @@ func (s *releaseStorage) loadRevision(ctx context.Context, revision Revision, op
 		}
 	} else {
 		head, err = s.backend.get(ctx, revision.Namespace, key)
+		if err != nil {
+			err = fmt.Errorf("get release object %q (namespace: %q): %w", key, revision.Namespace, err)
+		}
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("get release object %q (namespace: %q): %w", key, revision.Namespace, err)
+		return nil, err
 	}
 
 	if head.deleting {

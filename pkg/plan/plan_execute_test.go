@@ -52,7 +52,7 @@ func TestV2PlanUpdatesOnlyPersistedState(t *testing.T) {
 	history, err := release.BuildHistory(ctx, "app", struct{ release.ReleaseStorager }{ReleaseStorager: store})
 	require.NoError(t, err)
 
-	persisted := &v1release.Release{Name: "app", Namespace: "ns", Version: 1, Info: &v1release.Info{Status: status.StatusPendingUpgrade}, Config: map[string]any{"exact": json.Number("9007199254740993")}}
+	persisted := &v1release.Release{Name: "app", Namespace: "ns", Version: 1, Manifest: "persisted manifest", Info: &v1release.Info{Status: status.StatusPendingUpgrade}, Config: map[string]any{"exact": json.Number("9007199254740993")}}
 	acc, err := helmrel.NewAccessor(persisted)
 	require.NoError(t, err)
 	require.NoError(t, history.CreateRelease(ctx, acc))

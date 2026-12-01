@@ -68,12 +68,6 @@ func (s *stubStorager) Revisions(ctx context.Context, name string, opts ...Relea
 	return s.revisions, nil
 }
 
-func (s *stubStorager) Update(ctx context.Context, rls helmrel.Accessor) error {
-	s.writeErrs = append(s.writeErrs, ctx.Err())
-
-	return nil
-}
-
 func (s *stubStorager) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
 	return nil
 }

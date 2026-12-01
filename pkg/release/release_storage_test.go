@@ -922,3 +922,16 @@ func TestKubeStorageRequiresMetadata(t *testing.T) {
 		require.ErrorContains(t, err, "metadata client")
 	}
 }
+
+func TestCreateRejectsNonPositiveRevisionOnEveryDriver(t *testing.T) {
+	ctx := t.Context()
+	storage := newReleaseStorage(testNamespace, newMemoryStorageBackend(), 0)
+	history, err := BuildHistory(ctx, "app", storage)
+	require.NoError(t, err)
+
+	require.ErrorContains(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, "app", 0, helmreleasecommon.StatusPendingInstall)), "positive revision is required")
+
+	revisions, err := storage.Revisions(ctx, "app")
+	require.NoError(t, err)
+	assert.Empty(t, revisions)
+}

@@ -229,10 +229,10 @@ func TestMultipartUnfinishedPromotionAllowsOrdinaryUpdate(t *testing.T) {
 	})
 	require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, multipartTestRelease(t, 1)))
 	s.client.ReactionChain = s.client.ReactionChain[1:]
-	ordinary.Manifest = "changed later"
-	require.NoError(t, writeTestOrdinaryRelease(ctx, t, s.storage, ordinary))
+	require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(ordinary), RevisionState{Status: helmreleasecommon.StatusSuperseded}, UpdateRevisionStateOptions{}))
 	old, err := getTestRelease(ctx, s.storage, ordinary.Name, 1)
 	require.NoError(t, err)
+	assert.Equal(t, "superseded", old.Status())
 	assert.Equal(t, ordinary.Manifest, old.Manifest())
 }
 

@@ -840,3 +840,29 @@ func TestRevisionMetadataRejectsNamespaceMismatch(t *testing.T) {
 	require.Error(t, updateTestRevisionState(ctx, t, s.storage, revision, state, UpdateRevisionStateOptions{}))
 	assert.Empty(t, s.client.Actions())
 }
+
+func TestMultipartStateUpdateReportsUnreadableAdmittedState(t *testing.T) {
+	ctx := t.Context()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	rel := multipartTestRelease(t, 1)
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+
+	history, err := BuildHistory(ctx, rel.Name, s.storage)
+	require.NoError(t, err)
+	require.Len(t, history.Revisions(), 1)
+
+	s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+		metadata, err := apimeta.Accessor(a.(k8stesting.UpdateAction).GetObject())
+		require.NoError(t, err)
+
+		if metadata.GetLabels()[multipartRoleLabel] == "state" {
+			delete(metadata.GetLabels(), multipartPhaseLabel)
+		}
+
+		return false, nil, nil
+	})
+
+	err = history.UpdateReleaseState(ctx, history.Revisions()[0], RevisionState{Status: helmreleasecommon.StatusSuperseded}, UpdateReleaseStateOptions{})
+	require.ErrorContains(t, err, "phase")
+	assert.Empty(t, history.Revisions())
+}

@@ -57,10 +57,6 @@ func (s *countingStorager) Revisions(ctx context.Context, name string, opts ...r
 	return s.revisions, nil
 }
 
-func (s *countingStorager) Update(ctx context.Context, rls helmrel.Accessor) error {
-	return nil
-}
-
 func (s *countingStorager) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
 	return nil
 }

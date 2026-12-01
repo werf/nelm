@@ -70,6 +70,19 @@ func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revis
 		return err
 	}
 
+	entry := metadata.entry(revision.Version)
+	if entry == nil {
+		return fmt.Errorf("updated revision %d is missing from release history", revision.Version)
+	}
+
+	if entry.revisionErr != nil {
+		return fmt.Errorf("read updated revision %d: %w", revision.Version, entry.revisionErr)
+	}
+
+	if !entry.visible {
+		return fmt.Errorf("updated revision %d is not a readable revision of release %q", revision.Version, revision.Name)
+	}
+
 	return nil
 }
 
