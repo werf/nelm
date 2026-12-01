@@ -13,14 +13,13 @@ import (
 
 	"github.com/werf/logboek"
 	nelmcommon "github.com/werf/nelm/v2/pkg/common"
-	v3chart "github.com/werf/nelm/v2/pkg/helm/intern/chart/v3"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/loader"
 	v2chart "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
-type fallbackChartFilesAI struct {
+type valuesSchemaChartFilesAI struct {
 	childSchema     string
 	dependencyBlock string
 	rootSchema      string
@@ -41,27 +40,19 @@ func (l *capturingLoggerAI) Debug(ctx context.Context, format string, a ...inter
 	l.messages.WriteString(format)
 }
 
-func (l *capturingLoggerAI) sawFallbackDebug() bool {
+func (l *capturingLoggerAI) sawToleratedDebug() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	return bytes.Contains(l.messages.Bytes(), []byte("injected service values"))
+	return bytes.Contains(l.messages.Bytes(), []byte("injected extra values"))
 }
 
-func TestChartHasExtraValues(t *testing.T) {
-	assert.False(t, chartHasExtraValues(&v2chart.Chart{}), "v2 chart with nil ExtraValues")
-	assert.False(t, chartHasExtraValues(&v2chart.Chart{ExtraValues: map[string]any{}}), "v2 chart with empty ExtraValues")
-	assert.True(t, chartHasExtraValues(&v2chart.Chart{ExtraValues: map[string]any{"werf": map[string]any{}}}), "v2 chart with populated ExtraValues")
-	assert.False(t, chartHasExtraValues(&v3chart.Chart{}), "v3 chart with nil ExtraValues")
-	assert.True(t, chartHasExtraValues(&v3chart.Chart{ExtraValues: map[string]any{"werf": map[string]any{}}}), "v3 chart with populated ExtraValues")
-}
-
-func TestServiceValuesFallback_ChartWithSubchart_StrictRootSchema_Renders(t *testing.T) {
-	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{rootSchema: strictRootSchemaJSONAI(), userValuesYAML: "foo: bar\n"})
-	ctx, c := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
+func TestValuesSchemaWithExtraValues_ChartWithSubchart_StrictRootSchema_Renders(t *testing.T) {
+	chartPath := writeValuesSchemaChartAI(t, valuesSchemaChartFilesAI{rootSchema: strictRootSchemaJSONAI(), userValuesYAML: "foo: bar\n"})
+	ctx, c := loadChartWithExtraValuesAI(t, chartPath, extraValuesAI())
 	require.NotEmpty(t, c.ExtraValues)
 
-	vals, err := runFallbackAI(t, ctx, chartPath, c, map[string]any{"foo": "override"})
+	vals, err := renderValuesSchemaTestAI(t, ctx, c, map[string]any{"foo": "override"})
 	require.NoError(t, err)
 
 	rendered := vals.AsMap()["Values"]
@@ -71,49 +62,48 @@ func TestServiceValuesFallback_ChartWithSubchart_StrictRootSchema_Renders(t *tes
 		renderedMap = chartcommon.Values(rendered.(map[string]any))
 	}
 
-	assert.Contains(t, renderedMap, "werf", "service values must remain in the rendered values")
+	assert.Contains(t, renderedMap, "werf", "extra values must remain in the rendered values")
 	assert.Contains(t, renderedMap, "global")
 }
 
-func TestServiceValuesFallback_ConditionOnServiceValue_DivergentGraph_Refused(t *testing.T) {
-	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{
+func TestValuesSchemaWithExtraValues_ConditionOnExtraValue_Renders(t *testing.T) {
+	chartPath := writeValuesSchemaChartAI(t, valuesSchemaChartFilesAI{
 		dependencyBlock: "dependencies:\n  - name: child\n    version: 0.1.0\n    condition: werf.is_stub\n",
-		rootSchema:      strictRootSchemaJSONAI(),
+		rootSchema:      `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"properties":{"foo":{"type":"string"},"child":{"type":"object"},"werf":{"type":"object","additionalProperties":false,"properties":{"is_stub":{"type":"boolean"}}}}}`,
 		userValuesYAML:  "foo: bar\nwerf:\n  is_stub: false\n",
 	})
 	extra := map[string]any{
 		"werf":   map[string]any{"name": "proj", "is_stub": true},
 		"global": map[string]any{"werf": map[string]any{"name": "proj"}},
 	}
-	ctx, c := loadChartWithServiceValuesAI(t, chartPath, extra)
+	ctx, c := loadChartWithExtraValuesAI(t, chartPath, extra)
 
-	_, err := runFallbackAI(t, ctx, chartPath, c, map[string]any{"foo": "override"})
-	require.Error(t, err, "when a service value drives dependency enablement, the fallback must refuse rather than validate a different graph")
-	assert.Contains(t, err.Error(), "--no-values-schema-validation")
+	_, err := renderValuesSchemaTestAI(t, ctx, c, map[string]any{"foo": "override"})
+	require.NoError(t, err, "the values of the rendered dependency graph are validated, even when an extra value drives dependency enablement")
 }
 
-func TestServiceValuesFallback_DebugMessage_OnlyOnAccept(t *testing.T) {
+func TestValuesSchemaWithExtraValues_DebugMessage_OnlyOnAccept(t *testing.T) {
 	original := log.Default
 	captured := &capturingLoggerAI{Logger: original}
 	log.Default = captured
 	t.Cleanup(func() { log.Default = original })
 
-	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{rootSchema: strictRootSchemaJSONAI(), userValuesYAML: "foo: bar\n"})
+	chartPath := writeValuesSchemaChartAI(t, valuesSchemaChartFilesAI{rootSchema: strictRootSchemaJSONAI(), userValuesYAML: "foo: bar\n"})
 
-	ctx, c := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
-	_, err := runFallbackAI(t, ctx, chartPath, c, map[string]any{"foo": "override"})
+	ctx, c := loadChartWithExtraValuesAI(t, chartPath, extraValuesAI())
+	_, err := renderValuesSchemaTestAI(t, ctx, c, map[string]any{"foo": "override"})
 	require.NoError(t, err)
-	assert.True(t, captured.sawFallbackDebug(), "accepted fallback must emit the debug message")
+	assert.True(t, captured.sawToleratedDebug(), "tolerated violations must emit the debug message")
 
 	captured.messages.Reset()
 
-	ctx2, c2 := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
-	_, err = runFallbackAI(t, ctx2, chartPath, c2, map[string]any{"foo": "override", "fooo": "typo"})
+	ctx2, c2 := loadChartWithExtraValuesAI(t, chartPath, extraValuesAI())
+	_, err = renderValuesSchemaTestAI(t, ctx2, c2, map[string]any{"foo": "override", "fooo": "typo"})
 	require.Error(t, err)
-	assert.False(t, captured.sawFallbackDebug(), "rejected fallback must not emit the accept debug message")
+	assert.False(t, captured.sawToleratedDebug(), "reported violations must not emit the debug message")
 }
 
-func TestServiceValuesFallback_DeliberateStringConstraintOnServiceKey_Bypassed(t *testing.T) {
+func TestValuesSchemaWithExtraValues_DeliberateStringConstraintOnExtraValuesKey_Bypassed(t *testing.T) {
 	cases := map[string]string{
 		"root werf as string":         `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"foo":{"type":"string"},"werf":{"type":"string"}}}`,
 		"global.werf as string":       `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"foo":{"type":"string"},"global":{"type":"object","properties":{"werf":{"type":"string"}}}}}`,
@@ -122,16 +112,16 @@ func TestServiceValuesFallback_DeliberateStringConstraintOnServiceKey_Bypassed(t
 
 	for name, schema := range cases {
 		t.Run(name, func(t *testing.T) {
-			chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{rootSchema: schema, userValuesYAML: "foo: bar\n"})
-			ctx, c := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
+			chartPath := writeValuesSchemaChartAI(t, valuesSchemaChartFilesAI{rootSchema: schema, userValuesYAML: "foo: bar\n"})
+			ctx, c := loadChartWithExtraValuesAI(t, chartPath, extraValuesAI())
 
-			_, err := runFallbackAI(t, ctx, chartPath, c, map[string]any{"foo": "override"})
-			require.NoError(t, err, "a deliberate but unsatisfiable-under-werf constraint on a service key is bypassed by design")
+			_, err := renderValuesSchemaTestAI(t, ctx, c, map[string]any{"foo": "override"})
+			require.NoError(t, err, "a constraint on an extra values key is bypassed by design")
 		})
 	}
 }
 
-func TestServiceValuesFallback_KeywordAgnostic_PassThrough(t *testing.T) {
+func TestValuesSchemaWithExtraValues_KeywordAgnostic_PassThrough(t *testing.T) {
 	cases := map[string]string{
 		"unevaluatedProperties false": `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"foo":{"type":"string"},"child":{"type":"object"}},"unevaluatedProperties":false}`,
 		"not required werf":           `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","not":{"required":["werf"]}}`,
@@ -140,60 +130,69 @@ func TestServiceValuesFallback_KeywordAgnostic_PassThrough(t *testing.T) {
 
 	for name, schema := range cases {
 		t.Run(name, func(t *testing.T) {
-			chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{rootSchema: schema, userValuesYAML: "foo: bar\n"})
-			ctx, c := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
+			chartPath := writeValuesSchemaChartAI(t, valuesSchemaChartFilesAI{rootSchema: schema, userValuesYAML: "foo: bar\n"})
+			ctx, c := loadChartWithExtraValuesAI(t, chartPath, extraValuesAI())
 
-			_, err := runFallbackAI(t, ctx, chartPath, c, map[string]any{"foo": "override"})
-			require.NoError(t, err, "the fallback re-runs the real validator, so it tolerates service values under any rejection keyword")
+			_, err := renderValuesSchemaTestAI(t, ctx, c, map[string]any{"foo": "override"})
+			require.NoError(t, err, "extra values are tolerated under any rejection keyword")
 		})
 	}
 }
 
-func TestServiceValuesFallback_NoExtraValues_NotEntered(t *testing.T) {
+func TestValuesSchemaWithExtraValues_NoExtraValues_NotEntered(t *testing.T) {
 	original := log.Default
 	captured := &capturingLoggerAI{Logger: original}
 	log.Default = captured
 	t.Cleanup(func() { log.Default = original })
 
-	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{rootSchema: strictRootSchemaJSONAI(), userValuesYAML: "foo: bar\n"})
-	ctx, c := loadChartWithServiceValuesAI(t, chartPath, nil)
+	chartPath := writeValuesSchemaChartAI(t, valuesSchemaChartFilesAI{rootSchema: strictRootSchemaJSONAI(), userValuesYAML: "foo: bar\n"})
+	ctx, c := loadChartWithExtraValuesAI(t, chartPath, nil)
 	require.Empty(t, c.ExtraValues)
-	require.False(t, chartHasExtraValues(c), "guard must report no service values")
 
-	_, err := runFallbackAI(t, ctx, chartPath, c, map[string]any{"foo": "override", "fooo": "typo"})
+	_, err := renderValuesSchemaTestAI(t, ctx, c, map[string]any{"foo": "override", "fooo": "typo"})
 	require.Error(t, err, "plain-nelm schema violations must still surface, unchanged")
 	assert.Contains(t, err.Error(), "fooo")
-	assert.False(t, captured.sawFallbackDebug(), "the fallback must not be entered when the chart carries no service values")
+	assert.False(t, captured.sawToleratedDebug(), "violations must not be tolerated when the chart has no extra values")
 }
 
-func TestServiceValuesFallback_RequiredWerf_ForbiddenGlobal_StillFails(t *testing.T) {
+func TestValuesSchemaWithExtraValues_RequiredWerf_ForbiddenGlobal_StillFails(t *testing.T) {
 	schema := `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["werf"],"properties":{"foo":{"type":"string"},"child":{"type":"object"},"werf":{"type":"object"}}}`
-	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{rootSchema: schema, userValuesYAML: "foo: bar\n"})
-	ctx, c := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
+	chartPath := writeValuesSchemaChartAI(t, valuesSchemaChartFilesAI{rootSchema: schema, userValuesYAML: "foo: bar\n"})
+	ctx, c := loadChartWithExtraValuesAI(t, chartPath, extraValuesAI())
 
-	_, err := runFallbackAI(t, ctx, chartPath, c, map[string]any{"foo": "override"})
-	require.Error(t, err, "a schema that requires werf but forbids global is unsatisfiable under werf; the service-free fallback drops werf and fails")
+	_, err := renderValuesSchemaTestAI(t, ctx, c, map[string]any{"foo": "override"})
+	require.Error(t, err, "a schema that requires werf but forbids global is unsatisfiable with extra values")
 	assert.Contains(t, err.Error(), "werf")
 }
 
-func TestServiceValuesFallback_SubchartOwnStrictSchema_ReceivesPropagatedGlobal_Renders(t *testing.T) {
+func TestValuesSchemaWithExtraValues_RequirementDependingOnExtraValues_StillFails(t *testing.T) {
+	schema := `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","if":{"required":["werf"]},"then":{"required":["image"]},"else":{"required":["image"]}}`
+	chartPath := writeValuesSchemaChartAI(t, valuesSchemaChartFilesAI{rootSchema: schema, userValuesYAML: "foo: bar\n"})
+	ctx, c := loadChartWithExtraValuesAI(t, chartPath, extraValuesAI())
+
+	_, err := renderValuesSchemaTestAI(t, ctx, c, map[string]any{"foo": "override"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "missing property 'image'")
+}
+
+func TestValuesSchemaWithExtraValues_SubchartOwnStrictSchema_ReceivesPropagatedGlobal_Renders(t *testing.T) {
 	childSchema := `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"properties":{"a":{"type":"integer"},"global":{"type":"object"}}}`
-	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{
+	chartPath := writeValuesSchemaChartAI(t, valuesSchemaChartFilesAI{
 		childSchema:    childSchema,
 		rootSchema:     strictRootSchemaJSONAI(),
 		userValuesYAML: "foo: bar\n",
 	})
-	ctx, c := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
+	ctx, c := loadChartWithExtraValuesAI(t, chartPath, extraValuesAI())
 
-	_, err := runFallbackAI(t, ctx, chartPath, c, map[string]any{"foo": "override"})
-	require.NoError(t, err, "subchart with its own strict schema must pass once service-injected global is stripped")
+	_, err := renderValuesSchemaTestAI(t, ctx, c, map[string]any{"foo": "override"})
+	require.NoError(t, err, "subchart with its own strict schema must pass once injected global is stripped")
 }
 
-func TestServiceValuesFallback_UserTypo_StillFails_NamingOnlyTypo(t *testing.T) {
-	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{rootSchema: strictRootSchemaJSONAI(), userValuesYAML: "foo: bar\n"})
-	ctx, c := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
+func TestValuesSchemaWithExtraValues_UserTypo_StillFails_NamingOnlyTypo(t *testing.T) {
+	chartPath := writeValuesSchemaChartAI(t, valuesSchemaChartFilesAI{rootSchema: strictRootSchemaJSONAI(), userValuesYAML: "foo: bar\n"})
+	ctx, c := loadChartWithExtraValuesAI(t, chartPath, extraValuesAI())
 
-	_, err := runFallbackAI(t, ctx, chartPath, c, map[string]any{"foo": "override", "fooo": "typo"})
+	_, err := renderValuesSchemaTestAI(t, ctx, c, map[string]any{"foo": "override", "fooo": "typo"})
 	require.Error(t, err)
 
 	msg := err.Error()
@@ -202,18 +201,25 @@ func TestServiceValuesFallback_UserTypo_StillFails_NamingOnlyTypo(t *testing.T) 
 	assert.NotContains(t, msg, "global")
 }
 
-func runFallbackAI(t *testing.T, ctx context.Context, chartPath string, c *v2chart.Chart, overrideValues map[string]any) (chartcommon.Values, error) {
+func renderValuesSchemaTestAI(t *testing.T, ctx context.Context, c *v2chart.Chart, overrideValues map[string]any) (chartcommon.Values, error) {
 	t.Helper()
 
 	userVals := userValues{Deploy: valuesGroup{Service: c.ExtraValues, ValuesFiles: overrideValues}}
 
-	vals, _, _, _, err := processDependencies(c, userVals, processDependenciesOptions{})
+	vals, extraFreeVals, _, _, _, err := processDependencies(c, userVals, processDependenciesOptions{})
 	require.NoError(t, err)
 
-	return renderValuesToleratingServiceValues(ctx, chartPath, c, vals, userVals, renderReleaseOptionsAI(), nil, false)
+	return renderValuesToleratingExtraValues(ctx, c, vals, extraFreeVals, renderReleaseOptionsAI(), nil, false)
 }
 
-func loadChartWithServiceValuesAI(t *testing.T, chartPath string, extra map[string]any) (context.Context, *v2chart.Chart) {
+func extraValuesAI() map[string]any {
+	return map[string]any{
+		"werf":   map[string]any{"name": "proj"},
+		"global": map[string]any{"werf": map[string]any{"name": "proj"}},
+	}
+}
+
+func loadChartWithExtraValuesAI(t *testing.T, chartPath string, extra map[string]any) (context.Context, *v2chart.Chart) {
 	t.Helper()
 
 	ctx := logboek.NewContext(context.Background(), logboek.DefaultLogger())
@@ -235,18 +241,11 @@ func renderReleaseOptionsAI() chartcommon.ReleaseOptions {
 	return chartcommon.ReleaseOptions{Name: "rel", Namespace: "ns", Revision: 1, IsInstall: true}
 }
 
-func serviceExtraValuesAI() map[string]any {
-	return map[string]any{
-		"werf":   map[string]any{"name": "proj"},
-		"global": map[string]any{"werf": map[string]any{"name": "proj"}},
-	}
-}
-
 func strictRootSchemaJSONAI() string {
 	return `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"properties":{"foo":{"type":"string"},"child":{"type":"object"}}}`
 }
 
-func writeFallbackChartAI(t *testing.T, files fallbackChartFilesAI) string {
+func writeValuesSchemaChartAI(t *testing.T, files valuesSchemaChartFilesAI) string {
 	t.Helper()
 
 	dir := t.TempDir()

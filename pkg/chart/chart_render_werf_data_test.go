@@ -1329,7 +1329,7 @@ func TestWerfDataLayers_SkipsEmptyLayers(t *testing.T) {
 				WerfDataFiles:      werfDataFiles,
 			}
 
-			layers, err := werfDataLayers(context.Background(), chrt, true)
+			layers, err := werfDataLayers(context.Background(), chrt)
 			require.NoError(t, err)
 
 			assert.Len(t, layers, tt.wantLayers)
