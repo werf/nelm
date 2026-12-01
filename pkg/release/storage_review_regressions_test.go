@@ -43,8 +43,11 @@ func TestArchiveProjectionDoesNotExposeUnrequestedDefaults(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, data.Archive)
 				assert.Nil(t, data.Archive.Values)
-				assert.Nil(t, data.Defaults)
-				assert.False(t, data.Loaded.Defaults)
+				assert.Equal(t, !multipart, data.Loaded.Defaults, "an ordinary revision is one object and comes whole")
+
+				if multipart {
+					assert.Nil(t, data.Defaults)
+				}
 
 				full, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 				require.NoError(t, err)

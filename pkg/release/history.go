@@ -166,7 +166,6 @@ func (h *History) LoadRevision(ctx context.Context, revision Revision, opts Load
 	defer h.updateLock.Unlock()
 
 	opts.snapshot = &h.snapshot
-	opts.forStatusUpdate = !h.snapshot.readOnly
 
 	data, err := h.storage.LoadRevision(ctx, revision, opts)
 	if err != nil {

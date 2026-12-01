@@ -184,7 +184,7 @@ func TestBuildUninstallReleaseInfos_RejectsMissingPublishedData(t *testing.T) {
 
 func TestBuildUninstallReleaseInfos_UsesStateWithoutFullRelease(t *testing.T) {
 	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}, {Name: "myrelease", Namespace: "test-ns", Version: 3}}
-	data := &release.RevisionData{Revision: revisions[1], Published: true, State: release.RevisionState{Status: helmreleasecommon.StatusDeployed}}
+	data := &release.RevisionData{Revision: revisions[1], Multipart: true, Published: true, State: release.RevisionState{Status: helmreleasecommon.StatusDeployed}}
 	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, data)
 	require.NoError(t, err)
 	require.Len(t, infos, 3)

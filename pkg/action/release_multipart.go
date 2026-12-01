@@ -9,7 +9,6 @@ import (
 
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmstatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
-	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
@@ -50,9 +49,9 @@ func loadInstallPredecessors(ctx context.Context, history *release.History, opts
 		return nil, nil, nil
 	}
 
-	last, err := planningAccessor(ctx, data)
+	last, err := release.RevisionAccessor(ctx, data)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("assemble latest release: %w", err)
 	}
 
 	deployed, hasDeployed := lo.Last(release.DeployedRevisions(history.Revisions()))
@@ -71,9 +70,12 @@ func loadInstallPredecessors(ctx context.Context, history *release.History, opts
 		return nil, nil, fmt.Errorf("load last deployed release: %w", err)
 	}
 
-	previous, err := planningAccessor(ctx, data)
+	previous, err := release.RevisionAccessor(ctx, data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("assemble last deployed release: %w", err)
+	}
 
-	return last, previous, err
+	return last, previous, nil
 }
 
 func revisionDataResourceSpecs(ctx context.Context, data *release.RevisionData, namespace string) ([]*spec.ResourceSpec, error) {
@@ -81,9 +83,9 @@ func revisionDataResourceSpecs(ctx context.Context, data *release.RevisionData, 
 		return nil, errors.New("resources group is required")
 	}
 
-	accessor, err := planningAccessor(ctx, data)
+	accessor, err := release.RevisionAccessor(ctx, data)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("assemble resource projection: %w", err)
 	}
 
 	specs, err := release.ReleaseToResourceSpecs(ctx, accessor, namespace)
@@ -92,33 +94,6 @@ func revisionDataResourceSpecs(ctx context.Context, data *release.RevisionData, 
 	}
 
 	return specs, nil
-}
-
-func planningAccessor(ctx context.Context, data *release.RevisionData) (helmrel.Accessor, error) {
-	if data.Loaded.Archive && data.Loaded.Defaults && data.Loaded.Resources && data.Loaded.Config {
-		acc, err := release.FullRevisionAccessor(ctx, data)
-		if err != nil {
-			return nil, fmt.Errorf("assemble full release: %w", err)
-		}
-
-		return acc, nil
-	}
-
-	state := data.State
-
-	rls := &helmrelease.Release{Name: data.Revision.Name, Namespace: data.Revision.Namespace, Version: data.Revision.Version, Labels: data.Labels, Config: data.Config, Info: &helmrelease.Info{
-		FirstDeployed: state.FirstDeployed, LastDeployed: state.LastDeployed, Deleted: state.Deleted, Description: state.Description, Status: state.Status, Annotations: data.Revision.Annotations,
-	}}
-	if resources := data.Resources; resources != nil {
-		rls.Manifest, rls.UnstoredManifest, rls.Hooks, rls.ApplyMethod, rls.Info.Notes = resources.Manifest, resources.UnstoredManifest, resources.Hooks, resources.ApplyMethod, resources.Notes
-	}
-
-	acc, err := helmrel.NewAccessor(rls)
-	if err != nil {
-		return nil, fmt.Errorf("access planning data: %w", err)
-	}
-
-	return acc, nil
 }
 
 func resolveSavedDiffPatches(ctx context.Context, resources *release.RevisionResources, defaultDisable bool, files []string, legacy spec.Patches) (spec.CompiledPatches, error) {

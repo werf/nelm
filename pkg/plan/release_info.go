@@ -118,7 +118,7 @@ func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Revisio
 			state := data.State
 
 			info.Must, info.MustFailOnFailedDeploy, info.State = ReleaseTypeUninstall, true, &state
-			if !data.Multipart && data.Loaded.Resources && data.Loaded.Config && data.Loaded.Defaults && data.Loaded.Archive {
+			if !data.Multipart {
 				full, err := release.FullRevisionAccessor(ctx, data)
 				if err != nil {
 					return nil, fmt.Errorf("load ordinary release for uninstall status: %w", err)

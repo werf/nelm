@@ -360,19 +360,11 @@ func loadDeployedAndPendingReleases(ctx context.Context, history *release.Histor
 			continue
 		}
 
-		var (
-			rel helmrel.Accessor
-			err error
-		)
-		if revision.Multipart && !opts.artifact {
-			var data *release.RevisionData
+		var rel helmrel.Accessor
 
-			data, err = history.LoadRevision(ctx, revision, release.LoadRevisionOptions{})
-			if err == nil {
-				rel, err = planningAccessor(ctx, data)
-			}
-		} else {
-			rel, err = history.Release(ctx, revision.Version)
+		data, err := history.LoadRevision(ctx, revision, release.LoadRevisionOptions{Archive: opts.artifact, Config: opts.artifact, Defaults: opts.artifact, Resources: opts.artifact})
+		if err == nil {
+			rel, err = release.RevisionAccessor(ctx, data)
 		}
 
 		if err != nil {

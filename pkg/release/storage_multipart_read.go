@@ -148,56 +148,34 @@ func (s *releaseStorage) loadRevision(ctx context.Context, revision Revision, op
 		return nil, fmt.Errorf("%w: revision %d of release %q has a multipart stub but its state is unavailable; retry reading and check the storage objects", ErrReleaseUndecodable, revision.Version, revision.Name)
 	}
 
-	if opts.forStatusUpdate {
-		opts.Archive, opts.Config, opts.Defaults, opts.Resources = true, true, true, true
-	}
-
-	opts = opts.selected(revision.Version, rls.Info.Status.String())
-
 	data := &RevisionData{
-		Revision:  revisionFromRelease(rls),
-		State:     revisionStateFromRelease(rls),
-		Labels:    maps.Clone(rls.Labels),
-		Loaded:    opts,
-		Published: true,
+		Revision:         revisionFromRelease(rls),
+		State:            revisionStateFromInfo(rls.Info),
+		Labels:           maps.Clone(rls.Labels),
+		Loaded:           LoadRevisionOptions{Archive: true, Config: true, Defaults: true, Resources: true},
+		Published:        true,
+		Resources:        revisionResourcesFromRelease(rls),
+		Config:           rls.Config,
+		ArchiveResources: rls.Info.Resources,
+		ordinary:         rls,
 	}
-	if rls.Chart != nil && rls.Chart.Metadata != nil {
-		data.Chart = &ReleaseSummaryChart{
-			Name:       rls.Chart.Metadata.Name,
-			Version:    rls.Chart.Metadata.Version,
-			AppVersion: rls.Chart.Metadata.AppVersion,
+	if rls.Chart != nil {
+		chart := *rls.Chart
+		chart.Values = nil
+		data.Archive, data.Defaults = &chart, rls.Chart.Values
+
+		if rls.Chart.Metadata != nil {
+			data.Chart = &ReleaseSummaryChart{
+				Name:       rls.Chart.Metadata.Name,
+				Version:    rls.Chart.Metadata.Version,
+				AppVersion: rls.Chart.Metadata.AppVersion,
+			}
 		}
 	}
 
-	if opts.Resources {
-		data.Resources = revisionResourcesFromRelease(rls)
-	}
-
-	if opts.Config {
-		data.Config = rls.Config
-	}
-
-	if opts.Defaults && rls.Chart != nil {
-		data.Defaults = rls.Chart.Values
-	}
-
-	if opts.Archive {
-		if rls.Chart != nil {
-			chart := *rls.Chart
-			chart.Values = nil
-			data.Archive = &chart
-		}
-
-		data.ArchiveResources = rls.Info.Resources
-	}
-
-	if opts.Archive && opts.Config && opts.Defaults && opts.Resources {
-		data.ordinary = rls
-
-		if snapshot != nil && snapshot.entry(revision.Version) != nil {
-			snapshot.recordRevision(head, nil)
-			snapshot.entry(revision.Version).ordinaryObserved = true
-		}
+	if snapshot != nil && snapshot.entry(revision.Version) != nil {
+		snapshot.recordRevision(head, nil)
+		snapshot.entry(revision.Version).ordinaryObserved = true
 	}
 
 	return data, nil
@@ -349,31 +327,33 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *stored
 	return body.Bytes(), nil
 }
 
-func (opts LoadRevisionOptions) selected(version int, status string) LoadRevisionOptions {
-	if slices.Contains(opts.FullForVersions, version) {
-		opts.Resources, opts.Config, opts.Defaults, opts.Archive = true, true, true, true
-	} else if opts.CompareDeployed && status == "deployed" {
-		opts.Resources, opts.Config = true, true
+func (o LoadRevisionOptions) selected(version int, status string) LoadRevisionOptions {
+	if slices.Contains(o.FullForVersions, version) {
+		return LoadRevisionOptions{Archive: true, Config: true, Defaults: true, Resources: true}
 	}
 
-	opts.CompareDeployed = false
-	opts.FullForVersions = nil
+	compare := o.CompareDeployed && status == "deployed"
 
-	return opts
+	return LoadRevisionOptions{Archive: o.Archive, Config: o.Config || compare, Defaults: o.Defaults, Resources: o.Resources || compare}
 }
 
-func FullRevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
-	rls, err := revisionDataRelease(data)
-	if err != nil {
-		return nil, err
-	}
-
-	acc, err := helmrel.NewAccessor(rls)
+// RevisionAccessor assembles a Helm release from the loaded groups of a revision. Groups that
+// were not loaded stay empty.
+func RevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
+	acc, err := helmrel.NewAccessor(revisionDataRelease(data))
 	if err != nil {
 		return nil, fmt.Errorf("wrap release: %w", err)
 	}
 
 	return acc, nil
+}
+
+func FullRevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
+	if !data.Published || !data.Loaded.Resources || !data.Loaded.Config || !data.Loaded.Defaults || !data.Loaded.Archive {
+		return nil, errors.New("a full published revision is required")
+	}
+
+	return RevisionAccessor(ctx, data)
 }
 
 func classifyMultipartHead(ctx context.Context, diagnostic *helmHeadDiagnostic, obj *storedObject, revision Revision) (Revision, error) {
@@ -405,35 +385,33 @@ func classifyMultipartHead(ctx context.Context, diagnostic *helmHeadDiagnostic, 
 	return revision, nil
 }
 
-func revisionDataRelease(data *RevisionData) (*helmrelease.Release, error) {
-	if !data.Published || !data.Loaded.Resources || !data.Loaded.Config || !data.Loaded.Defaults || !data.Loaded.Archive {
-		return nil, errors.New("a full published revision is required")
-	}
-
+func revisionDataRelease(data *RevisionData) *helmrelease.Release {
 	if data.ordinary != nil {
-		return data.ordinary, nil
+		return data.ordinary
 	}
 
 	info := releaseFromRevisionState(data.State)
+	info.Annotations, info.Resources = maps.Clone(data.Revision.Annotations), data.ArchiveResources
 
-	info.Annotations, info.Notes, info.Resources = maps.Clone(data.Revision.Annotations), data.Resources.Notes, data.ArchiveResources
-	if data.Archive != nil {
-		data.Archive.Values = data.Defaults
+	rls := &helmrelease.Release{
+		Name:      data.Revision.Name,
+		Namespace: data.Revision.Namespace,
+		Version:   data.Revision.Version,
+		Info:      info,
+		Labels:    maps.Clone(data.Labels),
+		Config:    data.Config,
+	}
+	if data.Resources != nil {
+		rls.Manifest, rls.Hooks, rls.UnstoredManifest, rls.ApplyMethod, info.Notes = data.Resources.Manifest, data.Resources.Hooks, data.Resources.UnstoredManifest, data.Resources.ApplyMethod, data.Resources.Notes
 	}
 
-	return &helmrelease.Release{
-		Name:             data.Revision.Name,
-		Namespace:        data.Revision.Namespace,
-		Version:          data.Revision.Version,
-		Info:             info,
-		Labels:           maps.Clone(data.Labels),
-		Manifest:         data.Resources.Manifest,
-		Hooks:            data.Resources.Hooks,
-		UnstoredManifest: data.Resources.UnstoredManifest,
-		ApplyMethod:      data.Resources.ApplyMethod,
-		Config:           data.Config,
-		Chart:            data.Archive,
-	}, nil
+	if data.Archive != nil {
+		chart := *data.Archive
+		chart.Values = data.Defaults
+		rls.Chart = &chart
+	}
+
+	return rls
 }
 
 func revisionFromRelease(rls *helmrelease.Release) Revision {

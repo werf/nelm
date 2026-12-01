@@ -13,7 +13,7 @@ import (
 
 func TestUninstallFailurePlanUsesStateWithoutReleaseBody(t *testing.T) {
 	revision := release.Revision{Name: "app", Namespace: "test-ns", Version: 2}
-	data := &release.RevisionData{Revision: revision, Published: true, State: release.RevisionState{Status: helmreleasecommon.StatusDeployed}}
+	data := &release.RevisionData{Revision: revision, Multipart: true, Published: true, State: release.RevisionState{Status: helmreleasecommon.StatusDeployed}}
 	infos, err := BuildUninstallReleaseInfos(context.Background(), []release.Revision{revision}, data)
 	require.NoError(t, err)
 	uninstall, err := BuildPlan(context.Background(), nil, nil, infos, revision.Namespace, BuildPlanOptions{})

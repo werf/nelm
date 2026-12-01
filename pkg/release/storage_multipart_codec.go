@@ -60,13 +60,12 @@ type LoadRevisionOptions struct {
 	// FullForVersions loads all groups for selected revisions needed for rollback or export.
 	FullForVersions []int
 	Resources       bool
-	forStatusUpdate bool
 
 	snapshot *historyMetadata
 }
 
-// RevisionData is a read projection. Loaded distinguishes unrequested groups from empty ones;
-// the projection cannot be passed to Create or Update.
+// RevisionData is a read projection of a revision. Loaded tells groups that were not read from
+// empty ones. An ordinary revision is a single object and always comes whole.
 type RevisionData struct {
 	Archive          *chartv2.Chart
 	ArchiveResources map[string][]runtime.Object
