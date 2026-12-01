@@ -60,11 +60,17 @@ func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revis
 		state.FirstDeployed, state.LastDeployed = opts.DeployedAt, opts.DeployedAt
 	}
 
+	readErr := metadata.readErr
+
 	err := s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{state: &state, full: opts.FullRelease}, metadata)
 	if err != nil {
 		metadata.recordUnconfirmedMutation(err)
 
 		return err
+	}
+
+	if metadata.readErr != nil && metadata.readErr != readErr {
+		return fmt.Errorf("read updated revision %d: %w", revision.Version, metadata.readErr)
 	}
 
 	entry := metadata.entry(revision.Version)
@@ -76,8 +82,9 @@ func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revis
 		return fmt.Errorf("read updated revision %d: %w", revision.Version, entry.revisionErr)
 	}
 
-	if !entry.visible {
-		return fmt.Errorf("updated revision %d is not a readable revision of release %q", revision.Version, revision.Name)
+	stored := entry.revision
+	if !entry.visible || stored.Deleting || stored.Multipart && stored.StoragePhase != multipartPhasePublished || stored.Status != state.Status.String() {
+		return fmt.Errorf("updated revision %d of release %q was not stored as a readable %s revision", revision.Version, revision.Name, state.Status)
 	}
 
 	return nil

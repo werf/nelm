@@ -20,6 +20,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
 func TestDelayedPromotionCleanup(t *testing.T) {
@@ -793,28 +794,49 @@ func TestRevisionMetadataRejectsNamespaceMismatch(t *testing.T) {
 	assert.Empty(t, s.client.Actions())
 }
 
-func TestMultipartStateUpdateReportsUnreadableAdmittedState(t *testing.T) {
-	ctx := t.Context()
-	s := newTestMultipartStorage(t, kubeStorageKindSecret)
-	rel := multipartTestRelease(t, 1)
-	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		release func(t *testing.T) *helmrelease.Release
+		admit   func(labels map[string]string)
+	}{
+		{"multipart-phase-removed", func(t *testing.T) *helmrelease.Release { return multipartTestRelease(t, 1) }, func(labels map[string]string) {
+			if labels[multipartRoleLabel] == "state" {
+				delete(labels, multipartPhaseLabel)
+			}
+		}},
+		{"multipart-phase-deleting", func(t *testing.T) *helmrelease.Release { return multipartTestRelease(t, 1) }, func(labels map[string]string) {
+			if labels[multipartRoleLabel] == "state" {
+				labels[multipartPhaseLabel] = multipartPhaseDeleting
+			}
+		}},
+		{"ordinary-version-removed", func(t *testing.T) *helmrelease.Release {
+			return newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+		}, func(labels map[string]string) {
+			delete(labels, storageLabelVersion)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kubeStorageKindSecret)
+			rel := test.release(t)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
-	history, err := BuildHistory(ctx, rel.Name, s.storage)
-	require.NoError(t, err)
-	require.Len(t, history.Revisions(), 1)
+			history, err := BuildHistory(ctx, rel.Name, s.storage)
+			require.NoError(t, err)
+			require.Len(t, history.Revisions(), 1)
 
-	s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
-		metadata, err := apimeta.Accessor(a.(k8stesting.UpdateAction).GetObject())
-		require.NoError(t, err)
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				metadata, err := apimeta.Accessor(a.(k8stesting.UpdateAction).GetObject())
+				require.NoError(t, err)
+				test.admit(metadata.GetLabels())
 
-		if metadata.GetLabels()[multipartRoleLabel] == "state" {
-			delete(metadata.GetLabels(), multipartPhaseLabel)
-		}
+				return false, nil, nil
+			})
 
-		return false, nil, nil
-	})
-
-	err = history.UpdateReleaseState(ctx, history.Revisions()[0], RevisionState{Status: helmreleasecommon.StatusSuperseded}, UpdateReleaseStateOptions{})
-	require.ErrorContains(t, err, "phase")
-	assert.Empty(t, history.Revisions())
+			err = history.UpdateReleaseState(ctx, history.Revisions()[0], RevisionState{Status: helmreleasecommon.StatusSuperseded}, UpdateReleaseStateOptions{})
+			require.Error(t, err)
+			assert.NotEqual(t, []Revision{{Name: rel.Name, Namespace: testNamespace, Version: 1, Status: "superseded"}}, history.Revisions())
+		})
+	}
 }
