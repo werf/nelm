@@ -148,13 +148,15 @@ func deleteExtraValues(chrt helmchart.Charter, vals, extraVals, parentGlobalExtr
 		deps[depAcc.Name()] = dep
 	}
 
+	_, hasGlobal := vals["global"]
+
 	deleteEqualValues(vals, lo.OmitByKeys(extraVals, lo.Keys(deps)))
 
 	if parentGlobalExtraVals != nil {
 		deleteEqualValues(vals, map[string]interface{}{"global": parentGlobalExtraVals})
 	}
 
-	if _, ok := vals["global"]; !ok && !isRoot {
+	if _, ok := vals["global"]; !ok && hasGlobal && !isRoot {
 		vals["global"] = map[string]interface{}{}
 	}
 

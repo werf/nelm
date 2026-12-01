@@ -129,6 +129,19 @@ func TestRenderChart_ValuesSchemaWithExtraValues(t *testing.T) {
 			wantErr: `root:\n- at '/sub/mode': value must be 'a'\n`,
 		},
 		{
+			name: "subchart without global values because of scalar global values fails schema requiring them",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", "", ""),
+				prefixTestFiles("charts/sub/", werfDataFlagsAsFiles(t, werfDataFlags{ExtraValues: "mode: b\n"})),
+				map[string]string{
+					"values.yaml":                   "global: local\n",
+					"charts/sub/values.schema.json": `{"type":"object","required":["global"]}`,
+				},
+			),
+			noDeployExtraValues: true,
+			wantErr:             `sub:\n- at '': missing property 'global'\n`,
+		},
+		{
 			name: "list item error is reported when its location is wrong",
 			chart: mergeTestFiles(
 				werfServiceValuesTestChart("", "", ""),
