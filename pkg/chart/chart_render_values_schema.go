@@ -72,7 +72,7 @@ func renderValuesToleratingExtraValues(ctx context.Context, chrt helmchart.Chart
 		return nil, fmt.Errorf("copy values: %w", err)
 	}
 
-	if err := deleteExtraValues(chrt, extraFreeVals, extraVals, nil, true); err != nil {
+	if err := deleteExtraValues(chrt, extraFreeVals, extraVals, nil, false); err != nil {
 		return nil, fmt.Errorf("delete extra values: %w", err)
 	}
 
@@ -131,8 +131,9 @@ func dropExtraValuesViolations(violation valuesSchemaViolation, vals, extraFreeV
 // deleteExtraValues deletes from the coalesced values of the chart the values injected by the
 // extra values of the chart and by the global extra values of its parent charts, and the maps
 // left empty. A value that differs from the extra value at its path is set by other values and
-// is kept. A dependency keeps its global values as a map, like Helm coalesces them.
-func deleteExtraValues(chrt helmchart.Charter, vals, extraVals, parentGlobalExtraVals map[string]interface{}, isRoot bool) error {
+// is kept. If keepGlobal, the global values are kept as a map, like Helm coalesces them into a
+// dependency of a chart whose global values are a map.
+func deleteExtraValues(chrt helmchart.Charter, vals, extraVals, parentGlobalExtraVals map[string]interface{}, keepGlobal bool) error {
 	acc, err := helmchart.NewAccessor(chrt)
 	if err != nil {
 		return fmt.Errorf("create chart accessor: %w", err)
@@ -156,9 +157,13 @@ func deleteExtraValues(chrt helmchart.Charter, vals, extraVals, parentGlobalExtr
 		deleteEqualValues(vals, map[string]interface{}{"global": parentGlobalExtraVals})
 	}
 
-	if _, ok := vals["global"]; !ok && hasGlobal && !isRoot {
+	if _, ok := vals["global"]; !ok && hasGlobal && keepGlobal {
 		vals["global"] = map[string]interface{}{}
 	}
+
+	global, hasGlobal := vals["global"]
+	_, globalIsMap := global.(map[string]interface{})
+	keepDependencyGlobal := !hasGlobal || globalIsMap
 
 	globalExtraVals := chartcommon.MergeMaps(tableValue(extraVals, "global"), parentGlobalExtraVals)
 
@@ -168,7 +173,7 @@ func deleteExtraValues(chrt helmchart.Charter, vals, extraVals, parentGlobalExtr
 			continue
 		}
 
-		if err := deleteExtraValues(dep, depVals, tableValue(extraVals, name), globalExtraVals, false); err != nil {
+		if err := deleteExtraValues(dep, depVals, tableValue(extraVals, name), globalExtraVals, keepDependencyGlobal); err != nil {
 			return err
 		}
 	}

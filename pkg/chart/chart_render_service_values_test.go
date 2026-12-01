@@ -142,6 +142,18 @@ func TestRenderChart_ValuesSchemaWithExtraValues(t *testing.T) {
 			wantErr:             `sub:\n- at '': missing property 'global'\n`,
 		},
 		{
+			name: "subchart extra values global is tolerated without global values from scalar parent global values",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", "", ""),
+				prefixTestFiles("charts/sub/", werfDataFlagsAsFiles(t, werfDataFlags{ExtraValues: "global:\n  env: staging\n"})),
+				map[string]string{
+					"values.yaml":                   "global: local\n",
+					"charts/sub/values.schema.json": `{"type":"object","properties":{"global":false}}`,
+				},
+			),
+			noDeployExtraValues: true,
+		},
+		{
 			name: "list item error is reported when its location is wrong",
 			chart: mergeTestFiles(
 				werfServiceValuesTestChart("", "", ""),
