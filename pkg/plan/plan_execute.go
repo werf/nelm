@@ -16,7 +16,6 @@ import (
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/kubedog/pkg/informer"
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -363,25 +362,23 @@ func execOpUpdate(ctx context.Context, op *Operation, releaseNamespace string, c
 func execOpUpdateRelease(ctx context.Context, op *Operation, history release.Historier) error {
 	opConfig := op.Config.(*OperationConfigUpdateRelease)
 
-	revision, state := opConfig.Revision, opConfig.State
+	namespace, name, version := updateReleaseIdentity(opConfig)
+	opts := release.UpdateReleaseStateOptions{KeepDeployedTimestamps: opConfig.KeepDeployedTimestamps}
 
-	var full helmrel.Accessor
-	if state == nil {
-		full = opConfig.Release.Accessor
-		revision = release.NewRevisionFromAccessor(full)
-		state = &release.RevisionState{Status: helmreleasecommon.Status(full.Status())}
+	var state release.RevisionState
+	if opConfig.State != nil {
+		state = *opConfig.State
+	} else {
+		opts.Release = opConfig.Release.Accessor
+		state.Status = helmreleasecommon.Status(opConfig.Release.Accessor.Status())
 	}
 
-	payload := full
-	if state != nil && opConfig.Release != nil {
-		payload = opConfig.Release.Accessor
+	if opConfig.Release != nil {
+		opts.FullRelease = opConfig.Release.Accessor
 	}
 
-	if err := history.UpdateReleaseState(ctx, revision, *state, release.UpdateReleaseStateOptions{
-		Release:                full,
-		FullRelease:            payload,
-		KeepDeployedTimestamps: opConfig.KeepDeployedTimestamps,
-	}); err != nil {
+	revision := release.Revision{Name: name, Namespace: namespace, Version: version}
+	if err := history.UpdateReleaseState(ctx, revision, state, opts); err != nil {
 		if (opConfig.IgnoreNotFound || state.Status == helmreleasecommon.StatusSuperseded) && errors.Is(err, release.ErrReleaseNotFound) {
 			return nil
 		}

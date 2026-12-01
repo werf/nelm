@@ -41,5 +41,5 @@ func TestUninstallFailurePlanUsesStateWithoutReleaseBody(t *testing.T) {
 	assert.Nil(t, config.Release)
 	require.NotNil(t, config.State)
 	assert.Equal(t, helmreleasecommon.StatusFailed, config.State.Status)
-	assert.Equal(t, revision, config.Revision)
+	assert.Equal(t, releaseID(revision.Namespace, revision.Name, revision.Version), config.ID())
 }

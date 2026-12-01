@@ -194,8 +194,10 @@ func addFailureReleaseOperations(failedPlan, plan *Plan, releaseInfos []*Release
 			continue
 		}
 
-		namespace, name, version := updateReleaseIdentity(info.Revision, info.State, info.Release)
-		relID := releaseID(namespace, name, version)
+		relID := releaseID(info.Revision.Namespace, info.Revision.Name, info.Revision.Version)
+		if info.State == nil {
+			relID = releaseID(info.Release.Accessor.Namespace(), info.Release.Accessor.Name(), info.Release.Accessor.Version())
+		}
 
 		releaseOpIDs := []string{
 			OperationID(OperationTypeCreateRelease, OperationVersionCreateRelease, 0, relID),
@@ -580,7 +582,7 @@ func addFailedReleaseOps(plan *Plan, info *ReleaseInfo) error {
 	if info.State != nil {
 		state := *info.State
 		state.Status = helmreleasecommon.StatusFailed
-		op := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Config: &OperationConfigUpdateRelease{Revision: info.Revision, State: &state, Release: info.Release}}
+		op := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Config: &OperationConfigUpdateRelease{ReleaseName: info.Revision.Name, ReleaseNamespace: info.Revision.Namespace, ReleaseRevision: info.Revision.Version, State: &state, Release: info.Release}}
 		lo.Must0(plan.AddOperationChain().AddOperation(op).Stage(common.StageInit).Do())
 
 		return nil
@@ -876,7 +878,7 @@ func addSupersedeReleaseOps(plan *Plan, info *ReleaseInfo) error {
 func addUninstallReleaseOps(plan *Plan, info *ReleaseInfo) error {
 	state := *info.State
 	state.Status = helmreleasecommon.StatusUninstalling
-	uninstallingOp := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Config: &OperationConfigUpdateRelease{Revision: info.Revision, State: &state, Release: info.Release}}
+	uninstallingOp := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Config: &OperationConfigUpdateRelease{ReleaseName: info.Revision.Name, ReleaseNamespace: info.Revision.Namespace, ReleaseRevision: info.Revision.Version, State: &state, Release: info.Release}}
 	lo.Must0(plan.AddOperationChain().AddOperation(uninstallingOp).Stage(common.StageInit).Do())
 
 	uninstalledOp := &Operation{Type: OperationTypeDeleteRelease, Version: OperationVersionDeleteRelease, Category: OperationCategoryRelease, Config: &OperationConfigDeleteRelease{ReleaseName: info.Revision.Name, ReleaseNamespace: info.Revision.Namespace, ReleaseRevision: info.Revision.Version}}

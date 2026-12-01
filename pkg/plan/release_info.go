@@ -35,7 +35,7 @@ type ReleaseType string
 // Data class, which stores all info to make a decision on what to do with the release revision
 // in the plan.
 type ReleaseInfo struct {
-	State    *release.RevisionState    `json:"-"`
+	State    *release.RevisionState    `json:"state,omitempty"`
 	Revision release.Revision          `json:"revision"`
 	Release  *release.VersionedRelease `json:"release"`
 

@@ -174,25 +174,27 @@ func (c *OperationConfigCreateRelease) IDHuman() string {
 }
 
 type OperationConfigUpdateRelease struct {
-	Revision release.Revision       `json:"-"`
-	State    *release.RevisionState `json:"-"`
 	// IgnoreNotFound makes a revision deleted meanwhile, e.g. pruned by the history limit when the new
 	// revision was created, not an error.
-	IgnoreNotFound         bool                      `json:"ignoreNotFound,omitempty"`
-	KeepDeployedTimestamps bool                      `json:"keepDeployedTimestamps,omitempty"`
-	Release                *release.VersionedRelease `json:"release"`
+	IgnoreNotFound         bool `json:"ignoreNotFound,omitempty"`
+	KeepDeployedTimestamps bool `json:"keepDeployedTimestamps,omitempty"`
+	// Release already carries the state to store, unless State is set: then it is only the stored
+	// payload of the revision, if that was loaded.
+	Release          *release.VersionedRelease `json:"release"`
+	ReleaseName      string                    `json:"releaseName,omitempty"`
+	ReleaseNamespace string                    `json:"releaseNamespace,omitempty"`
+	ReleaseRevision  int                       `json:"releaseRevision,omitempty"`
+	// State is the state to store for the revision named by ReleaseName, ReleaseNamespace and
+	// ReleaseRevision.
+	State *release.RevisionState `json:"state,omitempty"`
 }
 
 func (c *OperationConfigUpdateRelease) ID() string {
-	namespace, name, version := updateReleaseIdentity(c.Revision, c.State, c.Release)
-
-	return releaseID(namespace, name, version)
+	return releaseID(updateReleaseIdentity(c))
 }
 
 func (c *OperationConfigUpdateRelease) IDHuman() string {
-	namespace, name, version := updateReleaseIdentity(c.Revision, c.State, c.Release)
-
-	return releaseIDHuman(namespace, name, version)
+	return releaseIDHuman(updateReleaseIdentity(c))
 }
 
 type OperationConfigDeleteRelease struct {
@@ -217,10 +219,10 @@ func releaseIDHuman(namespace, name string, revision int) string {
 	return fmt.Sprintf("%s/%d (namespace=%s)", name, revision, namespace)
 }
 
-func updateReleaseIdentity(revision release.Revision, state *release.RevisionState, full *release.VersionedRelease) (string, string, int) {
-	if state != nil {
-		return revision.Namespace, revision.Name, revision.Version
+func updateReleaseIdentity(config *OperationConfigUpdateRelease) (string, string, int) {
+	if config.State != nil {
+		return config.ReleaseNamespace, config.ReleaseName, config.ReleaseRevision
 	}
 
-	return full.Accessor.Namespace(), full.Accessor.Name(), full.Accessor.Version()
+	return config.Release.Accessor.Namespace(), config.Release.Accessor.Name(), config.Release.Accessor.Version()
 }

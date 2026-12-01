@@ -23,8 +23,16 @@ func TestUpdateReleaseIdentityAcrossRepresentations(t *testing.T) {
 			info := &ReleaseInfo{MustFailOnFailedDeploy: true}
 			if stateOnly {
 				state := &release.RevisionState{Status: helmreleasecommon.StatusPendingInstall}
-				config.Revision, config.State = revision, state
+				config.ReleaseName, config.ReleaseNamespace, config.ReleaseRevision, config.State = revision.Name, revision.Namespace, revision.Version, state
 				info.Revision, info.State = revision, state
+
+				data, err := json.Marshal(config)
+				require.NoError(t, err)
+
+				config = &OperationConfigUpdateRelease{}
+				require.NoError(t, json.Unmarshal(data, config))
+				require.NotNil(t, config.State)
+				assert.Equal(t, helmreleasecommon.StatusPendingInstall, config.State.Status)
 			} else {
 				config.Release = &release.VersionedRelease{Accessor: lo.Must(helmrel.NewAccessor(&helmrelease.Release{
 					Name: revision.Name, Namespace: revision.Namespace, Version: revision.Version,
