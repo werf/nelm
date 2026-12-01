@@ -155,10 +155,6 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 
 	if pendingAfterMultipart(latest) {
 		if !opts.ReadOnly {
-			if !opts.ReleaseLocked {
-				return result, fmt.Errorf("cleaning interrupted Helm rollback revision %d requires the release lock", latest)
-			}
-
 			if err := b.deleteMultipartObject(ctx, heads[latest]); err != nil {
 				return result, fmt.Errorf("remove interrupted Helm rollback revision %d: %w", latest, err)
 			}

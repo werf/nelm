@@ -445,7 +445,7 @@ func TestHistoryReusesRevisionMetadataAcrossCreate(t *testing.T) {
 
 			h, err := BuildHistory(ctx, name, storageWithoutContextValues{ReleaseStorager: s.storage})
 			require.NoError(t, err)
-			_, err = h.CheckMutation(ctx, CheckMutationOptions{ReleaseLocked: true})
+			_, err = h.CheckMutation(ctx, CheckMutationOptions{})
 			require.NoError(t, err)
 			require.NoError(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, name, 2, helmreleasecommon.StatusPendingUpgrade)))
 			assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"), "one list per owner without pruning")

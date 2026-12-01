@@ -203,7 +203,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("build release history: %w", err)
 	}
 
-	recoverySource, err := history.CheckMutation(ctx, release.CheckMutationOptions{ReleaseLocked: lockEnabled, RollbackRevision: opts.Revision})
+	recoverySource, err := history.CheckMutation(ctx, release.CheckMutationOptions{RollbackRevision: opts.Revision})
 	if err != nil {
 		return fmt.Errorf("check release history: %w", err)
 	}

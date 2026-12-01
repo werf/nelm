@@ -91,14 +91,12 @@ func TestHelmPendingRollbackCleanup(t *testing.T) {
 				require.NoError(t, err)
 				s.client.ClearActions()
 
-				_, err = h.CheckMutation(ctx, CheckMutationOptions{})
-				require.ErrorContains(t, err, "lock")
 				_, err = h.CheckMutation(ctx, CheckMutationOptions{ReadOnly: true})
 				require.NoError(t, err)
 				assert.Len(t, h.Revisions(), 1)
 				assert.Empty(t, s.client.Actions())
 
-				_, err = h.CheckMutation(ctx, CheckMutationOptions{ReleaseLocked: true})
+				_, err = h.CheckMutation(ctx, CheckMutationOptions{})
 				require.NoError(t, err)
 				require.Len(t, s.client.Actions(), 1)
 				deletion, ok := s.client.Actions()[0].(k8stesting.DeleteAction)
@@ -219,7 +217,7 @@ func TestHelmUninstallUsesLinkedState(t *testing.T) {
 			require.NoError(t, err)
 			s.client.ClearActions()
 
-			_, err = h.CheckMutation(ctx, CheckMutationOptions{ReleaseLocked: true})
+			_, err = h.CheckMutation(ctx, CheckMutationOptions{})
 			require.NoError(t, err)
 			assert.Contains(t, output.String(), "unsuccessful Helm uninstall")
 			assert.Equal(t, "deployed", h.Revisions()[0].Status)
@@ -448,7 +446,7 @@ func TestStorageWrapperKeepsHelmMarkers(t *testing.T) {
 				require.NoError(t, err)
 				s.client.ClearActions()
 
-				_, err = h.CheckMutation(ctx, CheckMutationOptions{ReleaseLocked: true})
+				_, err = h.CheckMutation(ctx, CheckMutationOptions{})
 				require.NoError(t, err)
 				assert.Len(t, h.Revisions(), 2)
 				assert.Zero(t, countActions(s.client.Actions(), "delete"))

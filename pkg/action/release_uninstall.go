@@ -256,7 +256,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return fmt.Errorf("build release history: %w", err)
 		}
 
-		if _, err := history.CheckMutation(ctx, release.CheckMutationOptions{ReleaseLocked: lockEnabled}); err != nil {
+		if _, err := history.CheckMutation(ctx, release.CheckMutationOptions{}); err != nil {
 			return fmt.Errorf("check release history: %w", err)
 		}
 

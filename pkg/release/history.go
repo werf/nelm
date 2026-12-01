@@ -325,7 +325,6 @@ type CheckMutationResult struct {
 
 type CheckMutationOptions struct {
 	ReadOnly         bool
-	ReleaseLocked    bool
 	RollbackRevision int
 
 	snapshot *historyMetadata
