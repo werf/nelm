@@ -338,7 +338,7 @@ func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 				if err == nil || errors.Is(err, errMultipartCleanupLimit) {
 					metadata := &historyMetadata{name: "multipart"}
 					metadata.setObjects(objects, nil)
-					err = s.storage.cleanOldGenerations(ctx, s.backend, metadata, "", inventory)
+					err = s.storage.cleanOldGenerations(ctx, s.backend, metadata, "", inventory, nil)
 				}
 
 				if scenario == "failed-page" {

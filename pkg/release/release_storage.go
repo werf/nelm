@@ -549,12 +549,6 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	var write *multipartWrite
 
 	if kubeBackend && len(obj.Body) > multipartObjectLimit {
-		if _, err := backend.getObjectMetadata(ctx, namespace, obj.Key); err == nil {
-			return ErrReleaseExists
-		} else if !errors.Is(err, ErrReleaseNotFound) {
-			return err
-		}
-
 		write, err = backend.prepareMultipart(rls, obj, nil)
 		if err != nil {
 			return err
@@ -580,15 +574,6 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		}
 	}
 
-	if kubeBackend && write == nil &&
-		(s.historyLimit > 0 && len(revisions) >= s.historyLimit || len(metadata.orphans()) > 0 || slices.ContainsFunc(metadata.objects(), func(obj *storedObject) bool { return obj.head != nil })) {
-		if _, err := backend.getObjectMetadata(ctx, namespace, obj.Key); err == nil {
-			return ErrReleaseExists
-		} else if !errors.Is(err, ErrReleaseNotFound) {
-			return err
-		}
-	}
-
 	rescueUID := metadata.rescueUID()
 
 	pinnedVersion := 0
@@ -603,8 +588,34 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		}
 	}
 
+	checkedDestination := false
+	checkDestination := func() error {
+		if checkedDestination {
+			return nil
+		}
+
+		if _, err := backend.getObjectMetadata(ctx, namespace, obj.Key); err == nil {
+			return ErrReleaseExists
+		} else if !errors.Is(err, ErrReleaseNotFound) {
+			return err
+		}
+
+		checkedDestination = true
+
+		return nil
+	}
+
+	pruning := s.historyLimit > 0 && len(revisions) >= s.historyLimit
+
+	hasOrphans := len(metadata.orphans()) > 0
+	if kubeBackend && (hasOrphans || pruning && pinnedVersion == 0) {
+		if err := checkDestination(); err != nil {
+			return err
+		}
+	}
+
 	var inventory multipartCleanupInventory
-	if kubeBackend && (len(metadata.orphans()) > 0 || s.historyLimit > 0 && len(revisions) >= s.historyLimit || slices.ContainsFunc(metadata.objects(), func(obj *storedObject) bool {
+	if kubeBackend && (hasOrphans || pruning || slices.ContainsFunc(metadata.objects(), func(obj *storedObject) bool {
 		return canCleanMultipartGenerations(obj, rescueUID)
 	})) {
 		inventory, err = backend.snapshotCleanup(ctx, namespace, rls.Name)
@@ -613,7 +624,7 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		}
 	}
 
-	if len(metadata.orphans()) > 0 {
+	if hasOrphans {
 		if err := backend.removeOrphanStates(ctx, metadata, protected, rescueUID, inventory); err != nil {
 			return fmt.Errorf("remove orphan multipart states: %w", err)
 		}
@@ -635,7 +646,7 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	}
 
 	if kubeBackend {
-		if err := s.cleanOldGenerations(ctx, backend, metadata, rescueUID, inventory); err != nil {
+		if err := s.cleanOldGenerations(ctx, backend, metadata, rescueUID, inventory, checkDestination); err != nil {
 			return fmt.Errorf("remove old multipart generations: %w", err)
 		}
 	}

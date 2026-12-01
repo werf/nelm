@@ -209,6 +209,10 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, h.Revisions(), 1)
 
+				_, err = h.CheckMutation(ctx, CheckMutationOptions{})
+				require.NoError(t, err)
+
+				revision := h.Revisions()[0]
 				deleteErr := h.DeleteRelease(ctx, rls.Name, 1)
 				_, remaining, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
 				require.NoError(t, err)
@@ -219,6 +223,8 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 					require.NoError(t, headErr)
 
 					_, err := s.storage.GetRelease(ctx, rls.Name, 1)
+					require.ErrorIs(t, err, ErrRevisionDeleting)
+					_, err = h.LoadRevision(ctx, revision, LoadRevisionOptions{})
 					require.ErrorIs(t, err, ErrRevisionDeleting)
 				} else {
 					require.ErrorIs(t, headErr, ErrReleaseNotFound)

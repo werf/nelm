@@ -74,7 +74,16 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 		err  error
 	)
 	if kubernetes && revision.Multipart {
-		head, err = backend.getObjectMetadata(ctx, revision.Namespace, key)
+		if snapshot != nil && snapshot.mutationChecked {
+			entry := snapshot.entry(revision.Version)
+			if entry != nil && entry.visible && !entry.ignored && entry.head != nil && entry.state != nil && entry.state.object.head == entry.head && !entry.state.unresolvedHead {
+				head = entry.head
+			}
+		}
+
+		if head == nil {
+			head, err = backend.getObjectMetadata(ctx, revision.Namespace, key)
+		}
 	} else {
 		head, err = s.backend.get(ctx, revision.Namespace, key)
 	}

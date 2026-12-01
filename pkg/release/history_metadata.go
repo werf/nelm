@@ -12,11 +12,12 @@ import (
 )
 
 type historyMetadata struct {
-	name     string
-	entries  []*historyEntry
-	loaded   bool
-	readOnly bool
-	readErr  error
+	name            string
+	entries         []*historyEntry
+	loaded          bool
+	readOnly        bool
+	mutationChecked bool
+	readErr         error
 }
 
 type historyEntry struct {

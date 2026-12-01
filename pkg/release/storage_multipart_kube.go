@@ -85,21 +85,21 @@ func (b *kubeStorageBackend) deleteMultipartObject(ctx context.Context, obj *sto
 
 		if err == nil {
 			if readErr != nil {
-				return fmt.Errorf("confirm deletion of storage object %q; remaining data retained: %w", obj.Key, readErr)
+				return fmt.Errorf("%w: confirm deletion of storage object %q; remaining data retained: %w", errUnconfirmedHistoryMutation, obj.Key, readErr)
 			}
 
 			version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
 			if err != nil {
-				return fmt.Errorf("identify retained object %q: %w", obj.Key, err)
+				return fmt.Errorf("%w: identify retained object %q: %w", errUnconfirmedHistoryMutation, obj.Key, err)
 			}
 
 			revision := Revision{Name: obj.Labels[storageLabelName], Namespace: obj.Namespace, Version: version, deletingObject: obj.Key}
 
-			return fmt.Errorf("%w; inspect its finalizers", deletingRevisionError(revision))
+			return fmt.Errorf("%w: %w; inspect its finalizers", errUnconfirmedHistoryMutation, deletingRevisionError(revision))
 		}
 	}
 
-	return fmt.Errorf("delete storage object %q; outcome unconfirmed, remaining data retained: %w", obj.Key, err)
+	return unresolvedHistoryWrite(fmt.Errorf("delete storage object %q; outcome unconfirmed, remaining data retained: %w", obj.Key, err))
 }
 
 func (b *kubeStorageBackend) getObjectMetadata(ctx context.Context, namespace, key string) (*storedObject, error) {

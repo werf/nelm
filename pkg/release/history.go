@@ -45,6 +45,7 @@ func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) 
 	defer h.updateLock.Unlock()
 
 	opts.snapshot = &h.snapshot
+	h.snapshot.mutationChecked = false
 
 	result, err := h.storage.CheckMutation(ctx, h.releaseName, opts)
 	if err != nil {
@@ -56,6 +57,7 @@ func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) 
 	}
 
 	h.snapshot.pinRescue(result.rescueState)
+	h.snapshot.mutationChecked = !opts.ReadOnly
 
 	return result.RecoverySource, nil
 }

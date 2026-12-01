@@ -210,7 +210,7 @@ func (b *kubeStorageBackend) cleanupRevisionObjects(ctx context.Context, namespa
 	return state, parts, nil
 }
 
-func (s *releaseStorage) cleanOldGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, pinnedUID string, inventory multipartCleanupInventory) error {
+func (s *releaseStorage) cleanOldGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, pinnedUID string, inventory multipartCleanupInventory, checkDestination func() error) error {
 	if inventory != nil {
 		for _, obj := range metadata.objects() {
 			if !canCleanMultipartGenerations(obj, pinnedUID) {
@@ -247,7 +247,7 @@ func (s *releaseStorage) cleanOldGenerations(ctx context.Context, b *kubeStorage
 			continue
 		}
 
-		if err := s.cleanRevisionGenerations(ctx, b, metadata, obj, version, parts); err != nil {
+		if err := s.cleanRevisionGenerations(ctx, b, metadata, obj, version, parts, checkDestination); err != nil {
 			return err
 		}
 	}
@@ -273,7 +273,7 @@ func oneMultipartGenerationPerGroup(parts []*storedObject) bool {
 	return len(generations) == len(multipartGroups)
 }
 
-func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, obj *storedObject, version int, parts []*storedObject) error {
+func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, obj *storedObject, version int, parts []*storedObject, checkDestination func() error) error {
 	revision := Revision{Name: metadata.name, Namespace: obj.Namespace, Version: version}
 
 	current, state, err := b.loadHistoryState(ctx, obj.head, revision, metadata)
@@ -294,6 +294,12 @@ func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeSt
 
 	if len(stale) == 0 {
 		return nil
+	}
+
+	if checkDestination != nil {
+		if err := checkDestination(); err != nil {
+			return err
+		}
 	}
 
 	// A timed-out publication may still commit against this version. Fence it before removing its parts.
@@ -375,7 +381,7 @@ func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name
 			return err
 		}
 
-		if metadata != nil && metadata.loaded {
+		if metadata != nil {
 			metadata.deleteRevision(namespace, version)
 
 			if state != nil {
