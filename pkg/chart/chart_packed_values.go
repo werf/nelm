@@ -71,7 +71,7 @@ func PackedValuesWarnings(ctx context.Context, chartPath string) ([]string, erro
 	userVals := userValues{DependencyLayers: dependencyLayers, Published: published}
 	mergePublishedValuesIntoChart(loadedChart, userVals)
 
-	_, _, warnings, _, err := processDependencies(loadedChart, userVals, processDependenciesOptions{NoNotFoundWarnings: true})
+	_, _, _, warnings, _, err := processDependencies(loadedChart, userVals, processDependenciesOptions{NoNotFoundWarnings: true})
 	if err != nil {
 		return nil, fmt.Errorf("process chart dependencies: %w", err)
 	}

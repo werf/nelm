@@ -252,7 +252,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 
 	log.Default.TraceStruct(ctx, userVals, "Override values layers:")
 
-	vals, releaseConfig, skippedWarnings, storedChartValues, err := processDependencies(loadedChart, userVals, processDependenciesOptions{})
+	vals, extraFreeVals, releaseConfig, skippedWarnings, storedChartValues, err := processDependencies(loadedChart, userVals, processDependenciesOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("process chart %q dependencies: %w", chartAccessor.Name(), err)
 	}
@@ -319,7 +319,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		IsUpgrade: isUpgrade,
 	}
 
-	renderedValues, err := renderValuesToleratingExtraValues(ctx, loadedChart, vals, userVals, releaseOptions, caps, opts.NoValuesSchemaValidation)
+	renderedValues, err := renderValuesToleratingExtraValues(ctx, loadedChart, vals, extraFreeVals, releaseOptions, caps, opts.NoValuesSchemaValidation)
 	if err != nil {
 		return nil, fmt.Errorf("build rendered values for chart %q: %w", chartAccessor.Name(), err)
 	}
@@ -445,10 +445,11 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 // import-values skipped because of the user values. The values to store in the release are the user
 // values with the values exported from them, but without service values, the secret-values.yaml of
 // the chart and imported values. The user values are not modified.
-// processDependencies processes the dependencies of the chart and returns the values, the values to
-// store in the release config, the messages about the skipped imports and exports, and the chart
-// values to store in the release.
-func processDependencies(chrt helmchart.Charter, userVals userValues, opts processDependenciesOptions) (map[string]interface{}, map[string]interface{}, []string, map[string]interface{}, error) {
+// processDependencies processes the dependencies of the chart and returns the values, the values
+// without the values set by the extra values (nil without extra values), the values to store in the
+// release config, the messages about the skipped imports and exports, and the chart values to store
+// in the release.
+func processDependencies(chrt helmchart.Charter, userVals userValues, opts processDependenciesOptions) (map[string]interface{}, map[string]interface{}, map[string]interface{}, []string, map[string]interface{}, error) {
 	switch c := chrt.(type) {
 	case *v2chart.Chart:
 		layers := userValuesLayers(userVals)
@@ -456,16 +457,16 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 
 		conditionLayers, _, err := exportValuesLayers(c, layers)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 
 		vals, err := mergeValuesLayers(conditionLayers, chartValsBeforeProcessing)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("merge exported values layers: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("merge exported values layers: %w", err)
 		}
 
 		if err := chartv2util.ProcessDependenciesWithMergedValues(c, vals); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("process dependencies with merged values: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("process dependencies with merged values: %w", err)
 		}
 
 		layers = lo.Filter(layers, func(layer valuesLayer, _ int) bool {
@@ -474,12 +475,12 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 
 		exportedLayers, skipped, err := exportValuesLayers(c, layers)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 
 		releaseConfig, err := mergeValuesLayers(lo.Filter(exportedLayers, isReleaseConfigLayer), nil)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("merge exported values layers to store in release: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("merge exported values layers to store in release: %w", err)
 		}
 
 		var importedLayers []valuesLayer
@@ -490,17 +491,17 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 				ReplacedPaths: replacedPaths,
 			})
 			if err != nil {
-				return nil, nil, nil, nil, fmt.Errorf("import user values: %w", err)
+				return nil, nil, nil, nil, nil, fmt.Errorf("import user values: %w", err)
 			}
 
 			if layer.AncestorValues != nil {
 				if importedLayerValues, err = chartcommonutil.DeepCopyValues(importedLayerValues); err != nil {
-					return nil, nil, nil, nil, fmt.Errorf("copy imported values: %w", err)
+					return nil, nil, nil, nil, nil, fmt.Errorf("copy imported values: %w", err)
 				}
 
 				unimportedLayerValues, err := chartcommonutil.DeepCopyValues(layer.Values)
 				if err != nil {
-					return nil, nil, nil, nil, fmt.Errorf("copy unimported values: %w", err)
+					return nil, nil, nil, nil, nil, fmt.Errorf("copy unimported values: %w", err)
 				}
 
 				chartcommonutil.DeleteValuesAtPaths(unimportedLayerValues, replacedPaths)
@@ -520,7 +521,7 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 
 			notFound, err := chartv2util.ExportAndImportValuesNotFoundWarnings(c, checkedLayers, chartValsBeforeProcessing)
 			if err != nil {
-				return nil, nil, nil, nil, fmt.Errorf("check export and import values paths: %w", err)
+				return nil, nil, nil, nil, nil, fmt.Errorf("check export and import values paths: %w", err)
 			}
 
 			skipped = append(skipped, notFound...)
@@ -528,15 +529,22 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 
 		vals, err = mergeValuesLayers(importedLayers, coalescedChartValues(c))
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("merge imported values layers: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("merge imported values layers: %w", err)
 		}
 
 		storedValues, err := chartValuesWithDependencyLayers(c.Values, importedLayers)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 
-		return vals, releaseConfig, lo.Uniq(skipped), storedValues, nil
+		var extraFreeVals map[string]interface{}
+		if hasExtraValuesLayers(layers) {
+			if extraFreeVals, err = mergeExtraFreeValuesLayers(layers, importedLayers, coalescedChartValues(c)); err != nil {
+				return nil, nil, nil, nil, nil, err
+			}
+		}
+
+		return vals, extraFreeVals, releaseConfig, lo.Uniq(skipped), storedValues, nil
 	case *v3chart.Chart:
 		warnings := v3ExportValuesWarnings(c)
 		layers := userValuesLayers(userVals)
@@ -544,16 +552,16 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 
 		vals, err := mergeValuesLayers(layers, chartVals)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("merge values layers: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("merge values layers: %w", err)
 		}
 
 		releaseConfig, err := mergeValuesLayers(lo.Filter(layers, isReleaseConfigLayer), nil)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("merge values layers to store in release: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("merge values layers to store in release: %w", err)
 		}
 
 		if err := chartv3util.ProcessDependenciesWithMergedValues(c, vals); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("process dependencies with merged values: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("process dependencies with merged values: %w", err)
 		}
 
 		enabledLayers := lo.Filter(layers, func(layer valuesLayer, _ int) bool {
@@ -572,17 +580,17 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 				ReplacedPaths: replacedPaths,
 			})
 			if err != nil {
-				return nil, nil, nil, nil, fmt.Errorf("import user values: %w", err)
+				return nil, nil, nil, nil, nil, fmt.Errorf("import user values: %w", err)
 			}
 
 			if layer.AncestorValues != nil {
 				if importedLayerValues, err = chartcommonutil.DeepCopyValues(importedLayerValues); err != nil {
-					return nil, nil, nil, nil, fmt.Errorf("copy imported values: %w", err)
+					return nil, nil, nil, nil, nil, fmt.Errorf("copy imported values: %w", err)
 				}
 
 				unimportedLayerValues, err := chartcommonutil.DeepCopyValues(layer.Values)
 				if err != nil {
-					return nil, nil, nil, nil, fmt.Errorf("copy unimported values: %w", err)
+					return nil, nil, nil, nil, nil, fmt.Errorf("copy unimported values: %w", err)
 				}
 
 				chartcommonutil.DeleteValuesAtPaths(unimportedLayerValues, replacedPaths)
@@ -597,17 +605,24 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 
 		vals, err = mergeValuesLayers(importedLayers, coalescedChartValues(c))
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("merge imported values layers: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("merge imported values layers: %w", err)
 		}
 
 		storedValues, err := chartValuesWithDependencyLayers(c.Values, importedLayers)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 
-		return vals, releaseConfig, lo.Uniq(append(warnings, skipped...)), storedValues, nil
+		var extraFreeVals map[string]interface{}
+		if hasExtraValuesLayers(enabledLayers) {
+			if extraFreeVals, err = mergeExtraFreeValuesLayers(enabledLayers, importedLayers, coalescedChartValues(c)); err != nil {
+				return nil, nil, nil, nil, nil, err
+			}
+		}
+
+		return vals, extraFreeVals, releaseConfig, lo.Uniq(append(warnings, skipped...)), storedValues, nil
 	default:
-		return nil, nil, nil, nil, fmt.Errorf("unexpected chart type %T", chrt)
+		return nil, nil, nil, nil, nil, fmt.Errorf("unexpected chart type %T", chrt)
 	}
 }
 

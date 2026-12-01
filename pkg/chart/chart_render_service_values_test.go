@@ -154,7 +154,7 @@ func TestRenderChart_ValuesSchemaWithExtraValues(t *testing.T) {
 			noDeployExtraValues: true,
 		},
 		{
-			name: "list item error is reported when its location is wrong",
+			name: "list item error after prefixItems is reported",
 			chart: mergeTestFiles(
 				werfServiceValuesTestChart("", "", ""),
 				map[string]string{"values.schema.json": `{"type":"object","properties":{"rows":{"type":"array","prefixItems":[{}],"items":{"properties":{"x":{"type":"integer"}}}}}}`},

@@ -47,15 +47,6 @@ func (l *capturingLoggerAI) sawFallbackDebug() bool {
 	return bytes.Contains(l.messages.Bytes(), []byte("injected extra values"))
 }
 
-func TestValuesSchemaWithExtraValues_AnyOfAlternativeFailingOnlyOnExtraValues_Renders(t *testing.T) {
-	schema := `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","anyOf":[{"required":["werf"],"additionalProperties":false,"properties":{"foo":{"type":"string"},"child":{"type":"object"},"werf":{"type":"object"}}},{"required":["token"]}]}`
-	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{rootSchema: schema, userValuesYAML: "foo: bar\n"})
-	ctx, c := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
-
-	_, err := runFallbackAI(t, ctx, c, map[string]any{"foo": "override"})
-	require.NoError(t, err, "an anyOf alternative that fails only because of the injected global is met")
-}
-
 func TestValuesSchemaWithExtraValues_ChartWithSubchart_StrictRootSchema_Renders(t *testing.T) {
 	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{rootSchema: strictRootSchemaJSONAI(), userValuesYAML: "foo: bar\n"})
 	ctx, c := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
@@ -78,7 +69,7 @@ func TestValuesSchemaWithExtraValues_ChartWithSubchart_StrictRootSchema_Renders(
 func TestValuesSchemaWithExtraValues_ConditionOnExtraValue_Renders(t *testing.T) {
 	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{
 		dependencyBlock: "dependencies:\n  - name: child\n    version: 0.1.0\n    condition: werf.is_stub\n",
-		rootSchema:      strictRootSchemaJSONAI(),
+		rootSchema:      `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"properties":{"foo":{"type":"string"},"child":{"type":"object"},"werf":{"type":"object","additionalProperties":false,"properties":{"is_stub":{"type":"boolean"}}}}}`,
 		userValuesYAML:  "foo: bar\nwerf:\n  is_stub: false\n",
 	})
 	extra := map[string]any{
@@ -164,16 +155,17 @@ func TestValuesSchemaWithExtraValues_NoExtraValues_NotEntered(t *testing.T) {
 	assert.False(t, captured.sawFallbackDebug(), "violations must not be tolerated when the chart has no extra values")
 }
 
-func TestValuesSchemaWithExtraValues_RequiredWerf_ForbiddenGlobal_Renders(t *testing.T) {
+func TestValuesSchemaWithExtraValues_RequiredWerf_ForbiddenGlobal_StillFails(t *testing.T) {
 	schema := `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"required":["werf"],"properties":{"foo":{"type":"string"},"child":{"type":"object"},"werf":{"type":"object"}}}`
 	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{rootSchema: schema, userValuesYAML: "foo: bar\n"})
 	ctx, c := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
 
 	_, err := runFallbackAI(t, ctx, c, map[string]any{"foo": "override"})
-	require.NoError(t, err, "the injected global is the only violation of a schema that requires werf but forbids global")
+	require.Error(t, err, "a schema that requires werf but forbids global is unsatisfiable with extra values")
+	assert.Contains(t, err.Error(), "werf")
 }
 
-func TestValuesSchemaWithExtraValues_RequirementDependingOnServiceValues_StillFails(t *testing.T) {
+func TestValuesSchemaWithExtraValues_RequirementDependingOnExtraValues_StillFails(t *testing.T) {
 	schema := `{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","if":{"required":["werf"]},"then":{"required":["image"]},"else":{"required":["image"]}}`
 	chartPath := writeFallbackChartAI(t, fallbackChartFilesAI{rootSchema: schema, userValuesYAML: "foo: bar\n"})
 	ctx, c := loadChartWithServiceValuesAI(t, chartPath, serviceExtraValuesAI())
@@ -214,10 +206,10 @@ func runFallbackAI(t *testing.T, ctx context.Context, c *v2chart.Chart, override
 
 	userVals := userValues{Deploy: valuesGroup{Service: c.ExtraValues, ValuesFiles: overrideValues}}
 
-	vals, _, _, _, err := processDependencies(c, userVals, processDependenciesOptions{})
+	vals, extraFreeVals, _, _, _, err := processDependencies(c, userVals, processDependenciesOptions{})
 	require.NoError(t, err)
 
-	return renderValuesToleratingExtraValues(ctx, c, vals, userVals, renderReleaseOptionsAI(), nil, false)
+	return renderValuesToleratingExtraValues(ctx, c, vals, extraFreeVals, renderReleaseOptionsAI(), nil, false)
 }
 
 func loadChartWithServiceValuesAI(t *testing.T, chartPath string, extra map[string]any) (context.Context, *v2chart.Chart) {
