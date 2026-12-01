@@ -104,13 +104,6 @@ func (m *historyMetadata) revisions() []Revision {
 	return revisions
 }
 
-func (m *historyMetadata) replaceRevisions(revisions []Revision) {
-	for _, revision := range revisions {
-		entry := m.ensureEntry(revision.Version)
-		entry.revision, entry.visible = revision, true
-	}
-}
-
 func (m *historyMetadata) setObjects(objects, orphans []*storedObject) {
 	for _, obj := range objects {
 		if obj.head != nil {

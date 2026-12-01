@@ -17,14 +17,12 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
-type UpdateRevisionStateOptions struct {
+type updateRevisionStateOptions struct {
 	DeployedAt time.Time
 	// Release supplies the desired lifecycle fields. The stored revision supplies the payload.
 	Release helmrel.Accessor
 	// FullRelease is the complete ordinary payload, not a read projection.
 	FullRelease helmrel.Accessor
-
-	snapshot *historyMetadata
 }
 
 type revisionMetadataUpdate struct {
@@ -33,8 +31,7 @@ type revisionMetadataUpdate struct {
 	full   helmrel.Accessor
 }
 
-func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error {
-	metadata := opts.snapshot
+func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revision, state RevisionState, metadata *historyMetadata, opts updateRevisionStateOptions) error {
 	if err := metadata.require(revision.Name); err != nil {
 		return err
 	}
@@ -86,7 +83,7 @@ func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revis
 	return nil
 }
 
-func (s *releaseStorage) FinalizeUninstall(ctx context.Context, name string) error {
+func (s *ReleaseStorage) FinalizeUninstall(ctx context.Context, name string) error {
 	b, ok := s.backend.(*kubeStorageBackend)
 	if !ok {
 		return nil
@@ -368,7 +365,7 @@ func (b *kubeStorageBackend) snapshotMultipartParts(ctx context.Context, namespa
 	return parts, nil
 }
 
-func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Revision, update revisionMetadataUpdate, metadata *historyMetadata) error {
+func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Revision, update revisionMetadataUpdate, metadata *historyMetadata) error {
 	if revision.Name == "" || revision.Namespace == "" || revision.Version <= 0 {
 		return errors.New("release name, namespace and a positive revision are required")
 	}

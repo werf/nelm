@@ -48,7 +48,7 @@ type testKubeStorage struct {
 	backend        *kubeStorageBackend
 	client         *k8sfake.Clientset
 	metadataClient *metadatafake.FakeMetadataClient
-	storage        *releaseStorage
+	storage        *ReleaseStorage
 }
 
 func newTestKubeStorage(t *testing.T, kind kubeStorageKind, namespace string, historyLimit int) *testKubeStorage {
@@ -246,7 +246,7 @@ func newTestReleaseAccessor(t *testing.T, name string, version int, status helmr
 	return acc
 }
 
-func newMemoryReleaseStorage(t *testing.T, rels ...*helmrelease.Release) *releaseStorage {
+func newMemoryReleaseStorage(t *testing.T, rels ...*helmrelease.Release) *ReleaseStorage {
 	t.Helper()
 
 	backend := newMemoryStorageBackend()
@@ -725,14 +725,17 @@ func (b *instrumentedBackend) update(ctx context.Context, obj *storedObject) err
 
 func newTestHistoryOfRevisions(name string, revisions []Revision) *History {
 	history := &History{releaseName: name, storage: newReleaseStorage(testNamespace, newMemoryStorageBackend(), 0)}
-	history.snapshot.name = name
-	history.snapshot.replaceRevisions(revisions)
-	history.snapshot.loaded = true
+	history.snapshot.name, history.snapshot.loaded = name, true
+
+	for _, revision := range revisions {
+		entry := history.snapshot.ensureEntry(revision.Version)
+		entry.revision, entry.visible = revision, true
+	}
 
 	return history
 }
 
-func createTestRevision(ctx context.Context, t *testing.T, storage ReleaseStorager, rel helmrel.Accessor) error {
+func createTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStorage, rel helmrel.Accessor) error {
 	t.Helper()
 
 	history, err := BuildHistory(ctx, rel.Name(), storage)
@@ -740,14 +743,14 @@ func createTestRevision(ctx context.Context, t *testing.T, storage ReleaseStorag
 		return err
 	}
 
-	if err := storage.Create(ctx, rel, ReleaseStorageHistoryOptions{snapshot: &history.snapshot}); err != nil {
+	if err := storage.createRevision(ctx, rel, &history.snapshot); err != nil {
 		return fmt.Errorf("create test revision: %w", err)
 	}
 
 	return nil
 }
 
-func deleteTestRevision(ctx context.Context, t *testing.T, storage ReleaseStorager, name string, version int) error {
+func deleteTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStorage, name string, version int) error {
 	t.Helper()
 
 	history, err := BuildHistory(ctx, name, storage)
@@ -755,14 +758,14 @@ func deleteTestRevision(ctx context.Context, t *testing.T, storage ReleaseStorag
 		return err
 	}
 
-	if err := storage.Delete(ctx, name, version, ReleaseStorageHistoryOptions{snapshot: &history.snapshot}); err != nil {
+	if err := storage.removeRevision(ctx, name, version, &history.snapshot); err != nil {
 		return fmt.Errorf("delete test revision: %w", err)
 	}
 
 	return nil
 }
 
-func updateTestRevisionState(ctx context.Context, t *testing.T, storage ReleaseStorager, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error {
+func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state RevisionState, opts updateRevisionStateOptions) error {
 	t.Helper()
 
 	history, err := BuildHistory(ctx, revision.Name, storage)
@@ -770,25 +773,22 @@ func updateTestRevisionState(ctx context.Context, t *testing.T, storage ReleaseS
 		return err
 	}
 
-	opts.snapshot = &history.snapshot
-	if err := storage.UpdateRevisionState(ctx, revision, state, opts); err != nil {
+	if err := storage.updateRevisionState(ctx, revision, state, &history.snapshot, opts); err != nil {
 		return fmt.Errorf("update test revision: %w", err)
 	}
 
 	return nil
 }
 
-func checkTestMutation(ctx context.Context, t *testing.T, storage ReleaseStorager, name string, opts CheckMutationOptions) (CheckMutationResult, error) {
+func checkTestMutation(ctx context.Context, t *testing.T, storage *ReleaseStorage, name string, opts CheckMutationOptions) (checkMutationResult, error) {
 	t.Helper()
 
 	history, err := BuildHistory(ctx, name, storage)
 	if err != nil {
-		return CheckMutationResult{}, err
+		return checkMutationResult{}, err
 	}
 
-	opts.snapshot = &history.snapshot
-
-	result, err := storage.CheckMutation(ctx, name, opts)
+	result, err := storage.checkMutation(ctx, name, &history.snapshot, opts)
 	if err != nil {
 		return result, fmt.Errorf("check test mutation: %w", err)
 	}
@@ -796,20 +796,7 @@ func checkTestMutation(ctx context.Context, t *testing.T, storage ReleaseStorage
 	return result, nil
 }
 
-var _ ReleaseStorager = storageWithoutSnapshot{}
-
-type storageWithoutSnapshot struct{ ReleaseStorager }
-
-func (s storageWithoutSnapshot) Revisions(ctx context.Context, name string, opts ...ReleaseStorageHistoryOptions) ([]Revision, error) {
-	revisions, err := s.ReleaseStorager.Revisions(ctx, name)
-	if err != nil {
-		return nil, fmt.Errorf("read revisions: %w", err)
-	}
-
-	return revisions, nil
-}
-
-func getTestRelease(ctx context.Context, storage *releaseStorage, name string, version int) (helmrel.Accessor, error) {
+func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, version int) (helmrel.Accessor, error) {
 	data, err := storage.LoadRevision(ctx, Revision{Name: name, Namespace: storage.namespace, Version: version}, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
 	if err != nil {
 		return nil, err
@@ -829,13 +816,13 @@ func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, b
 	return rel, err == nil, err
 }
 
-func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage ReleaseStorager, rel helmrel.Accessor) error {
+func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage *ReleaseStorage, rel helmrel.Accessor) error {
 	t.Helper()
 
-	return updateTestRevisionState(ctx, t, storage, NewRevisionFromAccessor(rel), RevisionState{}, UpdateRevisionStateOptions{Release: rel})
+	return updateTestRevisionState(ctx, t, storage, NewRevisionFromAccessor(rel), RevisionState{}, updateRevisionStateOptions{Release: rel})
 }
 
-func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *releaseStorage, rls *helmrelease.Release) error {
+func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *ReleaseStorage, rls *helmrelease.Release) error {
 	t.Helper()
 
 	obj, err := newStoredObject(storage.namespace, rls, storageLabelModifiedAt)

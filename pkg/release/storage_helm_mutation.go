@@ -13,10 +13,9 @@ import (
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
-func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts CheckMutationOptions) (CheckMutationResult, error) {
-	var result CheckMutationResult
+func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadata *historyMetadata, opts CheckMutationOptions) (checkMutationResult, error) {
+	var result checkMutationResult
 
-	metadata := opts.snapshot
 	if err := metadata.require(name); err != nil {
 		return result, err
 	}
@@ -136,7 +135,7 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 			return result, fmt.Errorf("release %q has an interrupted Helm rollback followed by revision %d; use Nelm to roll back explicitly to revision %d", name, version, version-2)
 		}
 
-		result.RecoverySource, err = b.loadRecoverySource(ctx, sources[version-2])
+		result.recoverySource, err = b.loadRecoverySource(ctx, sources[version-2])
 		if err != nil {
 			return result, fmt.Errorf("load multipart rollback source revision %d: %w", version-2, err)
 		}
@@ -155,7 +154,7 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 			metadata.deleteRevision(latest)
 		}
 
-		result.IgnoredRevision = latest
+		result.ignoredRevision = latest
 		log.Default.Warn(ctx, "Ignoring interrupted Helm rollback of release %q at revision %d", name, latest)
 	}
 

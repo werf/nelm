@@ -35,7 +35,7 @@ type History struct {
 	mutationErr error
 	releaseName string
 	snapshot    historyMetadata
-	storage     ReleaseStorager
+	storage     *ReleaseStorage
 	updateLock  sync.Mutex
 }
 
@@ -44,22 +44,21 @@ func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) 
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	opts.snapshot = &h.snapshot
 	h.snapshot.mutationChecked = false
 
-	result, err := h.storage.CheckMutation(ctx, h.releaseName, opts)
+	result, err := h.storage.checkMutation(ctx, h.releaseName, &h.snapshot, opts)
 	if err != nil {
 		return nil, fmt.Errorf("check storage history for release %q: %w", h.releaseName, err)
 	}
 
-	if entry := h.snapshot.entry(result.IgnoredRevision); entry != nil {
+	if entry := h.snapshot.entry(result.ignoredRevision); entry != nil {
 		entry.ignored = true
 	}
 
 	h.snapshot.pinRescue(result.rescueState)
 	h.snapshot.mutationChecked = !opts.ReadOnly
 
-	return result.RecoverySource, nil
+	return result.recoverySource, nil
 }
 
 func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error {
@@ -81,7 +80,7 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	// A failed plan cancels ctx but must still record the revision.
 	writeCtx := context.WithoutCancel(ctx)
 	previous := h.snapshot.revisions()
-	createErr := h.storage.Create(writeCtx, rel, ReleaseStorageHistoryOptions{snapshot: &h.snapshot})
+	createErr := h.storage.createRevision(writeCtx, rel, &h.snapshot)
 
 	snapshotErr := h.snapshot.snapshotError()
 	if createErr != nil {
@@ -116,7 +115,7 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 		return fmt.Errorf("delete release revision %d with unresolved Helm head: %w", revision, errUnconfirmedHistoryMutation)
 	}
 
-	if err := h.storage.Delete(ctx, name, revision, ReleaseStorageHistoryOptions{snapshot: &h.snapshot}); err != nil {
+	if err := h.storage.removeRevision(ctx, name, revision, &h.snapshot); err != nil {
 		if h.mutationErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
 			h.mutationErr = err
 		}
@@ -165,9 +164,7 @@ func (h *History) LoadRevision(ctx context.Context, revision Revision, opts Load
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	opts.snapshot = &h.snapshot
-
-	data, err := h.storage.LoadRevision(ctx, revision, opts)
+	data, err := h.storage.loadRevision(ctx, revision, &h.snapshot, opts)
 	if err != nil {
 		return nil, fmt.Errorf("load revision data: %w", err)
 	}
@@ -255,12 +252,12 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 		}
 	}
 
-	update := UpdateRevisionStateOptions{Release: opts.Release, FullRelease: opts.FullRelease, snapshot: &h.snapshot}
+	update := updateRevisionStateOptions{Release: opts.Release, FullRelease: opts.FullRelease}
 	if !opts.KeepDeployedTimestamps {
 		update.DeployedAt = time.Now()
 	}
 
-	if err := h.storage.UpdateRevisionState(context.WithoutCancel(ctx), revision, state, update); err != nil {
+	if err := h.storage.updateRevisionState(context.WithoutCancel(ctx), revision, state, &h.snapshot, update); err != nil {
 		if h.mutationErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
 			h.mutationErr = err
 		}
@@ -271,30 +268,22 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 	return nil
 }
 
-type CheckMutationResult struct {
-	IgnoredRevision int
-	RecoverySource  helmrel.Accessor
-
-	rescueState *storedObject
+type checkMutationResult struct {
+	ignoredRevision int
+	recoverySource  helmrel.Accessor
+	rescueState     *storedObject
 }
 
 type CheckMutationOptions struct {
 	ReadOnly         bool
 	RollbackRevision int
-
-	snapshot *historyMetadata
 }
 
-func BuildHistory(ctx context.Context, releaseName string, historyStorage ReleaseStorager) (*History, error) {
-	h := &History{releaseName: releaseName, storage: historyStorage, snapshot: historyMetadata{name: releaseName}}
+func BuildHistory(ctx context.Context, releaseName string, storage *ReleaseStorage) (*History, error) {
+	h := &History{releaseName: releaseName, storage: storage, snapshot: historyMetadata{name: releaseName}}
 
-	revisions, err := historyStorage.Revisions(ctx, releaseName, ReleaseStorageHistoryOptions{snapshot: &h.snapshot})
-	if err != nil {
+	if _, err := storage.revisions(ctx, releaseName, &h.snapshot); err != nil {
 		return nil, fmt.Errorf("list revisions for release %q: %w", releaseName, err)
-	}
-
-	if !h.snapshot.loaded {
-		h.snapshot.replaceRevisions(revisions)
 	}
 
 	return h, nil

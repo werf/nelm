@@ -30,7 +30,7 @@ const (
 )
 
 var (
-	_ ReleaseStorager = (*releaseStorage)(nil)
+	_ ReleaseStorager = (*ReleaseStorage)(nil)
 
 	ErrRevisionUnpublished        = errors.New("release: payload was not published")
 	ErrRevisionDeleting           = errors.New("release: revision is being deleted")
@@ -43,17 +43,13 @@ var (
 // ReleaseStorager requires callers to serialize mutations of a release.
 // Disabling the action lock requires equivalent external serialization.
 type ReleaseStorager interface {
-	CheckMutation(ctx context.Context, name string, opts CheckMutationOptions) (CheckMutationResult, error)
 	LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
-	UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error
-	Create(ctx context.Context, rel helmrel.Accessor, opts ...ReleaseStorageHistoryOptions) error
 	UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error
-	Delete(ctx context.Context, name string, version int, opts ...ReleaseStorageHistoryOptions) error
 	FinalizeUninstall(ctx context.Context, name string) error
 	// LoadRevisionSummary fails with ErrReleaseUndecodable on an undecodable body.
 	LoadRevisionSummary(ctx context.Context, revision Revision) (*ReleaseSummary, error)
 	// Revisions reads no bodies; sorted by version.
-	Revisions(ctx context.Context, name string, opts ...ReleaseStorageHistoryOptions) ([]Revision, error)
+	Revisions(ctx context.Context, name string) ([]Revision, error)
 	// LatestRevisions reads no bodies; sorted by namespace and name.
 	LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Revision, error)
 	// ListLatestSummaries streams bodies and keeps only summaries; sorted by namespace and name.
@@ -97,53 +93,60 @@ type ReleaseStorageOptions struct {
 	SQLConnection string
 }
 
-type releaseStorage struct {
+type ReleaseStorage struct {
 	backend      storageBackend
 	historyLimit int
 	namespace    string
 }
 
-func newReleaseStorage(namespace string, backend storageBackend, historyLimit int) *releaseStorage {
-	return &releaseStorage{
+func NewReleaseStorage(ctx context.Context, namespace, storageDriver string, clientFactory kube.ClientFactorier, opts ReleaseStorageOptions) (*ReleaseStorage, error) {
+	var backend storageBackend
+
+	switch storageDriver {
+	case common.ReleaseStorageDriverSecret, common.ReleaseStorageDriverSecrets, common.ReleaseStorageDriverDefault,
+		common.ReleaseStorageDriverConfigMap, common.ReleaseStorageDriverConfigMaps:
+		if clientFactory == nil {
+			return nil, fmt.Errorf("kube client factory is required for %q storage driver", storageDriver)
+		}
+
+		kind := kubeStorageKindSecret
+		if storageDriver == common.ReleaseStorageDriverConfigMap || storageDriver == common.ReleaseStorageDriverConfigMaps {
+			kind = kubeStorageKindConfigMap
+		}
+
+		metadataClient := clientFactory.Metadata()
+		if metadataClient == nil {
+			return nil, fmt.Errorf("kubernetes metadata client is required for %q storage driver", storageDriver)
+		}
+
+		backend = newKubeStorageBackend(kind, clientFactory.Static(), metadataClient)
+	case common.ReleaseStorageDriverMemory:
+		backend = newMemoryStorageBackend()
+	case common.ReleaseStorageDriverSQL:
+		sqlBackend, err := openSQLStorageBackend(ctx, opts.SQLConnection)
+		if err != nil {
+			return nil, fmt.Errorf("construct sql release storage: %w", err)
+		}
+
+		backend = sqlBackend
+	default:
+		panic(fmt.Sprintf("Unknown storage driver: %s", storageDriver))
+	}
+
+	storage := newReleaseStorage(namespace, backend, opts.HistoryLimit)
+
+	return storage, nil
+}
+
+func newReleaseStorage(namespace string, backend storageBackend, historyLimit int) *ReleaseStorage {
+	return &ReleaseStorage{
 		backend:      backend,
 		historyLimit: historyLimit,
 		namespace:    namespace,
 	}
 }
 
-type ReleaseStorageHistoryOptions struct {
-	snapshot *historyMetadata
-}
-
-func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor, opts ...ReleaseStorageHistoryOptions) error {
-	metadata := lo.FirstOrEmpty(opts).snapshot
-	if err := metadata.require(rel.Name()); err != nil {
-		return err
-	}
-
-	err := s.create(ctx, rel, metadata)
-	metadata.recordUnconfirmedMutation(err)
-
-	return err
-}
-
-func (s *releaseStorage) Delete(ctx context.Context, name string, version int, opts ...ReleaseStorageHistoryOptions) error {
-	metadata := lo.FirstOrEmpty(opts).snapshot
-	if err := metadata.require(name); err != nil {
-		return err
-	}
-
-	if err := s.deleteRevision(ctx, name, version, metadata, nil); err != nil {
-		metadata.recordUnconfirmedMutation(err)
-		return err
-	}
-
-	metadata.deleteRevision(version)
-
-	return nil
-}
-
-func (s *releaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Revision, error) {
+func (s *ReleaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Revision, error) {
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
 		return s.latestKubeRevisions(ctx, backend, opts)
 	}
@@ -191,7 +194,7 @@ func (s *releaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisio
 	return result, nil
 }
 
-func (s *releaseStorage) ListLatestSummaries(ctx context.Context, opts ListLatestSummariesOptions) ([]RevisionSummary, error) {
+func (s *ReleaseStorage) ListLatestSummaries(ctx context.Context, opts ListLatestSummariesOptions) ([]RevisionSummary, error) {
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
 		return s.latestKubeSummaries(ctx, backend, opts)
 	}
@@ -269,7 +272,7 @@ func (s *releaseStorage) ListLatestSummaries(ctx context.Context, opts ListLates
 	return result, nil
 }
 
-func (s *releaseStorage) ListRevisionSummaries(ctx context.Context, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error) {
+func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error) {
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
 		return s.kubeRevisionSummaries(ctx, backend, name, opts)
 	}
@@ -333,7 +336,7 @@ func (s *releaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 	return result, nil
 }
 
-func (s *releaseStorage) LoadRevisionSummary(ctx context.Context, revision Revision) (*ReleaseSummary, error) {
+func (s *ReleaseStorage) LoadRevisionSummary(ctx context.Context, revision Revision) (*ReleaseSummary, error) {
 	if revision.Namespace == "" {
 		return nil, fmt.Errorf("load revision %d of release %q: namespace is required", revision.Version, revision.Name)
 	}
@@ -385,24 +388,11 @@ func (s *releaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 	return decodeStoredSummary(obj)
 }
 
-func (s *releaseStorage) Revisions(ctx context.Context, name string, opts ...ReleaseStorageHistoryOptions) ([]Revision, error) {
-	objects, orphans, err := s.revisionSnapshot(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-
-	revisions, err := objectRevisions(ctx, objects, true, true)
-	if err == nil {
-		if metadata := lo.FirstOrEmpty(opts).snapshot; metadata != nil && metadata.name == name {
-			metadata.setObjects(objects, orphans)
-			metadata.loaded = true
-		}
-	}
-
-	return revisions, err
+func (s *ReleaseStorage) Revisions(ctx context.Context, name string) ([]Revision, error) {
+	return s.revisions(ctx, name, nil)
 }
 
-func (s *releaseStorage) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
+func (s *ReleaseStorage) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return err
@@ -413,7 +403,53 @@ func (s *releaseStorage) UpdateLabels(ctx context.Context, name string, version 
 	return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{labels: labels}, nil)
 }
 
-func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
+func (s *ReleaseStorage) createRevision(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
+	if err := metadata.require(rel.Name()); err != nil {
+		return err
+	}
+
+	err := s.create(ctx, rel, metadata)
+	metadata.recordUnconfirmedMutation(err)
+
+	return err
+}
+
+func (s *ReleaseStorage) removeRevision(ctx context.Context, name string, version int, metadata *historyMetadata) error {
+	if err := metadata.require(name); err != nil {
+		return err
+	}
+
+	if err := s.deleteRevision(ctx, name, version, metadata, nil); err != nil {
+		metadata.recordUnconfirmedMutation(err)
+		return err
+	}
+
+	metadata.deleteRevision(version)
+
+	return nil
+}
+
+// revisions also loads the history snapshot of a release when one is given.
+func (s *ReleaseStorage) revisions(ctx context.Context, name string, snapshot *historyMetadata) ([]Revision, error) {
+	objects, orphans, err := s.revisionSnapshot(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+
+	revisions, err := objectRevisions(ctx, objects, true, true)
+	if err != nil {
+		return nil, err
+	}
+
+	if snapshot != nil {
+		snapshot.setObjects(objects, orphans)
+		snapshot.loaded = true
+	}
+
+	return revisions, nil
+}
+
+func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return err
@@ -562,7 +598,7 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	return nil
 }
 
-func (s *releaseStorage) deleteRevision(ctx context.Context, name string, version int, metadata *historyMetadata, inventory multipartCleanupInventory) error {
+func (s *ReleaseStorage) deleteRevision(ctx context.Context, name string, version int, metadata *historyMetadata, inventory multipartCleanupInventory) error {
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return err
@@ -579,7 +615,7 @@ func (s *releaseStorage) deleteRevision(ctx context.Context, name string, versio
 	return nil
 }
 
-func (s *releaseStorage) readableRevisions(ctx context.Context, namespace, name string) ([]Revision, error) {
+func (s *ReleaseStorage) readableRevisions(ctx context.Context, namespace, name string) ([]Revision, error) {
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
 		return s.kubeRevisions(ctx, backend, namespace, name, false, false)
 	}
@@ -610,7 +646,7 @@ func (s *releaseStorage) readableRevisions(ctx context.Context, namespace, name 
 	return revisions, nil
 }
 
-func (s *releaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, protected map[int]bool, inventory multipartCleanupInventory) error {
+func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, protected map[int]bool, inventory multipartCleanupInventory) error {
 	if maximum < 0 {
 		return nil
 	}
@@ -650,7 +686,7 @@ func (s *releaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 	return nil
 }
 
-func (s *releaseStorage) requireNamespace() (string, error) {
+func (s *ReleaseStorage) requireNamespace() (string, error) {
 	if s.namespace == "" {
 		return "", errors.New("release storage namespace is required")
 	}
@@ -658,7 +694,7 @@ func (s *releaseStorage) requireNamespace() (string, error) {
 	return s.namespace, nil
 }
 
-func (s *releaseStorage) revisionSnapshot(ctx context.Context, name string) ([]*storedObject, []*storedObject, error) {
+func (s *ReleaseStorage) revisionSnapshot(ctx context.Context, name string) ([]*storedObject, []*storedObject, error) {
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return nil, nil, err
@@ -682,7 +718,7 @@ func (s *releaseStorage) revisionSnapshot(ctx context.Context, name string) ([]*
 	return objects, orphans, nil
 }
 
-func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject, metadata *historyMetadata) error {
+func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject, metadata *historyMetadata) error {
 	if err := s.backend.validate(obj); err != nil {
 		return fmt.Errorf("validate release object %q: %w", obj.Key, err)
 	}
@@ -738,45 +774,6 @@ func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 	}
 
 	return nil
-}
-
-func NewReleaseStorage(ctx context.Context, namespace, storageDriver string, clientFactory kube.ClientFactorier, opts ReleaseStorageOptions) (ReleaseStorager, error) {
-	var backend storageBackend
-
-	switch storageDriver {
-	case common.ReleaseStorageDriverSecret, common.ReleaseStorageDriverSecrets, common.ReleaseStorageDriverDefault,
-		common.ReleaseStorageDriverConfigMap, common.ReleaseStorageDriverConfigMaps:
-		if clientFactory == nil {
-			return nil, fmt.Errorf("kube client factory is required for %q storage driver", storageDriver)
-		}
-
-		kind := kubeStorageKindSecret
-		if storageDriver == common.ReleaseStorageDriverConfigMap || storageDriver == common.ReleaseStorageDriverConfigMaps {
-			kind = kubeStorageKindConfigMap
-		}
-
-		metadataClient := clientFactory.Metadata()
-		if metadataClient == nil {
-			return nil, fmt.Errorf("kubernetes metadata client is required for %q storage driver", storageDriver)
-		}
-
-		backend = newKubeStorageBackend(kind, clientFactory.Static(), metadataClient)
-	case common.ReleaseStorageDriverMemory:
-		backend = newMemoryStorageBackend()
-	case common.ReleaseStorageDriverSQL:
-		sqlBackend, err := openSQLStorageBackend(ctx, opts.SQLConnection)
-		if err != nil {
-			return nil, fmt.Errorf("construct sql release storage: %w", err)
-		}
-
-		backend = sqlBackend
-	default:
-		panic(fmt.Sprintf("Unknown storage driver: %s", storageDriver))
-	}
-
-	storage := newReleaseStorage(namespace, backend, opts.HistoryLimit)
-
-	return storage, nil
 }
 
 func ReleaserToV1Release(releaser helmrel.Releaser) (*helmrelease.Release, error) {

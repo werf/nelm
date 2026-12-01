@@ -394,7 +394,7 @@ func TestMultipartOriginAnnotationAloneDoesNotAuthorizeOverwrite(t *testing.T) {
 	replacement.Labels[multipartStateUIDLabel] = "different-state"
 	replacement.UID, replacement.ResourceVersion = head.UID, head.ResourceVersion
 	require.NoError(t, s.backend.update(ctx, replacement))
-	err = updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, revisionStateFromRelease(rls), UpdateRevisionStateOptions{})
+	err = updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, revisionStateFromRelease(rls), updateRevisionStateOptions{})
 	require.NoError(t, err)
 	observed, err := s.backend.get(ctx, testNamespace, head.Key)
 	require.NoError(t, err)
@@ -442,7 +442,7 @@ func TestMultipartStateUpdateKeepsGroups(t *testing.T) {
 
 			next := before.Info
 			next.Status, next.Description, next.LastDeployed = helmreleasecommon.StatusFailed, "failure", time.Now().UTC().Truncate(time.Second)
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, next, UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, next, updateRevisionStateOptions{}))
 
 			for _, action := range s.client.Actions() {
 				if action.GetVerb() == "get" {
@@ -493,7 +493,7 @@ func TestMultipartUnpublishedAttemptRejectsUpdates(t *testing.T) {
 	require.NoError(t, s.backend.writeMultipartObject(ctx, object, true))
 	s.client.ClearActions()
 	require.ErrorIs(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"user": "new"}), ErrReleaseNotFound)
-	require.ErrorIs(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateRevisionStateOptions{}), ErrReleaseNotFound)
+	require.ErrorIs(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, RevisionState{Status: helmreleasecommon.StatusFailed}, updateRevisionStateOptions{}), ErrReleaseNotFound)
 
 	for _, action := range s.client.Actions() {
 		assert.NotContains(t, []string{"create", "update"}, action.GetVerb())
@@ -599,7 +599,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 
 			state := revisionStateFromRelease(rls)
 			state.Status = helmreleasecommon.StatusFailed
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rls), state, UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rls), state, updateRevisionStateOptions{}))
 			obj, err := s.backend.get(ctx, testNamespace, obj.Key)
 			require.NoError(t, err)
 
@@ -615,7 +615,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 			obj.Body = encodeHelmRelease(t, rls)
 			obj.Annotations = map[string]string{"team": "other"}
 			require.NoError(t, s.backend.create(ctx, obj))
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rls), revisionStateFromRelease(rls), UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rls), revisionStateFromRelease(rls), updateRevisionStateOptions{}))
 			got, err := s.storage.LoadRevisionSummary(ctx, revisionFromRelease(rls))
 			require.NoError(t, err)
 			assert.Equal(t, "legacy", got.Annotations["team"])
@@ -657,7 +657,7 @@ func TestOrdinaryMetadataUpdatePreservesProvenance(t *testing.T) {
 
 			state := revisionStateFromRelease(rls)
 			state.Status = helmreleasecommon.StatusSuperseded
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state, UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state, updateRevisionStateOptions{}))
 			head, err := s.backend.get(ctx, testNamespace, obj.Key)
 			require.NoError(t, err)
 			assert.NotContains(t, head.Annotations, storageAnnotationReleaseVersion)
@@ -685,7 +685,7 @@ func TestOrdinaryStateUpdatePromotesWithoutReclassifying(t *testing.T) {
 			s.client.ClearActions()
 
 			revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, revisionStateFromRelease(rls), UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, revisionStateFromRelease(rls), updateRevisionStateOptions{}))
 
 			stateReads := 0
 			for _, action := range s.client.Actions() {
@@ -718,7 +718,7 @@ func TestOrdinaryStateUpdateReusesReadObjects(t *testing.T) {
 
 			state := revisionStateFromRelease(rls)
 			state.Status = helmreleasecommon.StatusFailed
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state, UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state, updateRevisionStateOptions{}))
 
 			var stateReads, headReads int
 			for _, action := range s.client.Actions() {
@@ -766,7 +766,7 @@ func TestRevisionMetadataPublicationPartialCompletion(t *testing.T) {
 						state := revisionStateFromRelease(rls)
 						state.Status = helmreleasecommon.StatusFailed
 
-						return updateTestRevisionState(ctx, t, s.storage, revision, state, UpdateRevisionStateOptions{})
+						return updateTestRevisionState(ctx, t, s.storage, revision, state, updateRevisionStateOptions{})
 					case "labels":
 						return s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "new"})
 					default:
@@ -837,7 +837,7 @@ func TestRevisionMetadataRejectsNamespaceMismatch(t *testing.T) {
 	revision := Revision{Name: rls.Name, Namespace: "another-namespace", Version: 1}
 	state := revisionStateFromRelease(rls)
 	state.Status = helmreleasecommon.StatusFailed
-	require.Error(t, updateTestRevisionState(ctx, t, s.storage, revision, state, UpdateRevisionStateOptions{}))
+	require.Error(t, updateTestRevisionState(ctx, t, s.storage, revision, state, updateRevisionStateOptions{}))
 	assert.Empty(t, s.client.Actions())
 }
 

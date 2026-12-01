@@ -20,7 +20,7 @@ import (
 
 var multipartObjectKeyPattern = regexp.MustCompile(`^nelm\.release\.v1\..+\.v[1-9][0-9]*\.(state|(resources|config|defaults|archive)\.[a-z0-9-]+\.part-(0|[1-9][0-9]*))$`)
 
-func (s *releaseStorage) kubeRevisionSummaries(ctx context.Context, b *kubeStorageBackend, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error) {
+func (s *ReleaseStorage) kubeRevisionSummaries(ctx context.Context, b *kubeStorageBackend, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error) {
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return nil, err
@@ -106,7 +106,7 @@ func (s *releaseStorage) kubeRevisionSummaries(ctx context.Context, b *kubeStora
 	return result, nil
 }
 
-func (s *releaseStorage) kubeRevisions(ctx context.Context, b *kubeStorageBackend, namespace, name string, withAnnotations, strict bool) ([]Revision, error) {
+func (s *ReleaseStorage) kubeRevisions(ctx context.Context, b *kubeStorageBackend, namespace, name string, withAnnotations, strict bool) ([]Revision, error) {
 	objects, _, err := b.logicalRevisionObjects(ctx, namespace, name, "")
 	if err != nil {
 		return nil, err
@@ -115,7 +115,7 @@ func (s *releaseStorage) kubeRevisions(ctx context.Context, b *kubeStorageBacken
 	return objectRevisions(ctx, objects, withAnnotations, strict)
 }
 
-func (s *releaseStorage) latestKubeObjects(ctx context.Context, b *kubeStorageBackend, selectorText string) (map[string]*storedObject, error) {
+func (s *ReleaseStorage) latestKubeObjects(ctx context.Context, b *kubeStorageBackend, selectorText string) (map[string]*storedObject, error) {
 	selector, err := labels.Parse(selectorText)
 	if err != nil {
 		return nil, fmt.Errorf("parse release label selector: %w", err)
@@ -163,7 +163,7 @@ func (s *releaseStorage) latestKubeObjects(ctx context.Context, b *kubeStorageBa
 	return latest, nil
 }
 
-func (s *releaseStorage) latestKubeRevisions(ctx context.Context, b *kubeStorageBackend, opts LatestRevisionsOptions) ([]Revision, error) {
+func (s *ReleaseStorage) latestKubeRevisions(ctx context.Context, b *kubeStorageBackend, opts LatestRevisionsOptions) ([]Revision, error) {
 	objects, err := s.latestKubeObjects(ctx, b, opts.LabelSelector)
 	if err != nil {
 		return nil, err
@@ -194,7 +194,7 @@ func (s *releaseStorage) latestKubeRevisions(ctx context.Context, b *kubeStorage
 	return revisions, nil
 }
 
-func (s *releaseStorage) latestKubeSummaries(ctx context.Context, b *kubeStorageBackend, opts ListLatestSummariesOptions) ([]RevisionSummary, error) {
+func (s *ReleaseStorage) latestKubeSummaries(ctx context.Context, b *kubeStorageBackend, opts ListLatestSummariesOptions) ([]RevisionSummary, error) {
 	objects, err := s.latestKubeObjects(ctx, b, opts.LabelSelector)
 	if err != nil {
 		return nil, err

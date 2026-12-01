@@ -199,7 +199,7 @@ func TestHistoryLastRevisionWithoutPublishedData(t *testing.T) {
 
 func TestHistoryPersistedSnapshot(t *testing.T) {
 	ctx := context.Background()
-	for _, storage := range []*releaseStorage{newMemoryReleaseStorage(t), newTestMultipartStorage(t, kubeStorageKindSecret).storage, newTestMultipartStorage(t, kubeStorageKindConfigMap).storage} {
+	for _, storage := range []*ReleaseStorage{newMemoryReleaseStorage(t), newTestMultipartStorage(t, kubeStorageKindSecret).storage, newTestMultipartStorage(t, kubeStorageKindConfigMap).storage} {
 		rel := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusPendingUpgrade)
 		rel.Chart = &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "app"}, Raw: []*chartcommon.File{{Name: "Chart.yaml"}}, ExtraValues: map[string]any{"runtime": true}}
 		rel.Config = map[string]any{}
@@ -747,24 +747,6 @@ func TestMemoryHistoryReusesSnapshotAcrossMutations(t *testing.T) {
 	require.NoError(t, history.DeleteRelease(ctx, name, 2))
 	require.Len(t, history.Revisions(), 1)
 	assert.Equal(t, 1, backend.lists)
-}
-
-func TestHistoryRejectsMutationWithLogicalOnlySnapshot(t *testing.T) {
-	ctx := t.Context()
-	s := newTestMultipartStorage(t, kubeStorageKindSecret)
-	rel := multipartTestRelease(t, 1)
-	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-
-	history, err := BuildHistory(ctx, rel.Name, storageWithoutSnapshot{ReleaseStorager: s.storage})
-	require.NoError(t, err)
-	require.Len(t, history.Revisions(), 1)
-	s.client.ClearActions()
-	s.metadataClient.ClearActions()
-
-	_, err = history.CheckMutation(ctx, CheckMutationOptions{})
-	require.ErrorContains(t, err, "loaded release history snapshot is required")
-	assert.Empty(t, s.client.Actions())
-	assert.Empty(t, s.metadataClient.Actions())
 }
 
 func TestMemoryHistoryStatusPreservesCurrentPayload(t *testing.T) {

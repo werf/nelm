@@ -125,7 +125,7 @@ func TestPhysicallyDeletingRevision(t *testing.T) {
 				putTestCopiedMultipartHead(t, s, rel.Name, 1, 2)
 				result, err := checkTestMutation(ctx, t, s.storage, rel.Name, CheckMutationOptions{})
 				require.NoError(t, err)
-				require.Zero(t, result.IgnoredRevision)
+				require.Zero(t, result.ignoredRevision)
 			})
 		}
 	}
@@ -148,7 +148,7 @@ func TestPreparingMultipartCannotAuthorizeTailCleanup(t *testing.T) {
 			s.client.ClearActions()
 			result, err := checkTestMutation(ctx, t, s.storage, rel.Name, CheckMutationOptions{})
 			require.NoError(t, err)
-			assert.Zero(t, result.IgnoredRevision)
+			assert.Zero(t, result.ignoredRevision)
 			assert.Empty(t, s.client.Actions())
 		})
 	}

@@ -684,20 +684,20 @@ func TestReleaseStorageMutationsRequireHistorySnapshot(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		run  func(*releaseStorage, *historyMetadata) error
+		run  func(*ReleaseStorage, *historyMetadata) error
 	}{
-		{"create", func(s *releaseStorage, snapshot *historyMetadata) error {
-			return s.Create(ctx, acc, ReleaseStorageHistoryOptions{snapshot: snapshot})
+		{"create", func(s *ReleaseStorage, snapshot *historyMetadata) error {
+			return s.createRevision(ctx, acc, snapshot)
 		}},
-		{"check", func(s *releaseStorage, snapshot *historyMetadata) error {
-			_, err := s.CheckMutation(ctx, name, CheckMutationOptions{snapshot: snapshot})
+		{"check", func(s *ReleaseStorage, snapshot *historyMetadata) error {
+			_, err := s.checkMutation(ctx, name, snapshot, CheckMutationOptions{})
 			return err
 		}},
-		{"delete", func(s *releaseStorage, snapshot *historyMetadata) error {
-			return s.Delete(ctx, name, 1, ReleaseStorageHistoryOptions{snapshot: snapshot})
+		{"delete", func(s *ReleaseStorage, snapshot *historyMetadata) error {
+			return s.removeRevision(ctx, name, 1, snapshot)
 		}},
-		{"update", func(s *releaseStorage, snapshot *historyMetadata) error {
-			return s.UpdateRevisionState(ctx, revision, RevisionState{Status: helmreleasecommon.StatusDeployed}, UpdateRevisionStateOptions{snapshot: snapshot})
+		{"update", func(s *ReleaseStorage, snapshot *historyMetadata) error {
+			return s.updateRevisionState(ctx, revision, RevisionState{Status: helmreleasecommon.StatusDeployed}, snapshot, updateRevisionStateOptions{})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

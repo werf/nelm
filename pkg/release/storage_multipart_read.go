@@ -37,9 +37,14 @@ type helmHeadDiagnostic struct {
 	} `json:"chart"`
 }
 
-func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+func (s *ReleaseStorage) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+	return s.loadRevision(ctx, revision, nil, opts)
+}
+
+// loadRevision reads through the history snapshot of the release when one is given.
+func (s *ReleaseStorage) loadRevision(ctx context.Context, revision Revision, snapshot *historyMetadata, opts LoadRevisionOptions) (*RevisionData, error) {
 	if revision.Version != 0 || revision.Name == "" || revision.Namespace == "" {
-		return s.loadRevision(ctx, revision, opts)
+		return s.readRevision(ctx, revision, snapshot, opts)
 	}
 
 	// A concurrent install may prune the latest revision before it is read.
@@ -53,14 +58,14 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 			return nil, ErrReleaseNotFound
 		}
 
-		data, err := s.loadRevision(ctx, revisions[len(revisions)-1], opts)
+		data, err := s.readRevision(ctx, revisions[len(revisions)-1], snapshot, opts)
 		if err == nil || !errors.Is(err, ErrReleaseNotFound) || attempt > 0 {
 			return data, err
 		}
 	}
 }
 
-func (s *releaseStorage) loadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, snapshot *historyMetadata, opts LoadRevisionOptions) (*RevisionData, error) {
 	if revision.Deleting {
 		return nil, deletingRevisionError(revision)
 	}
@@ -71,7 +76,6 @@ func (s *releaseStorage) loadRevision(ctx context.Context, revision Revision, op
 
 	backend, kubernetes := s.backend.(*kubeStorageBackend)
 
-	snapshot := opts.snapshot
 	if snapshot != nil && (!snapshot.loaded || snapshot.readErr != nil || snapshot.name != revision.Name || s.namespace != revision.Namespace) {
 		snapshot = nil
 	}
