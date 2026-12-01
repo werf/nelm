@@ -79,11 +79,11 @@ type chartValuesPath struct {
 // values that their parent charts override. Placed below the user values layers, they give the
 // dependency the values it would be deployed with alone: its values.yaml < its secret-values.yaml <
 // its publish-time values groups, with export-values and import-values applied to each layer.
-func werfDataDependencyLayers(ctx context.Context, chrt helmchart.Charter, withoutServiceValues bool) ([]valuesLayer, error) {
-	return collectWerfDataDependencyLayers(ctx, chrt, withoutServiceValues, []chartValuesPath{{}})
+func werfDataDependencyLayers(ctx context.Context, chrt helmchart.Charter) ([]valuesLayer, error) {
+	return collectWerfDataDependencyLayers(ctx, chrt, []chartValuesPath{{}})
 }
 
-func collectWerfDataDependencyLayers(ctx context.Context, chrt helmchart.Charter, withoutServiceValues bool, chartPaths []chartValuesPath) ([]valuesLayer, error) {
+func collectWerfDataDependencyLayers(ctx context.Context, chrt helmchart.Charter, chartPaths []chartValuesPath) ([]valuesLayer, error) {
 	acc, err := helmchart.NewAccessor(chrt)
 	if err != nil {
 		return nil, fmt.Errorf("create chart accessor: %w", err)
@@ -102,14 +102,12 @@ func collectWerfDataDependencyLayers(ctx context.Context, chrt helmchart.Charter
 
 		var publishedLayers []valuesLayer
 		if len(werfDataFiles(dep)) > 0 {
-			publishedLayers, err = werfDataLayers(ctx, dep, withoutServiceValues)
+			publishedLayers, err = werfDataLayers(ctx, dep)
 			if err != nil {
 				return nil, fmt.Errorf("get %s values layers of dependency %q: %w", werfdata.DirName, depAcc.Name(), err)
 			}
 
-			if !withoutServiceValues {
-				warnIgnoredDependencyMetadata(ctx, dep, depAcc.Name())
-			}
+			warnIgnoredDependencyMetadata(ctx, dep, depAcc.Name())
 
 			log.Default.Debug(ctx, "Using %s of dependency %q as its values layers", werfdata.DirName, depAcc.Name())
 		}
@@ -133,7 +131,7 @@ func collectWerfDataDependencyLayers(ctx context.Context, chrt helmchart.Charter
 			}
 		}
 
-		depLayers, err := collectWerfDataDependencyLayers(ctx, dep, withoutServiceValues, depPaths)
+		depLayers, err := collectWerfDataDependencyLayers(ctx, dep, depPaths)
 		if err != nil {
 			return nil, err
 		}
@@ -171,29 +169,6 @@ func chartValuesOverridingDependencies(chrt helmchart.Charter) (map[string]inter
 	default:
 		return nil, fmt.Errorf("unexpected chart type %T", chrt)
 	}
-}
-
-// dependencyHasWerfDataExtraValues reports whether the chart or any of its dependencies has extra
-// values in its .werf-data.
-func dependencyHasWerfDataExtraValues(chrt helmchart.Charter) bool {
-	acc, err := helmchart.NewAccessor(chrt)
-	if err != nil {
-		return false
-	}
-
-	for _, f := range werfDataFiles(chrt) {
-		if f.Name == path.Join(werfdata.DirName, werfdata.ExtraValuesFileName) {
-			return true
-		}
-	}
-
-	for _, dep := range acc.Dependencies() {
-		if dependencyHasWerfDataExtraValues(dep) {
-			return true
-		}
-	}
-
-	return false
 }
 
 // dependencyValuesKeys returns the keys of the dependency values in the values of the chart: the
@@ -241,6 +216,7 @@ func dependencyValuesLayer(layer valuesLayer, depPath chartValuesPath) (valuesLa
 		AncestorValues:      ancestorValues,
 		DependencyPath:      depPath.path,
 		IsChartSecretValues: layer.IsChartSecretValues,
+		IsService:           layer.IsService,
 		ReplacedPaths:       replacedPaths,
 		Values:              nestValues(vals, depPath.path),
 	}, nil
@@ -346,7 +322,7 @@ func warnIgnoredDependencyMetadata(ctx context.Context, dep helmchart.Charter, n
 // export-values and import-values of the default values would apply to them, while the layers keep
 // their own export-values and import-values, nulls and replaced maps as when the chart is deployed
 // alone.
-func werfDataLayers(ctx context.Context, chrt helmchart.Charter, withoutServiceValues bool) ([]valuesLayer, error) {
+func werfDataLayers(ctx context.Context, chrt helmchart.Charter) ([]valuesLayer, error) {
 	data, err := werfdata.Parse(werfDataFiles(chrt))
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", werfdata.DirName, err)
@@ -375,12 +351,7 @@ func werfDataLayers(ctx context.Context, chrt helmchart.Charter, withoutServiceV
 		return nil, err
 	}
 
-	var serviceValues map[string]interface{}
-	if !withoutServiceValues {
-		serviceValues = data.ExtraValues
-	}
-
-	group, err := buildValuesGroup(ctx, chrt, data.Values, secretValues, serviceValues, nil, applySet)
+	group, err := buildValuesGroup(ctx, chrt, data.Values, secretValues, data.ExtraValues, nil, applySet)
 	if err != nil {
 		return nil, fmt.Errorf("build values: %w", err)
 	}
