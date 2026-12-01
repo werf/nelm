@@ -24,8 +24,7 @@ type UpdateRevisionStateOptions struct {
 	// FullRelease is the complete ordinary payload, not a read projection.
 	FullRelease helmrel.Accessor
 
-	updatedRevision *Revision
-	snapshot        *historyMetadata
+	snapshot *historyMetadata
 }
 
 type revisionMetadataUpdate struct {
@@ -69,30 +68,6 @@ func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revis
 		metadata.recordUnconfirmedMutation(err)
 
 		return err
-	}
-
-	if opts.updatedRevision != nil {
-		head, state := metadata.revisionObjects(revision.Namespace, revision.Version)
-
-		obj := head
-		if state != nil && state.head == head && head != nil {
-			obj = state
-		}
-
-		if obj == nil {
-			return fmt.Errorf("updated revision %d is missing from release history", revision.Version)
-		}
-
-		stored, valid, err := logicalObjectRevision(obj)
-		if err != nil {
-			return err
-		}
-
-		if !valid || stored.Name != revision.Name || stored.Version != revision.Version {
-			return fmt.Errorf("stored object %q does not match updated revision %d", obj.Key, revision.Version)
-		}
-
-		*opts.updatedRevision = stored
 	}
 
 	return nil
@@ -255,7 +230,7 @@ func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name
 		}
 
 		if metadata != nil {
-			metadata.deleteRevision(namespace, version)
+			metadata.deleteRevision(version)
 
 			if state != nil {
 				metadata.recordState(state, nil, false)

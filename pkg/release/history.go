@@ -101,11 +101,6 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 		return fmt.Errorf("check release history: %w", snapshotErr)
 	}
 
-	if h.snapshot.entry(rel.Version()) == nil {
-		entry := h.snapshot.ensureEntry(rel.Version())
-		entry.revision, entry.visible = NewRevisionFromAccessor(rel), true
-	}
-
 	return nil
 }
 
@@ -128,8 +123,6 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 
 		return fmt.Errorf("uninstall release %q (revision: %d): %w", name, revision, err)
 	}
-
-	h.snapshot.deleteRevision("", revision)
 
 	return nil
 }
@@ -263,9 +256,7 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 		}
 	}
 
-	var stored Revision
-
-	update := UpdateRevisionStateOptions{Release: opts.Release, FullRelease: opts.FullRelease, updatedRevision: &stored, snapshot: &h.snapshot}
+	update := UpdateRevisionStateOptions{Release: opts.Release, FullRelease: opts.FullRelease, snapshot: &h.snapshot}
 	if !opts.KeepDeployedTimestamps {
 		update.DeployedAt = time.Now()
 	}
@@ -278,26 +269,7 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 		return fmt.Errorf("update release state: %w", err)
 	}
 
-	if entry := h.snapshot.entry(revision.Version); entry != nil {
-		if stored.Version != 0 {
-			entry.revision, entry.visible = stored, true
-		} else if opts.Release != nil {
-			entry.revision.Status = opts.Release.Status()
-		} else {
-			entry.revision.Status = state.Status.String()
-		}
-
-		return nil
-	}
-
-	if stored.Version != 0 {
-		entry := h.snapshot.ensureEntry(stored.Version)
-		entry.revision, entry.visible = stored, true
-
-		return nil
-	}
-
-	return fmt.Errorf("revision %d not found in release history", revision.Version)
+	return nil
 }
 
 type CheckMutationResult struct {

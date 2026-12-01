@@ -152,7 +152,7 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 				return result, fmt.Errorf("remove interrupted Helm rollback revision %d: %w", latest, err)
 			}
 
-			metadata.deleteRevision(heads[latest].Namespace, latest)
+			metadata.deleteRevision(latest)
 		}
 
 		result.IgnoredRevision = latest

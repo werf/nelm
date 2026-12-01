@@ -138,7 +138,7 @@ func (s *releaseStorage) Delete(ctx context.Context, name string, version int, o
 		return err
 	}
 
-	metadata.deleteRevision(s.namespace, version)
+	metadata.deleteRevision(version)
 
 	return nil
 }
@@ -643,7 +643,7 @@ func (s *releaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 			return err
 		}
 
-		metadata.deleteRevision(revision.Namespace, revision.Version)
+		metadata.deleteRevision(revision.Version)
 	}
 
 	return nil

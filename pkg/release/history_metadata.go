@@ -260,7 +260,7 @@ func (m *historyMetadata) removeOrphan(obj *storedObject) {
 	}
 }
 
-func (m *historyMetadata) deleteRevision(_ string, version int) {
+func (m *historyMetadata) deleteRevision(version int) {
 	if i, found := m.index(version); found {
 		m.entries = slices.Delete(m.entries, i, i+1)
 	}
