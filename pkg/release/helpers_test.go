@@ -195,6 +195,27 @@ func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Re
 	return obj, state, nil
 }
 
+func multipartTestPartGenerations(ctx context.Context, t *testing.T, backend *kubeStorageBackend, name string, version int) map[string][]string {
+	t.Helper()
+
+	objects, err := backend.multipartMetadata(ctx, testNamespace, name, version)
+	require.NoError(t, err)
+
+	generations := map[string][]string{}
+	for _, obj := range objects {
+		if obj.Labels[multipartRoleLabel] != "part" {
+			continue
+		}
+
+		group := obj.Labels[multipartGroupLabel]
+		if !slices.Contains(generations[group], obj.Labels[multipartGenerationLabel]) {
+			generations[group] = append(generations[group], obj.Labels[multipartGenerationLabel])
+		}
+	}
+
+	return generations
+}
+
 func multipartTestRelease(t *testing.T, version int) *helmrelease.Release {
 	t.Helper()
 
@@ -757,6 +778,21 @@ func (s storageWithoutSnapshot) Revisions(ctx context.Context, name string, opts
 	}
 
 	return revisions, nil
+}
+
+func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage ReleaseStorager, rel helmrel.Accessor) error {
+	t.Helper()
+
+	return updateTestRevisionState(ctx, t, storage, NewRevisionFromAccessor(rel), RevisionState{}, UpdateRevisionStateOptions{Release: rel})
+}
+
+func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *releaseStorage, rls *helmrelease.Release) error {
+	t.Helper()
+
+	obj, err := newStoredObject(storage.namespace, rls, storageLabelModifiedAt)
+	require.NoError(t, err)
+
+	return storage.updateOrdinaryRelease(ctx, rls, obj, nil, nil)
 }
 
 type storageWithoutContextValues struct{ ReleaseStorager }

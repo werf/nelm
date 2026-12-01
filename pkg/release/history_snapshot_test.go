@@ -106,7 +106,7 @@ func TestMemoryHistoryStatusPreservesCurrentPayload(t *testing.T) {
 	require.NoError(t, err)
 
 	rel.Manifest = "changed"
-	require.NoError(t, storage.Update(ctx, multipartTestAccessor(t, rel)))
+	require.NoError(t, writeTestOrdinaryRelease(ctx, t, storage, rel))
 	require.NoError(t, history.UpdateReleaseState(ctx, history.Revisions()[0], RevisionState{Status: helmstatus.StatusSuperseded}, UpdateReleaseStateOptions{FullRelease: initial}))
 	stored, err := history.Release(ctx, 1)
 	require.NoError(t, err)

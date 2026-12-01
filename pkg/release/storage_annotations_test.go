@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -81,7 +82,7 @@ func TestReleaseStorage_KubeAndMemoryAnnotationsReplaceAndPreserve(t *testing.T)
 					assert.IsType(t, &v1release.Release{}, accessor.Releaser())
 					assert.Equal(t, originalAnnotations, accessor.Annotations())
 					accessor.SetStatus(common.StatusDeployed)
-					require.NoError(t, storage.Update(ctx, accessor))
+					require.NoError(t, updateTestReleaseStatus(ctx, t, storage, accessor))
 					accessor, err = storage.GetRelease(ctx, "app", 1)
 					require.NoError(t, err)
 					assert.Equal(t, string(common.StatusDeployed), accessor.Status())
@@ -95,7 +96,7 @@ func TestReleaseStorage_KubeAndMemoryAnnotationsReplaceAndPreserve(t *testing.T)
 					updatedAccessor, err := helmrel.NewAccessor(updated)
 					require.NoError(t, err)
 					updatedAccessor.SetStatus(common.StatusDeployed)
-					require.NoError(t, storage.Update(ctx, updatedAccessor))
+					require.NoError(t, writeTestOrdinaryRelease(ctx, t, storage, lo.Must(ReleaserToV1Release(updatedAccessor.Releaser()))))
 					assert.Equal(t, map[string]string{"team": "new"}, updatedAccessor.Annotations())
 
 					accessor, err = storage.GetRelease(ctx, "app", 1)
@@ -115,7 +116,7 @@ func TestReleaseStorage_KubeAndMemoryAnnotationsReplaceAndPreserve(t *testing.T)
 					updatedAccessor, err = helmrel.NewAccessor(updated)
 					require.NoError(t, err)
 					updatedAccessor.SetStatus(common.StatusDeployed)
-					require.NoError(t, storage.Update(ctx, updatedAccessor))
+					require.NoError(t, writeTestOrdinaryRelease(ctx, t, storage, lo.Must(ReleaserToV1Release(updatedAccessor.Releaser()))))
 					assert.Nil(t, updatedAccessor.Annotations())
 
 					accessor, err = storage.GetRelease(ctx, "app", 1)
@@ -206,10 +207,10 @@ func TestReleaseStorage_KubeOlderWriterPreservesBodyAnnotations(t *testing.T) {
 			assert.Equal(t, expected, summary.Annotations)
 
 			loaded.SetStatus(common.StatusSuperseded)
-			require.NoError(t, s.storage.Update(ctx, loaded))
+			require.NoError(t, updateTestReleaseStatus(ctx, t, s.storage, loaded))
 			stored, err = s.backend.get(ctx, "ns", storageKey("app", 1))
 			require.NoError(t, err)
-			assert.Equal(t, expected, stored.Annotations)
+			assert.Empty(t, stored.Annotations)
 			body, err := decodeRelease(stored.Body)
 			require.NoError(t, err)
 			assert.Equal(t, expected, body.Info.Annotations)
@@ -217,7 +218,7 @@ func TestReleaseStorage_KubeOlderWriterPreservesBodyAnnotations(t *testing.T) {
 	}
 }
 
-func TestReleaseStorage_KubeValidatesBeforePruningOrUpdating(t *testing.T) {
+func TestReleaseStorage_KubeValidatesBeforePruning(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestKubeStorage(t, kind, "ns", 1)
@@ -239,9 +240,6 @@ func TestReleaseStorage_KubeValidatesBeforePruningOrUpdating(t *testing.T) {
 					assert.Empty(t, s.client.Actions())
 					_, err = s.backend.get(context.Background(), "ns", storageKey("app", 1))
 					require.NoError(t, err)
-					s.client.ClearActions()
-					require.Error(t, s.storage.Update(context.Background(), accessor))
-					assert.Empty(t, s.client.Actions())
 				})
 			}
 		})

@@ -166,7 +166,7 @@ func (b *kubeStorageBackend) linkedMultipartState(ctx context.Context, head *sto
 	return obj, state, nil
 }
 
-func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary *storedObject, state *multipartState) (*multipartWrite, error) {
+func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary *storedObject, predecessor *multipartPredecessor) (*multipartWrite, error) {
 	if rls.Name == "" || rls.Namespace == "" || rls.Version <= 0 {
 		return nil, errors.New("multipart release requires a name, namespace and positive revision")
 	}
@@ -186,12 +186,8 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 		return nil, fmt.Errorf("split release %q revision %d: %w", rls.Name, rls.Version, err)
 	}
 
-	if state == nil {
-		state = newMultipartState(rls)
-	}
-
 	next := *newMultipartState(rls)
-	next.Phase, next.Predecessor = multipartPhasePublished, state.Predecessor
+	next.Phase, next.Predecessor = multipartPhasePublished, predecessor
 	next.Groups = make(map[string]multipartGroup, len(multipartGroups))
 
 	var parts []*storedObject
@@ -209,10 +205,6 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 			CompressedSize: len(body),
 			SHA256:         fmt.Sprintf("%x", sha256.Sum256(body)),
 			PartCount:      (len(body) + chunkSize - 1) / chunkSize,
-		}
-		if previous, found := state.Groups[name]; found && previous.CompressedSize == descriptor.CompressedSize && previous.SHA256 == descriptor.SHA256 {
-			next.Groups[name] = previous
-			continue
 		}
 
 		next.Groups[name] = descriptor
@@ -266,30 +258,27 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 	return &multipartWrite{object: nextObject, parts: parts, state: &next}, nil
 }
 
-func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multipartWrite, base *storedObject, creatingRevision bool, snapshot *historyMetadata) (*storedObject, error) {
+func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multipartWrite, creatingRevision bool, snapshot *historyMetadata) (*storedObject, error) {
 	state, nextObject, parts := write.state, write.object, write.parts
 
-	if base == nil {
-		preparing := *state
-		preparing.Phase, preparing.Groups = multipartPhasePreparing, nil
+	preparing := *state
+	preparing.Phase, preparing.Groups = multipartPhasePreparing, nil
 
-		reservation, err := multipartStateObject(&preparing, nextObject)
-		if err != nil {
-			return nil, err
-		}
+	reservation, err := multipartStateObject(&preparing, nextObject)
+	if err != nil {
+		return nil, err
+	}
 
-		reservation.kubeMeta, reservation.UID, reservation.ResourceVersion = nil, "", ""
-		if err := b.writeMultipartObject(ctx, reservation, true); err != nil {
-			return nil, unresolvedHistoryWrite(err)
-		}
+	reservation.kubeMeta, reservation.UID, reservation.ResourceVersion = nil, "", ""
+	if err := b.writeMultipartObject(ctx, reservation, true); err != nil {
+		return nil, unresolvedHistoryWrite(err)
+	}
 
-		nextObject.Labels = lo.Assign(reservation.kubeMeta.Labels, nextObject.Labels)
-		nextObject.Annotations = lo.Assign(reservation.kubeMeta.Annotations, nextObject.Annotations)
+	nextObject.Labels = lo.Assign(reservation.kubeMeta.Labels, nextObject.Labels)
+	nextObject.Annotations = lo.Assign(reservation.kubeMeta.Annotations, nextObject.Annotations)
 
-		base = reservation
-		if snapshot != nil {
-			snapshot.recordState(reservation, nil, true)
-		}
+	if snapshot != nil {
+		snapshot.recordState(reservation, nil, true)
 	}
 
 	for _, part := range parts {
@@ -298,11 +287,11 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 		}
 	}
 
-	if createdAt, found := base.Labels[storageLabelCreatedAt]; found {
+	if createdAt, found := reservation.Labels[storageLabelCreatedAt]; found {
 		nextObject.Labels[storageLabelCreatedAt] = createdAt
 	}
 
-	nextObject.kubeMeta, nextObject.UID, nextObject.ResourceVersion = base.kubeMeta, base.UID, base.ResourceVersion
+	nextObject.kubeMeta, nextObject.UID, nextObject.ResourceVersion = reservation.kubeMeta, reservation.UID, reservation.ResourceVersion
 
 	submitted := nextObject.Body
 	if err := b.writeMultipartObject(ctx, nextObject, false); err != nil {
@@ -322,10 +311,7 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 		snapshot.recordState(nextObject, state, true)
 	}
 
-	var (
-		head *storedObject
-		err  error
-	)
+	var head *storedObject
 	if creatingRevision {
 		head, err = b.createMultipartStub(ctx, state, nextObject)
 	} else {
@@ -414,17 +400,6 @@ func (b *kubeStorageBackend) syncMultipartStubUsingHead(ctx context.Context, sta
 	}
 
 	return stub, nil
-}
-
-func (b *kubeStorageBackend) updateMultipart(ctx context.Context, rls *helmrelease.Release, ordinary, base *storedObject, state *multipartState) (*storedObject, *storedObject, error) {
-	write, err := b.prepareMultipart(rls, ordinary, state)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	head, err := b.publishMultipart(ctx, write, base, false, nil)
-
-	return head, write.object, err
 }
 
 func (b *kubeStorageBackend) validateMultipartObject(obj *storedObject) error {

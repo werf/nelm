@@ -332,17 +332,6 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *stored
 				return nil, fmt.Errorf("check state for missing part %q: %w", key, checkErr)
 			}
 
-			if current.ResourceVersion != obj.ResourceVersion {
-				active, err := decodeMultipartState(current)
-				if err != nil {
-					return nil, err
-				}
-
-				if active.Groups[name].Generation != descriptor.Generation {
-					return nil, fmt.Errorf("multipart group %q changed while reading part %q; retry the read", name, key)
-				}
-			}
-
 			return nil, fmt.Errorf("%w: part %q is missing", ErrReleaseUndecodable, key)
 		}
 

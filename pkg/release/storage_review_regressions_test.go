@@ -365,19 +365,6 @@ func TestStorageMutationFidelity(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "legacy", got.Annotations["team"])
 		})
-		t.Run(string(kind)+"/stub", func(t *testing.T) {
-			s := newTestMultipartStorage(t, kind)
-			rls := multipartTestRelease(t, 1)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
-			require.NoError(t, err)
-			stub, err := decodeStoredObject(head)
-			require.NoError(t, err)
-			require.Error(t, s.storage.Update(ctx, multipartTestAccessor(t, stub)))
-			got, err := s.storage.GetRelease(ctx, rls.Name, 1)
-			require.NoError(t, err)
-			assert.Equal(t, rls.Manifest, got.Manifest())
-		})
 		t.Run(string(kind)+"/foreign", func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
@@ -417,7 +404,7 @@ func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T
 
 				return false, nil, nil
 			})
-			require.Error(t, s.storage.Update(ctx, multipartTestAccessor(t, rls)))
+			require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, rls))
 			s.client.ReactionChain = s.client.ReactionChain[1:]
 			s.client.PrependReactor("delete", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, action.(k8stesting.DeleteAction).GetName(), assert.AnError)

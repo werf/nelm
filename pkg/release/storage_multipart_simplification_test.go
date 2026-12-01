@@ -118,7 +118,7 @@ func TestMultipartPreparingPromotionKeepsPredecessorMetadata(t *testing.T) {
 
 	changed := multipartTestRelease(t, 1)
 	changed.Info.Status = helmreleasecommon.StatusFailed
-	require.Error(t, s.storage.Update(ctx, multipartTestAccessor(t, changed)))
+	require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, changed))
 	s.client.ReactionChain = s.client.ReactionChain[1:]
 	s.client.ClearActions()
 	revisions, err := s.storage.Revisions(ctx, ordinary.Name)
@@ -166,10 +166,10 @@ func TestMultipartUnfinishedPromotionAllowsOrdinaryUpdate(t *testing.T) {
 
 		return false, nil, nil
 	})
-	require.Error(t, s.storage.Update(ctx, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+	require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, multipartTestRelease(t, 1)))
 	s.client.ReactionChain = s.client.ReactionChain[1:]
 	ordinary.Manifest = "changed later"
-	require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, ordinary)))
+	require.NoError(t, writeTestOrdinaryRelease(ctx, t, s.storage, ordinary))
 	old, err := s.storage.GetRelease(ctx, ordinary.Name, 1)
 	require.NoError(t, err)
 	assert.Equal(t, ordinary.Manifest, old.Manifest())

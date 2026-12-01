@@ -57,10 +57,6 @@ func TestV2PlanUpdatesOnlyPersistedState(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, history.CreateRelease(ctx, acc))
 
-	persisted.Manifest = "changed after Create"
-
-	require.NoError(t, store.Update(ctx, acc))
-
 	planned := &v2release.Release{Name: "app", Namespace: "ns", Version: 1, Info: &v2release.Info{Status: status.StatusFailed, Description: "plan failed", LastDeployed: time.Unix(123, 0).UTC()}, Config: map[string]any{"unused": func() {}}}
 	full, err := helmrel.NewAccessor(planned)
 	require.NoError(t, err)

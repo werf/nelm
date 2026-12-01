@@ -210,125 +210,6 @@ func (b *kubeStorageBackend) cleanupRevisionObjects(ctx context.Context, namespa
 	return state, parts, nil
 }
 
-func (s *releaseStorage) cleanOldGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, pinnedUID string, inventory multipartCleanupInventory, checkDestination func() error) error {
-	if inventory != nil {
-		for _, obj := range metadata.objects() {
-			if !canCleanMultipartGenerations(obj, pinnedUID) {
-				continue
-			}
-
-			version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
-			if err != nil {
-				return fmt.Errorf("read multipart revision: %w", err)
-			}
-
-			if _, err := b.snapshotMultipartParts(ctx, obj.Namespace, metadata.name, version, obj, inventory); err != nil {
-				return err
-			}
-		}
-	}
-
-	for _, obj := range metadata.objects() {
-		if !canCleanMultipartGenerations(obj, pinnedUID) {
-			continue
-		}
-
-		version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
-		if err != nil {
-			return fmt.Errorf("read multipart revision: %w", err)
-		}
-
-		parts, err := b.snapshotMultipartParts(ctx, obj.Namespace, obj.Labels[storageLabelName], version, obj, inventory)
-		if err != nil {
-			return err
-		}
-
-		if len(parts) == 0 || oneMultipartGenerationPerGroup(parts) {
-			continue
-		}
-
-		if err := s.cleanRevisionGenerations(ctx, b, metadata, obj, version, parts, checkDestination); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func canCleanMultipartGenerations(obj *storedObject, pinnedUID string) bool {
-	return obj.head != nil && obj.UID != pinnedUID && obj.Labels[multipartPhaseLabel] == multipartPhasePublished
-}
-
-func oneMultipartGenerationPerGroup(parts []*storedObject) bool {
-	generations := make(map[string]string, len(multipartGroups))
-	for _, part := range parts {
-		group, generation := part.Labels[multipartGroupLabel], part.Labels[multipartGenerationLabel]
-		if known, found := generations[group]; found && known != generation {
-			return false
-		}
-
-		generations[group] = generation
-	}
-
-	return len(generations) == len(multipartGroups)
-}
-
-func (s *releaseStorage) cleanRevisionGenerations(ctx context.Context, b *kubeStorageBackend, metadata *historyMetadata, obj *storedObject, version int, parts []*storedObject, checkDestination func() error) error {
-	revision := Revision{Name: metadata.name, Namespace: obj.Namespace, Version: version}
-
-	current, state, err := b.loadHistoryState(ctx, obj.head, revision, metadata)
-	if err != nil {
-		return err
-	}
-
-	if state == nil || !cachedObjectMatches(current, obj) {
-		return fmt.Errorf("multipart state %q changed during cleanup", obj.Key)
-	}
-
-	var stale []*storedObject
-	for _, part := range parts {
-		if state.Groups[part.Labels[multipartGroupLabel]].Generation != part.Labels[multipartGenerationLabel] {
-			stale = append(stale, part)
-		}
-	}
-
-	if len(stale) == 0 {
-		return nil
-	}
-
-	if checkDestination != nil {
-		if err := checkDestination(); err != nil {
-			return err
-		}
-	}
-
-	// A timed-out publication may still commit against this version. Fence it before removing its parts.
-	current, state = mutableMultipartState(current, state)
-
-	groups := state.Groups
-
-	next, err := b.changeMultipartState(ctx, current, state)
-	if err != nil {
-		metadata.recordUnconfirmedMutation(unresolvedHistoryWrite(err))
-		return err
-	}
-
-	metadata.recordRevision(obj.head, next)
-	metadata.recordState(next, state, false)
-
-	if !maps.Equal(groups, state.Groups) {
-		return fmt.Errorf("multipart state %q references different groups after the cleanup fence; retry the command", next.Key)
-	}
-
-	for _, part := range stale {
-		if err := b.deleteMultipartObject(ctx, part); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
 func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name string, version int, headlessOnly bool, metadata *historyMetadata, inventory multipartCleanupInventory) error {
 	if name == "" || version <= 0 {
 		return errors.New("release name and positive revision are required")
@@ -707,7 +588,7 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		next.ResourceVersion = ""
 	}
 
-	return s.updateOrdinaryRelease(ctx, rls, &next, predecessor, "", metadata)
+	return s.updateOrdinaryRelease(ctx, rls, &next, predecessor, metadata)
 }
 
 func (b *kubeStorageBackend) validateMultipartProjection(state *multipartState, obj *storedObject) error {

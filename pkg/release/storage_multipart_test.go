@@ -41,7 +41,7 @@ func TestMultipartAuthoritativeSelectorAndSummary(t *testing.T) {
 	ordinary := newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed)
 	ordinary.Labels = map[string]string{"team": "b", multipartRoleLabel: "part"}
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
-	require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, ordinary)))
+	require.NoError(t, writeTestOrdinaryRelease(ctx, t, s.storage, ordinary))
 	s.client.ClearActions()
 	latest, err := s.storage.LatestRevisions(ctx, LatestRevisionsOptions{LabelSelector: "team=a,status=deployed"})
 	require.NoError(t, err)
@@ -334,8 +334,6 @@ func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {
 				}
 			}
 
-			_, before, err := s.backend.readMultipartState(ctx, revision)
-			require.NoError(t, err)
 			full, err := s.storage.GetRelease(ctx, revision.Name, revision.Version)
 			require.NoError(t, err)
 
@@ -343,11 +341,6 @@ func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {
 				assert.Empty(t, full.Chart().(*chartv2.Chart).Dependencies())
 				assert.Empty(t, full.Chart().(*chartv2.Chart).WerfDataFiles)
 			}
-
-			require.NoError(t, s.storage.Update(ctx, full))
-			_, after, err := s.backend.readMultipartState(ctx, revision)
-			require.NoError(t, err)
-			assert.Equal(t, before.Groups, after.Groups)
 		})
 	}
 }
@@ -366,7 +359,7 @@ func TestMultipartPreparingMetadataCannotReplaceOrdinaryPayload(t *testing.T) {
 
 		return false, nil, nil
 	})
-	require.Error(t, s.storage.Update(ctx, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+	require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, multipartTestRelease(t, 1)))
 	s.client.ReactionChain = s.client.ReactionChain[1:]
 	require.NoError(t, s.storage.UpdateLabels(ctx, ordinary.Name, 1, map[string]string{"user": "new"}))
 	head, err := s.backend.get(ctx, testNamespace, storageKey(ordinary.Name, 1))
@@ -545,7 +538,7 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 	}
 }
 
-func TestMultipartStateUpdateAndUnchangedGroups(t *testing.T) {
+func TestMultipartStateUpdateKeepsGroups(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
 			ctx := context.Background()
@@ -575,14 +568,6 @@ func TestMultipartStateUpdateAndUnchangedGroups(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, before.Groups, after.Groups)
 			assert.Equal(t, next, after.Info)
-			rls.Info.Status = helmreleasecommon.StatusFailed
-			rls.Config = map[string]any{"small": "now"}
-			require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, rls)))
-			_, after, err = s.backend.readMultipartState(ctx, revision)
-			require.NoError(t, err)
-			assert.Equal(t, before.Groups["resources"], after.Groups["resources"])
-			assert.Equal(t, before.Groups["archive"], after.Groups["archive"])
-			assert.NotEqual(t, before.Groups["config"].Generation, after.Groups["config"].Generation)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))))
 			parts, err := s.backend.snapshotMultipartParts(ctx, testNamespace, after.Name, after.Revision, nil, nil)
 			require.NoError(t, err)
@@ -628,7 +613,7 @@ func TestMultipartSummaryDiagnosesLostStateAndCopiedStub(t *testing.T) {
 	require.ErrorIs(t, err, ErrReleaseUndecodable)
 }
 
-func TestMultipartUnpublishedAttemptRejectsFullUpdateAndProjection(t *testing.T) {
+func TestMultipartUnpublishedAttemptRejectsUpdates(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := multipartTestRelease(t, 1)
@@ -641,7 +626,7 @@ func TestMultipartUnpublishedAttemptRejectsFullUpdateAndProjection(t *testing.T)
 	require.NoError(t, s.backend.writeMultipartObject(ctx, object, true))
 	s.client.ClearActions()
 	require.ErrorIs(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"user": "new"}), ErrReleaseNotFound)
-	require.ErrorIs(t, s.storage.Update(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 1, helmreleasecommon.StatusFailed))), ErrReleaseNotFound)
+	require.ErrorIs(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateRevisionStateOptions{}), ErrReleaseNotFound)
 
 	for _, action := range s.client.Actions() {
 		assert.NotContains(t, []string{"create", "update"}, action.GetVerb())
@@ -656,7 +641,7 @@ func TestOrphanMissingPartDoesNotHideOrdinaryRevision(t *testing.T) {
 	predecessor, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 	require.NoError(t, err)
 	rls = multipartTestRelease(t, 1)
-	require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, writeTestOrdinaryRelease(ctx, t, s.storage, rls))
 	head, err := s.backend.get(ctx, testNamespace, predecessor.Key)
 	require.NoError(t, err)
 

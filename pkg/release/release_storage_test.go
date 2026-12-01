@@ -106,7 +106,7 @@ func TestReleaseStorage_CreateAndUpdateWriteHelmFormat(t *testing.T) {
 			require.NoError(t, err)
 
 			loaded.SetStatus(helmreleasecommon.StatusDeployed)
-			require.NoError(t, s.storage.Update(ctx, loaded))
+			require.NoError(t, updateTestReleaseStatus(ctx, t, s.storage, loaded))
 
 			updated, err := s.backend.get(ctx, testNamespace, "sh.helm.release.v1.myrel.v1")
 			require.NoError(t, err)
@@ -127,7 +127,7 @@ func TestReleaseStorage_CreateAndUpdateWriteHelmFormat(t *testing.T) {
 
 			relabeledRls.Labels = map[string]string{"team": "new"}
 
-			require.NoError(t, s.storage.Update(ctx, relabeled))
+			require.NoError(t, writeTestOrdinaryRelease(ctx, t, s.storage, relabeledRls))
 
 			updated, err = s.backend.get(ctx, testNamespace, "sh.helm.release.v1.myrel.v1")
 			require.NoError(t, err)
@@ -586,7 +586,6 @@ func TestReleaseStorage_NamespacedOperationsRequireNamespace(t *testing.T) {
 	acc := newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusDeployed)
 
 	require.Error(t, createTestRevision(ctx, t, s.storage, acc))
-	require.Error(t, s.storage.Update(ctx, acc))
 	require.Error(t, deleteTestRevision(ctx, t, s.storage, "myrel", 1))
 	require.Error(t, s.storage.UpdateLabels(ctx, "myrel", 1, map[string]string{"a": "b"}))
 

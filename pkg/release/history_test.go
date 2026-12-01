@@ -336,32 +336,6 @@ func TestHistoryRollbackRevisionSelection(t *testing.T) {
 	}
 }
 
-func TestHistoryStateUpdatePreservesFullStorageUpdate(t *testing.T) {
-	ctx := context.Background()
-	s := newTestMultipartStorage(t, kubeStorageKindSecret)
-	rls := multipartTestRelease(t, 1)
-	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-	history, err := BuildHistory(ctx, rls.Name, s.storage)
-	require.NoError(t, err)
-
-	rls.Manifest = "changed manifest"
-	rls.Config = map[string]any{"changed": true}
-	require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, rls)))
-	full, err := s.storage.GetRelease(ctx, rls.Name, 1)
-	require.NoError(t, err)
-	assert.Equal(t, rls.Manifest, full.Manifest())
-	assert.Equal(t, rls.Config, full.Config())
-	s.client.ClearActions()
-	full.SetStatus(helmreleasecommon.StatusFailed)
-	require.NoError(t, history.UpdateReleaseState(ctx, NewRevisionFromAccessor(full), revisionStateFromRelease(full.Releaser().(*helmrelease.Release)), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
-
-	for _, action := range s.client.Actions() {
-		if action.GetVerb() == "get" {
-			assert.NotContains(t, action.(k8stesting.GetAction).GetName(), ".part-")
-		}
-	}
-}
-
 func TestHistory_ReleaseLoadsBodyOnDemand(t *testing.T) {
 	ctx := context.Background()
 

@@ -47,7 +47,6 @@ type ReleaseStorager interface {
 	LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
 	UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error
 	Create(ctx context.Context, rel helmrel.Accessor, opts ...ReleaseStorageHistoryOptions) error
-	Update(ctx context.Context, rel helmrel.Accessor) error
 	UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error
 	Delete(ctx context.Context, name string, version int, opts ...ReleaseStorageHistoryOptions) error
 	FinalizeUninstall(ctx context.Context, name string) error
@@ -443,10 +442,6 @@ func (s *releaseStorage) Revisions(ctx context.Context, name string, opts ...Rel
 	return revisions, err
 }
 
-func (s *releaseStorage) Update(ctx context.Context, rel helmrel.Accessor) error {
-	return s.update(ctx, rel, nil)
-}
-
 func (s *releaseStorage) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
 	namespace, err := s.requireNamespace()
 	if err != nil {
@@ -456,65 +451,6 @@ func (s *releaseStorage) UpdateLabels(ctx context.Context, name string, version 
 	revision := Revision{Name: name, Namespace: namespace, Version: version}
 
 	return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{labels: labels}, nil)
-}
-
-func (s *releaseStorage) update(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
-	namespace, err := s.requireNamespace()
-	if err != nil {
-		return err
-	}
-
-	rls, err := ReleaserToV1Release(rel.Releaser())
-	if err != nil {
-		return fmt.Errorf("prepare release for storage: %w", err)
-	}
-
-	if rls.Manifest == multipartManifest {
-		if _, err := multipartStubOrigin(rls); err != nil {
-			return err
-		}
-
-		return fmt.Errorf("cannot update release %q revision %d from a diagnostic multipart stub", rls.Name, rls.Version)
-	}
-
-	obj, err := newStoredObject(namespace, rls, storageLabelModifiedAt)
-	if err != nil {
-		return err
-	}
-
-	if err := s.backend.validate(obj); err != nil {
-		return fmt.Errorf("validate release object %q: %w", obj.Key, err)
-	}
-
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		revision := revisionFromRelease(rls)
-		revision.Namespace = namespace
-
-		head, err := backend.getObjectMetadata(ctx, namespace, obj.Key)
-		if err != nil {
-			return err
-		}
-
-		base, state, err := backend.linkedMultipartState(ctx, head, revision)
-		if err != nil {
-			return err
-		}
-
-		if state != nil {
-			if state.Phase != multipartPhasePublished {
-				return ErrRevisionUnpublished
-			}
-
-			newHead, index, err := backend.updateMultipart(ctx, rls, obj, base, state)
-			if err == nil && metadata != nil {
-				metadata.recordRevision(newHead, index)
-			}
-
-			return err
-		}
-	}
-
-	return s.updateOrdinaryRelease(ctx, rls, obj, nil, "", metadata)
 }
 
 func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
@@ -588,36 +524,19 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		}
 	}
 
-	checkedDestination := false
-	checkDestination := func() error {
-		if checkedDestination {
-			return nil
-		}
-
-		if _, err := backend.getObjectMetadata(ctx, namespace, obj.Key); err == nil {
-			return ErrReleaseExists
-		} else if !errors.Is(err, ErrReleaseNotFound) {
-			return err
-		}
-
-		checkedDestination = true
-
-		return nil
-	}
-
 	pruning := s.historyLimit > 0 && len(revisions) >= s.historyLimit
 
 	hasOrphans := len(metadata.orphans()) > 0
 	if kubeBackend && (hasOrphans || pruning && pinnedVersion == 0) {
-		if err := checkDestination(); err != nil {
-			return err
+		if _, err := backend.getObjectMetadata(ctx, namespace, obj.Key); err == nil {
+			return ErrReleaseExists
+		} else if !errors.Is(err, ErrReleaseNotFound) {
+			return fmt.Errorf("check that release object %q is absent: %w", obj.Key, err)
 		}
 	}
 
 	var inventory multipartCleanupInventory
-	if kubeBackend && (hasOrphans || pruning || slices.ContainsFunc(metadata.objects(), func(obj *storedObject) bool {
-		return canCleanMultipartGenerations(obj, rescueUID)
-	})) {
+	if kubeBackend && (hasOrphans || pruning) {
 		inventory, err = backend.snapshotCleanup(ctx, namespace, rls.Name)
 		if err != nil && !errors.Is(err, errMultipartCleanupLimit) {
 			return fmt.Errorf("list multipart objects for cleanup: %w", err)
@@ -645,15 +564,9 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		}
 	}
 
-	if kubeBackend {
-		if err := s.cleanOldGenerations(ctx, backend, metadata, rescueUID, inventory, checkDestination); err != nil {
-			return fmt.Errorf("remove old multipart generations: %w", err)
-		}
-	}
-
 	submitted := obj.Body
 	if write != nil {
-		head, err := backend.publishMultipart(ctx, write, nil, true, metadata)
+		head, err := backend.publishMultipart(ctx, write, true, metadata)
 		if err != nil {
 			return err
 		}
@@ -808,7 +721,7 @@ func (s *releaseStorage) revisionSnapshot(ctx context.Context, name string, with
 	return objects, orphans, nil
 }
 
-func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject, predecessorDigest string, metadata *historyMetadata) error {
+func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject, metadata *historyMetadata) error {
 	if err := s.backend.validate(obj); err != nil {
 		return fmt.Errorf("validate release object %q: %w", obj.Key, err)
 	}
@@ -825,24 +738,22 @@ func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 			}
 		}
 
-		if predecessorDigest == "" {
-			predecessorDigest = fmt.Sprintf("%x", sha256.Sum256(predecessor.Body))
-		}
-
-		state := newMultipartState(rls)
-		state.Predecessor = &multipartPredecessor{
+		write, err := backend.prepareMultipart(rls, obj, &multipartPredecessor{
 			UID:             predecessor.UID,
 			ResourceVersion: predecessor.ResourceVersion,
-			SHA256:          predecessorDigest,
+			SHA256:          fmt.Sprintf("%x", sha256.Sum256(predecessor.Body)),
+		})
+		if err != nil {
+			return err
 		}
 
-		head, index, err := backend.updateMultipart(ctx, rls, obj, nil, state)
+		head, err := backend.publishMultipart(ctx, write, false, nil)
 		if err != nil {
 			return err
 		}
 
 		if metadata != nil {
-			metadata.recordRevision(head, index)
+			metadata.recordRevision(head, write.object)
 		}
 
 		return nil
