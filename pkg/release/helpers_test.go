@@ -739,9 +739,7 @@ func createTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStora
 	t.Helper()
 
 	history, err := BuildHistory(ctx, rel.Name(), storage)
-	if err != nil {
-		return err
-	}
+	require.NoError(t, err)
 
 	if err := storage.createRevision(ctx, rel, &history.snapshot); err != nil {
 		return fmt.Errorf("create test revision: %w", err)
@@ -754,9 +752,7 @@ func deleteTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStora
 	t.Helper()
 
 	history, err := BuildHistory(ctx, name, storage)
-	if err != nil {
-		return err
-	}
+	require.NoError(t, err)
 
 	if err := storage.removeRevision(ctx, name, version, &history.snapshot); err != nil {
 		return fmt.Errorf("delete test revision: %w", err)
@@ -769,9 +765,7 @@ func updateTestRevisionState(ctx context.Context, t *testing.T, storage *Release
 	t.Helper()
 
 	history, err := BuildHistory(ctx, revision.Name, storage)
-	if err != nil {
-		return err
-	}
+	require.NoError(t, err)
 
 	if err := storage.updateRevisionState(ctx, revision, state, &history.snapshot, opts); err != nil {
 		return fmt.Errorf("update test revision: %w", err)
@@ -784,9 +778,7 @@ func checkTestMutation(ctx context.Context, t *testing.T, storage *ReleaseStorag
 	t.Helper()
 
 	history, err := BuildHistory(ctx, name, storage)
-	if err != nil {
-		return checkMutationResult{}, err
-	}
+	require.NoError(t, err)
 
 	result, err := storage.checkMutation(ctx, name, &history.snapshot, opts)
 	if err != nil {

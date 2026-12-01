@@ -589,18 +589,20 @@ func TestReleaseStorage_NamespacedOperationsRequireNamespace(t *testing.T) {
 	s := newTestKubeStorage(t, kubeStorageKindSecret, "", 0)
 	acc := newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusDeployed)
 
-	require.Error(t, createTestRevision(ctx, t, s.storage, acc))
-	require.Error(t, deleteTestRevision(ctx, t, s.storage, "myrel", 1))
-	require.Error(t, s.storage.UpdateLabels(ctx, "myrel", 1, map[string]string{"a": "b"}))
+	snapshot := &historyMetadata{name: "myrel", loaded: true}
+
+	require.ErrorContains(t, s.storage.createRevision(ctx, acc, snapshot), "namespace is required")
+	require.ErrorContains(t, s.storage.removeRevision(ctx, "myrel", 1, snapshot), "namespace is required")
+	require.ErrorContains(t, s.storage.UpdateLabels(ctx, "myrel", 1, map[string]string{"a": "b"}), "namespace is required")
 
 	_, err := getTestRelease(ctx, s.storage, "myrel", 1)
-	require.Error(t, err)
+	require.ErrorContains(t, err, "namespace")
 
 	_, err = s.storage.Revisions(ctx, "myrel")
-	require.Error(t, err)
+	require.ErrorContains(t, err, "namespace is required")
 
 	_, err = s.storage.ListRevisionSummaries(ctx, "myrel", ListRevisionSummariesOptions{})
-	require.Error(t, err)
+	require.ErrorContains(t, err, "namespace is required")
 }
 
 func TestReleaseStorage_PruningIgnoresObjectsOutsideTheirStorageKey(t *testing.T) {

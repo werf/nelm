@@ -451,9 +451,7 @@ func TestMultipartStateUpdateKeepsGroups(t *testing.T) {
 					assert.NotContains(t, action.(k8stesting.GetAction).GetName(), ".part-")
 				}
 
-				if action.GetVerb() == "create" {
-					t.Fatal("state update created data")
-				}
+				assert.NotEqual(t, "create", action.GetVerb(), "a state update creates no objects")
 			}
 
 			_, after, err := s.backend.readMultipartState(ctx, revision)
@@ -728,13 +726,13 @@ func TestOrdinaryStateUpdateReusesReadObjects(t *testing.T) {
 					continue
 				}
 
-				switch action.(k8stesting.GetAction).GetName() {
-				case multipartStateName(rls.Name, 1):
+				name := action.(k8stesting.GetAction).GetName()
+				require.Contains(t, []string{multipartStateName(rls.Name, 1), storageKey(rls.Name, 1)}, name, "unexpected body read")
+
+				if name == multipartStateName(rls.Name, 1) {
 					stateReads++
-				case storageKey(rls.Name, 1):
+				} else {
 					headReads++
-				default:
-					t.Fatalf("unexpected body read: %v", action)
 				}
 			}
 

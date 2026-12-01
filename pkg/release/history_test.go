@@ -885,7 +885,7 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 	}
 }
 
-func TestCommandStorageReusesMultipartState(t *testing.T) {
+func TestHistoryReadsMultipartStateOncePerUpgrade(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {

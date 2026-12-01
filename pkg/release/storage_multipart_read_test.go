@@ -377,7 +377,7 @@ func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T
 	}
 }
 
-func TestCommandStorageDoesNotRetainMultipartGroups(t *testing.T) {
+func TestMultipartReadsReturnIndependentFreshData(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -432,7 +432,7 @@ func TestCommandStorageDoesNotRetainMultipartGroups(t *testing.T) {
 	}
 }
 
-func TestCommandStorageObservesStateOnlyChange(t *testing.T) {
+func TestMultipartReadObservesStateOnlyChange(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
