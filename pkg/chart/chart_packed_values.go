@@ -48,7 +48,7 @@ func PackedValuesWarnings(ctx context.Context, chartPath string) ([]string, erro
 	// A deploy of the chart warns about the ignored metadata of the dependencies itself.
 	quietCtx := logboek.NewContext(ctx, logboek.NewLogger(io.Discard, io.Discard))
 
-	dependencyLayers, err := werfDataDependencyLayers(quietCtx, loadedChart, false)
+	dependencyLayers, err := werfDataDependencyLayers(quietCtx, loadedChart)
 	if err != nil {
 		return nil, fmt.Errorf("get %s values layers of dependencies: %w", werfdata.DirName, err)
 	}
