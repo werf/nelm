@@ -440,15 +440,12 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 	}, nil
 }
 
-// processDependencies processes the chart dependencies and returns the values to render the chart
-// with, the values to store in the release and the warnings about the export-values and
-// import-values skipped because of the user values. The values to store in the release are the user
-// values with the values exported from them, but without service values, the secret-values.yaml of
-// the chart and imported values. The user values are not modified.
 // processDependencies processes the dependencies of the chart and returns the values, the values
 // without the values set by the extra values (nil without extra values), the values to store in the
 // release config, the messages about the skipped imports and exports, and the chart values to store
-// in the release.
+// in the release. The values to store in the release config are the user values with the values
+// exported from them, but without extra values, the secret-values.yaml of the chart and imported
+// values. The user values are not modified.
 func processDependencies(chrt helmchart.Charter, userVals userValues, opts processDependenciesOptions) (map[string]interface{}, map[string]interface{}, map[string]interface{}, []string, map[string]interface{}, error) {
 	switch c := chrt.(type) {
 	case *v2chart.Chart:

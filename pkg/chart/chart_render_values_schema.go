@@ -94,7 +94,9 @@ func renderValuesToleratingExtraValues(ctx context.Context, chrt helmchart.Chart
 	})
 
 	if len(extraFreeViolations) == 0 {
-		log.Default.Debug(ctx, "Tolerating values schema violations caused only by the injected extra values")
+		log.Default.Debug(ctx, "Tolerating values schema violations caused only by the injected extra values in charts: %s", strings.Join(lo.Map(violations, func(v valuesSchemaViolation, _ int) string {
+			return v.ChartName
+		}), ", "))
 
 		return renderedValues, nil
 	}

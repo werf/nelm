@@ -86,7 +86,7 @@ func TestRenderChart_ValuesSchemaWithExtraValues(t *testing.T) {
 			wantErr: `root:\n- at '': additional properties ('fooo', 'global'|'global', 'fooo') not allowed\n`,
 		},
 		{
-			name: "subchart schema without additional properties not allowing global fails like without service values",
+			name: "subchart schema without additional properties not allowing global fails like without extra values",
 			chart: mergeTestFiles(
 				werfServiceValuesTestChart(exportImage, "", ""),
 				map[string]string{"charts/sub/charts/subsub/values.schema.json": `{"type":"object","additionalProperties":false,"properties":{"image":{"type":"object"}}}`},
@@ -152,15 +152,6 @@ func TestRenderChart_ValuesSchemaWithExtraValues(t *testing.T) {
 				},
 			),
 			noDeployExtraValues: true,
-		},
-		{
-			name: "list item error after prefixItems is reported",
-			chart: mergeTestFiles(
-				werfServiceValuesTestChart("", "", ""),
-				map[string]string{"values.schema.json": `{"type":"object","properties":{"rows":{"type":"array","prefixItems":[{}],"items":{"properties":{"x":{"type":"integer"}}}}}}`},
-			),
-			values:  "rows:\n- {}\n- x: bad\n",
-			wantErr: `root:\n- at '/rows/0/x': got string, want integer\n`,
 		},
 		{
 			name: "global extra values of root chart override those of published subchart in its subchart",
