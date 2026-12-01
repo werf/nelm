@@ -110,7 +110,7 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 				require.NoError(t, err)
 				storage, err := release.NewReleaseStorage(ctx, namespace.Name, backend, factory, release.ReleaseStorageOptions{})
 				require.NoError(t, err)
-				source, err := storage.GetRelease(ctx, "probe", 1)
+				source, err := getTestRelease(ctx, storage, namespace.Name, "probe", 1)
 				require.NoError(t, err)
 				foreign, err := release.ReleaserToV1Release(source.Releaser())
 				require.NoError(t, err)
@@ -198,7 +198,7 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 					require.NoError(t, err)
 					require.ErrorContains(t, ReleaseRollback(actionCtx, "probe", namespace.Name, rollbackOpts), "load multipart rollback source revision 1")
 
-					latest, err := storage.GetRelease(ctx, "probe", 0)
+					latest, err := getTestRelease(ctx, storage, namespace.Name, "probe", 0)
 					require.NoError(t, err)
 					assert.Equal(t, 3, latest.Version())
 
@@ -216,7 +216,7 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 
 				require.NoError(t, ReleaseRollback(actionCtx, "probe", namespace.Name, rollbackOpts))
 
-				latest, err := storage.GetRelease(ctx, "probe", 0)
+				latest, err := getTestRelease(ctx, storage, namespace.Name, "probe", 0)
 				require.NoError(t, err)
 				assert.Equal(t, sourceConfig, latest.Config())
 				assert.Equal(t, sourceManifest, latest.Manifest())
@@ -442,7 +442,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				require.NoError(t, err)
 				store, err := release.NewReleaseStorage(ctx, namespace.Name, backend, factory, release.ReleaseStorageOptions{})
 				require.NoError(t, err)
-				original, err := store.GetRelease(ctx, "probe", 1)
+				original, err := getTestRelease(ctx, store, namespace.Name, "probe", 1)
 				require.NoError(t, err)
 				prev, err := release.ReleaserToV1Release(original.Releaser())
 				require.NoError(t, err)

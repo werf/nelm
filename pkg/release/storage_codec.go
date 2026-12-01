@@ -107,9 +107,8 @@ func decodeRelease(body []byte) (*helmrelease.Release, error) {
 }
 
 func decodeStoredObject(obj *storedObject) (*helmrelease.Release, error) {
-	rls := &helmrelease.Release{}
-
-	if err := decodeReleaseBody(obj.Body, rls); err != nil {
+	rls, err := decodeRelease(obj.Body)
+	if err != nil {
 		return nil, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
 	}
 

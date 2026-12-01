@@ -48,7 +48,6 @@ type multipartMeasurement struct {
 	Sample              int           `json:"sample"`
 	Backend             string        `json:"backend"`
 	Corpus              string        `json:"corpus"`
-	InnerBase64         bool          `json:"innerBase64"`
 	StoredBytes         int           `json:"storedBytes"`
 	Objects             int           `json:"objects"`
 	WriteRequests       int64         `json:"writeRequests"`
@@ -113,143 +112,139 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 			require.Error(t, backend.create(ctx, &oversized), "the real API must reject data exceeding 1 MiB")
 
 			for _, corpus := range []string{"config", "resources", "archive"} {
-				for _, innerBase64 := range []bool{false, true} {
-					for sample := range 5 {
-						t.Run(fmt.Sprintf("%s/base64=%t/sample=%d", corpus, innerBase64, sample), func(t *testing.T) {
-							backend.multipartBase64 = innerBase64
-							storage := newReleaseStorage(namespace.Name, backend, 0)
-							rls := multipartTestRelease(t, 1)
-							rls.Namespace = namespace.Name
+				for sample := range 5 {
+					t.Run(fmt.Sprintf("%s/sample=%d", corpus, sample), func(t *testing.T) {
+						storage := newReleaseStorage(namespace.Name, backend, 0)
+						rls := multipartTestRelease(t, 1)
+						rls.Namespace = namespace.Name
 
-							payload := rls.Config["large"].(string)
-							switch corpus {
-							case "resources":
-								rls.Manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  payload: " + payload + "\n"
-								rls.Config = nil
-							case "archive":
-								rls.Chart.Files = []*chartcommon.File{{Name: "large.bin", Data: []byte(payload)}}
-								rls.Config = nil
-							}
+						payload := rls.Config["large"].(string)
+						switch corpus {
+						case "resources":
+							rls.Manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n  payload: " + payload + "\n"
+							rls.Config = nil
+						case "archive":
+							rls.Chart.Files = []*chartcommon.File{{Name: "large.bin", Data: []byte(payload)}}
+							rls.Config = nil
+						}
 
-							accessor := multipartTestAccessor(t, rls)
+						accessor := multipartTestAccessor(t, rls)
 
-							requests.Store(0)
+						requests.Store(0)
 
-							start := time.Now()
+						start := time.Now()
 
-							require.NoError(t, createTestRevision(ctx, t, storage, accessor))
+						require.NoError(t, createTestRevision(ctx, t, storage, accessor))
 
-							measurement := multipartMeasurement{
-								Backend:       string(kind),
-								Burst:         config.Burst,
-								Corpus:        corpus,
-								InnerBase64:   innerBase64,
-								QPS:           int(config.QPS),
-								Sample:        sample,
-								WriteDuration: time.Since(start),
-								WriteRequests: requests.Load(),
-							}
-							if kind == kubeStorageKindSecret {
-								objects, err := client.CoreV1().Secrets(namespace.Name).List(ctx, metav1.ListOptions{
-									LabelSelector: "name=" + rls.Name + ",owner in (helm,nelm)",
-								})
-								require.NoError(t, err)
+						measurement := multipartMeasurement{
+							Backend:       string(kind),
+							Burst:         config.Burst,
+							Corpus:        corpus,
+							QPS:           int(config.QPS),
+							Sample:        sample,
+							WriteDuration: time.Since(start),
+							WriteRequests: requests.Load(),
+						}
+						if kind == kubeStorageKindSecret {
+							objects, err := client.CoreV1().Secrets(namespace.Name).List(ctx, metav1.ListOptions{
+								LabelSelector: "name=" + rls.Name + ",owner in (helm,nelm)",
+							})
+							require.NoError(t, err)
 
-								measurement.Objects = len(objects.Items)
-								for _, object := range objects.Items {
-									size := 0
-									for _, value := range object.Data {
-										size += len(value)
-									}
-
-									assert.LessOrEqual(t, size, multipartObjectLimit)
-									measurement.StoredBytes += size
+							measurement.Objects = len(objects.Items)
+							for _, object := range objects.Items {
+								size := 0
+								for _, value := range object.Data {
+									size += len(value)
 								}
-							} else {
-								objects, err := client.CoreV1().ConfigMaps(namespace.Name).List(ctx, metav1.ListOptions{
-									LabelSelector: "name=" + rls.Name + ",owner in (helm,nelm)",
-								})
-								require.NoError(t, err)
 
-								measurement.Objects = len(objects.Items)
-								for _, object := range objects.Items {
-									size := 0
-									for _, value := range object.Data {
-										size += len(value)
-									}
-
-									for _, value := range object.BinaryData {
-										size += len(value)
-									}
-
-									assert.LessOrEqual(t, size, multipartObjectLimit)
-									measurement.StoredBytes += size
-								}
+								assert.LessOrEqual(t, size, multipartObjectLimit)
+								measurement.StoredBytes += size
 							}
-
-							requests.Store(0)
-
-							start = time.Now()
-							loaded, err := storage.GetRelease(ctx, rls.Name, 1)
-							require.NoError(t, err)
-							assert.Equal(t, rls.Config, loaded.Config())
-							assert.Equal(t, rls.Manifest, loaded.Manifest())
-
-							measurement.FullReadDuration, measurement.FullReadRequests = time.Since(start), requests.Load()
-							requests.Store(0)
-
-							start = time.Now()
-							revision := Revision{Name: rls.Name, Namespace: namespace.Name, Version: 1}
-							projection, err := storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
-							require.NoError(t, err)
-							assert.Equal(t, rls.Manifest, projection.Resources.Manifest)
-
-							measurement.PartialReadDuration, measurement.PartialReadRequests = time.Since(start), requests.Load()
-							requests.Store(0)
-
-							start = time.Now()
-							state := projection.State
-							state.Status = helmreleasecommon.StatusFailed
-							require.NoError(t, updateTestRevisionState(ctx, t, storage, revision, state, UpdateRevisionStateOptions{}))
-
-							measurement.StateWriteDuration, measurement.StateWriteRequests = time.Since(start), requests.Load()
-							obj, stored, err := backend.readMultipartState(ctx, revision)
-							require.NoError(t, err)
-							head, err := backend.get(ctx, namespace.Name, storageKey(rls.Name, 1))
-							require.NoError(t, err)
-							require.NoError(t, backend.deleteMultipartObject(ctx, head))
-							requests.Store(0)
-
-							start = time.Now()
-
-							_, err = backend.syncMultipartStub(ctx, stored, obj)
+						} else {
+							objects, err := client.CoreV1().ConfigMaps(namespace.Name).List(ctx, metav1.ListOptions{
+								LabelSelector: "name=" + rls.Name + ",owner in (helm,nelm)",
+							})
 							require.NoError(t, err)
 
-							measurement.RepairDuration, measurement.RepairRequests = time.Since(start), requests.Load()
+							measurement.Objects = len(objects.Items)
+							for _, object := range objects.Items {
+								size := 0
+								for _, value := range object.Data {
+									size += len(value)
+								}
 
-							stale := *obj
+								for _, value := range object.BinaryData {
+									size += len(value)
+								}
 
-							_, err = backend.changeMultipartState(ctx, obj, stored)
-							require.NoError(t, err)
+								assert.LessOrEqual(t, size, multipartObjectLimit)
+								measurement.StoredBytes += size
+							}
+						}
 
-							stale.Body = append(stale.Body, '\n')
-							require.True(t, apierrors.IsConflict(backend.update(ctx, &stale)), "real API must reject a stale CAS")
-							requests.Store(0)
+						requests.Store(0)
 
-							start = time.Now()
+						start = time.Now()
+						loaded, err := getTestRelease(ctx, storage, rls.Name, 1)
+						require.NoError(t, err)
+						assert.Equal(t, rls.Config, loaded.Config())
+						assert.Equal(t, rls.Manifest, loaded.Manifest())
 
-							require.NoError(t, deleteTestRevision(ctx, t, storage, rls.Name, 1))
+						measurement.FullReadDuration, measurement.FullReadRequests = time.Since(start), requests.Load()
+						requests.Store(0)
 
-							measurement.DeleteDuration, measurement.DeleteRequests = time.Since(start), requests.Load()
-							_, err = backend.get(ctx, namespace.Name, multipartStateName(rls.Name, 1))
-							require.ErrorIs(t, err, ErrReleaseNotFound)
-							parts, err := backend.snapshotMultipartParts(ctx, namespace.Name, stored.Name, stored.Revision, nil, nil)
-							require.NoError(t, err)
-							assert.Empty(t, parts)
+						start = time.Now()
+						revision := Revision{Name: rls.Name, Namespace: namespace.Name, Version: 1}
+						projection, err := storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
+						require.NoError(t, err)
+						assert.Equal(t, rls.Manifest, projection.Resources.Manifest)
 
-							measurements = append(measurements, measurement)
-						})
-					}
+						measurement.PartialReadDuration, measurement.PartialReadRequests = time.Since(start), requests.Load()
+						requests.Store(0)
+
+						start = time.Now()
+						state := projection.State
+						state.Status = helmreleasecommon.StatusFailed
+						require.NoError(t, updateTestRevisionState(ctx, t, storage, revision, state, UpdateRevisionStateOptions{}))
+
+						measurement.StateWriteDuration, measurement.StateWriteRequests = time.Since(start), requests.Load()
+						obj, stored, err := backend.readMultipartState(ctx, revision)
+						require.NoError(t, err)
+						head, err := backend.get(ctx, namespace.Name, storageKey(rls.Name, 1))
+						require.NoError(t, err)
+						require.NoError(t, backend.deleteMultipartObject(ctx, head))
+						requests.Store(0)
+
+						start = time.Now()
+
+						_, err = backend.syncMultipartStub(ctx, stored, obj)
+						require.NoError(t, err)
+
+						measurement.RepairDuration, measurement.RepairRequests = time.Since(start), requests.Load()
+
+						stale := *obj
+
+						_, err = backend.changeMultipartState(ctx, obj, stored)
+						require.NoError(t, err)
+
+						stale.Body = append(stale.Body, '\n')
+						require.True(t, apierrors.IsConflict(backend.update(ctx, &stale)), "real API must reject a stale CAS")
+						requests.Store(0)
+
+						start = time.Now()
+
+						require.NoError(t, deleteTestRevision(ctx, t, storage, rls.Name, 1))
+
+						measurement.DeleteDuration, measurement.DeleteRequests = time.Since(start), requests.Load()
+						_, err = backend.get(ctx, namespace.Name, multipartStateName(rls.Name, 1))
+						require.ErrorIs(t, err, ErrReleaseNotFound)
+						parts, err := backend.snapshotMultipartParts(ctx, namespace.Name, stored.Name, stored.Revision, nil, nil)
+						require.NoError(t, err)
+						assert.Empty(t, parts)
+
+						measurements = append(measurements, measurement)
+					})
 				}
 			}
 		})
@@ -346,7 +341,7 @@ func TestMultipartKubernetesReadOnly(t *testing.T) {
 
 			readerBackend := newKubeStorageBackend(kind, readerClient, readerMetadata)
 			readerStorage := newReleaseStorage(ns.Name, readerBackend, 0)
-			loaded, err := readerStorage.GetRelease(ctx, rls.Name, 1)
+			loaded, err := getTestRelease(ctx, readerStorage, rls.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rls.Config, loaded.Config())
 			assert.Equal(t, helmreleasecommon.StatusDeployed.String(), loaded.Status())

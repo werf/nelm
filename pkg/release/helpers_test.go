@@ -780,6 +780,26 @@ func (s storageWithoutSnapshot) Revisions(ctx context.Context, name string, opts
 	return revisions, nil
 }
 
+func getTestRelease(ctx context.Context, storage *releaseStorage, name string, version int) (helmrel.Accessor, error) {
+	data, err := storage.LoadRevision(ctx, Revision{Name: name, Namespace: storage.namespace, Version: version}, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	if err != nil {
+		return nil, err
+	}
+
+	return FullRevisionAccessor(ctx, data)
+}
+
+func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, bool, error) {
+	data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	if err != nil || !found {
+		return nil, false, err
+	}
+
+	rel, err := FullRevisionAccessor(ctx, data)
+
+	return rel, err == nil, err
+}
+
 func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage ReleaseStorager, rel helmrel.Accessor) error {
 	t.Helper()
 

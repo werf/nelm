@@ -134,22 +134,6 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	return nil
 }
 
-// LastRelease loads the full payload selected by LoadLastRevision, rather than
-// substituting data for an explicitly requested revision in Release.
-func (h *History) LastRelease(ctx context.Context) (helmrel.Accessor, bool, error) {
-	data, found, err := h.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
-	if err != nil || !found {
-		return nil, false, err
-	}
-
-	rel, err := FullRevisionAccessor(ctx, data)
-	if err != nil {
-		return nil, false, err
-	}
-
-	return rel, true, nil
-}
-
 // LoadLastRevision skips unpublished attempts, retaining their occupied numbers in
 // Revisions. A false result means no revision has published data; corruption is an error.
 func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions) (*RevisionData, bool, error) {

@@ -50,8 +50,6 @@ type ReleaseStorager interface {
 	UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error
 	Delete(ctx context.Context, name string, version int, opts ...ReleaseStorageHistoryOptions) error
 	FinalizeUninstall(ctx context.Context, name string) error
-	// GetRelease returns the decoded revision; version 0 means the latest one.
-	GetRelease(ctx context.Context, name string, version int) (helmrel.Accessor, error)
 	// LoadRevisionSummary fails with ErrReleaseUndecodable on an undecodable body.
 	LoadRevisionSummary(ctx context.Context, revision Revision) (*ReleaseSummary, error)
 	// Revisions reads no bodies; sorted by version.
@@ -143,44 +141,6 @@ func (s *releaseStorage) Delete(ctx context.Context, name string, version int, o
 	metadata.deleteRevision(s.namespace, version)
 
 	return nil
-}
-
-func (s *releaseStorage) GetRelease(ctx context.Context, name string, version int) (helmrel.Accessor, error) {
-	namespace, err := s.requireNamespace()
-	if err != nil {
-		return nil, err
-	}
-
-	if name == "" {
-		return nil, errors.New("release name is required")
-	}
-
-	if version != 0 {
-		return s.loadFullRevision(ctx, Revision{Name: name, Namespace: namespace, Version: version})
-	}
-
-	// A concurrent install may prune the latest revision before it is read.
-	for attempt := 0; ; attempt++ {
-		revisions, err := s.readableRevisions(ctx, namespace, name)
-		if err != nil {
-			return nil, err
-		}
-
-		if len(revisions) == 0 {
-			return nil, ErrReleaseNotFound
-		}
-
-		revision := revisions[len(revisions)-1]
-		if revision.Deleting {
-			return nil, deletingRevisionError(revision)
-		}
-
-		rel, err := s.loadFullRevision(ctx, revision)
-
-		if err == nil || !errors.Is(err, ErrReleaseNotFound) || attempt > 0 {
-			return rel, err
-		}
-	}
 }
 
 func (s *releaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Revision, error) {
@@ -426,7 +386,7 @@ func (s *releaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 }
 
 func (s *releaseStorage) Revisions(ctx context.Context, name string, opts ...ReleaseStorageHistoryOptions) ([]Revision, error) {
-	objects, orphans, err := s.revisionSnapshot(ctx, name, true)
+	objects, orphans, err := s.revisionSnapshot(ctx, name)
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +657,7 @@ func (s *releaseStorage) requireNamespace() (string, error) {
 	return s.namespace, nil
 }
 
-func (s *releaseStorage) revisionSnapshot(ctx context.Context, name string, withAnnotations bool) ([]*storedObject, []*storedObject, error) {
+func (s *releaseStorage) revisionSnapshot(ctx context.Context, name string) ([]*storedObject, []*storedObject, error) {
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return nil, nil, err
@@ -711,7 +671,7 @@ func (s *releaseStorage) revisionSnapshot(ctx context.Context, name string, with
 	if b, ok := s.backend.(*kubeStorageBackend); ok {
 		objects, orphans, err = b.logicalRevisionObjects(ctx, namespace, name, "")
 	} else {
-		objects, err = s.backend.listMetadata(ctx, namespace, name, withAnnotations)
+		objects, err = s.backend.listMetadata(ctx, namespace, name, true)
 	}
 
 	if err != nil {

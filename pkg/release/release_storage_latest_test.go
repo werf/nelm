@@ -29,7 +29,7 @@ func TestReleaseStorage_AnnotationsSurviveStorageAndListing(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, createTestRevision(ctx, t, s.storage, acc))
 
-	loaded, err := s.storage.GetRelease(ctx, "myrel", 1)
+	loaded, err := getTestRelease(ctx, s.storage, "myrel", 1)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "packages.deckhouse.io/managed-by": "deckhouse"}, loaded.Annotations())
 

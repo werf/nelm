@@ -111,7 +111,7 @@ func TestOrdinaryStateUpdateReusesReadObjects(t *testing.T) {
 			assert.Zero(t, stateReads)
 			assert.Equal(t, 1, headReads)
 			assert.Equal(t, 1, countActions(s.client.Actions(), "update"))
-			full, err := s.storage.GetRelease(ctx, rls.Name, 1)
+			full, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, helmreleasecommon.StatusFailed.String(), full.Status())
 			assert.Equal(t, rls.Manifest, full.Manifest())
@@ -152,7 +152,7 @@ func TestOrdinaryHistoryDoesNotReusePayloadRewrittenOnUpdate(t *testing.T) {
 	_, err = history.LoadRevision(ctx, revision, LoadRevisionOptions{})
 	require.NoError(t, err)
 	require.NoError(t, history.UpdateReleaseState(ctx, revision, RevisionState{Status: helmreleasecommon.StatusSuperseded}, opts))
-	stored, err := s.storage.GetRelease(ctx, rel.Name, 1)
+	stored, err := getTestRelease(ctx, s.storage, rel.Name, 1)
 	require.NoError(t, err)
 	assert.Equal(t, "server rewrite", stored.Manifest())
 }

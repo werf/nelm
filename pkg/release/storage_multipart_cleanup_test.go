@@ -96,7 +96,7 @@ func TestDelayedPromotionCleanup(t *testing.T) {
 
 				if outcome == "delayed" {
 					require.NoError(t, s.backend.update(ctx, delayed))
-					got, err := s.storage.GetRelease(ctx, rel.Name, 1)
+					got, err := getTestRelease(ctx, s.storage, rel.Name, 1)
 					require.NoError(t, err)
 					require.Equal(t, rel.Config, got.Config())
 				} else {
@@ -160,7 +160,7 @@ func TestMultipartCleanupPreservesLinkedStateWithBackupHead(t *testing.T) {
 			}
 
 			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
-			loaded, err := s.storage.GetRelease(ctx, rel.Name, 1)
+			loaded, err := getTestRelease(ctx, s.storage, rel.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rel.Config, loaded.Config())
 		})
@@ -188,7 +188,7 @@ func TestMultipartCreateSharesCleanupInventory(t *testing.T) {
 				require.ErrorIs(t, err, ErrReleaseNotFound)
 			}
 
-			_, err := s.storage.GetRelease(ctx, name, 2)
+			_, err := getTestRelease(ctx, s.storage, name, 2)
 			require.NoError(t, err)
 		})
 	}
@@ -211,7 +211,7 @@ func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 					heads = append(heads, head)
 				}
 
-				objects, orphans, err := s.storage.revisionSnapshot(ctx, "multipart", false)
+				objects, orphans, err := s.storage.revisionSnapshot(ctx, "multipart")
 				require.NoError(t, err)
 				require.Len(t, objects, 2)
 				require.Empty(t, orphans)
@@ -645,12 +645,12 @@ func TestPhysicallyDeletingRevision(t *testing.T) {
 				now := metav1.Now()
 				obj.kubeMeta.DeletionTimestamp = &now
 				require.NoError(t, s.backend.update(ctx, obj))
-				_, err = s.storage.GetRelease(ctx, rel.Name, 1)
+				_, err = getTestRelease(ctx, s.storage, rel.Name, 1)
 				require.ErrorIs(t, err, ErrRevisionDeleting)
 				h, err := BuildHistory(ctx, rel.Name, s.storage)
 				require.NoError(t, err)
 				require.True(t, h.Revisions()[0].Deleting)
-				latest, _, err := h.LastRelease(ctx)
+				latest, _, err := lastTestRelease(ctx, h)
 				require.NoError(t, err)
 				require.Equal(t, 2, latest.Version())
 				require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(rel.Name, 2)))

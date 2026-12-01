@@ -334,7 +334,7 @@ func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {
 				}
 			}
 
-			full, err := s.storage.GetRelease(ctx, revision.Name, revision.Version)
+			full, err := getTestRelease(ctx, s.storage, revision.Name, revision.Version)
 			require.NoError(t, err)
 
 			if fixture != "nil chart" {
@@ -430,7 +430,7 @@ func TestMultipartPublicationFailures(t *testing.T) {
 				} else {
 					assert.Equal(t, multipartPhasePublished, state.Phase)
 
-					_, err := s.storage.GetRelease(ctx, rls.Name, 1)
+					_, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 					require.ErrorIs(t, err, ErrReleaseNotFound)
 				}
 			})
@@ -499,7 +499,7 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 			rls.Chart.Values["exact"] = json.Number("9007199254740993")
 			rls.Chart.Files = []*chartcommon.File{nil, {Name: "patches.yaml", Data: []byte("diffPatches: []\n")}}
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			full, err := s.storage.GetRelease(ctx, rls.Name, 1)
+			full, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 			require.NoError(t, err)
 			decoded, err := ReleaserToV1Release(full.Releaser())
 			require.NoError(t, err)
@@ -579,7 +579,7 @@ func TestMultipartStateUpdateKeepsGroups(t *testing.T) {
 
 			assert.Len(t, parts, count)
 
-			got, err := s.storage.GetRelease(ctx, rls.Name, 1)
+			got, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rls.Config, got.Config())
 			require.NoError(t, deleteTestRevision(ctx, t, s.storage, rls.Name, 1))
@@ -652,7 +652,7 @@ func TestOrphanMissingPartDoesNotHideOrdinaryRevision(t *testing.T) {
 
 	descriptor := state.Groups["config"]
 	require.NoError(t, s.backend.delete(ctx, testNamespace, multipartPartName(state, "config", descriptor.Generation, 0)))
-	got, err := s.storage.GetRelease(ctx, rls.Name, 1)
+	got, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 	require.NoError(t, err)
 	assert.NotEqual(t, rls.Manifest, got.Manifest())
 }

@@ -44,10 +44,6 @@ func (s *stubStorager) Delete(ctx context.Context, name string, version int, opt
 	return s.deleteErr
 }
 
-func (s *stubStorager) GetRelease(ctx context.Context, name string, version int) (helmrel.Accessor, error) {
-	return nil, errors.ErrUnsupported
-}
-
 func (s *stubStorager) LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Revision, error) {
 	return nil, nil
 }
@@ -143,7 +139,7 @@ func TestHistoryLastRevisionDoesNotSkipCorruption(t *testing.T) {
 	require.NotNil(t, data)
 	assert.Equal(t, 2, data.Revision.Version)
 
-	_, _, err = history.LastRelease(ctx)
+	_, _, err = lastTestRelease(ctx, history)
 	require.ErrorIs(t, err, ErrReleaseUndecodable)
 	assert.NotErrorIs(t, err, ErrReleaseNotFound)
 }
@@ -218,7 +214,7 @@ func TestHistoryLastRevisionSeparatesNumberAndPayload(t *testing.T) {
 			require.ErrorIs(t, err, ErrRevisionUnpublished)
 			_, err = history.Release(ctx, 2)
 			require.ErrorIs(t, err, ErrRevisionUnpublished)
-			full, found, err := history.LastRelease(ctx)
+			full, found, err := lastTestRelease(ctx, history)
 			require.NoError(t, err)
 			require.True(t, found)
 			require.NotNil(t, full)
@@ -256,7 +252,7 @@ func TestHistoryLastRevisionWithoutPublishedData(t *testing.T) {
 		assert.False(t, found)
 		assert.Nil(t, data)
 
-		rel, found, err := history.LastRelease(ctx)
+		rel, found, err := lastTestRelease(ctx, history)
 		require.NoError(t, err)
 		assert.False(t, found)
 		assert.Nil(t, rel)
@@ -310,7 +306,7 @@ func TestHistoryPruningKeepsPublishedDeployed(t *testing.T) {
 	require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 2))))
 	s.client.ReactionChain = s.client.ReactionChain[1:]
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus("multipart", 3, helmreleasecommon.StatusPendingUpgrade))))
-	_, err := s.storage.GetRelease(ctx, "multipart", 1)
+	_, err := getTestRelease(ctx, s.storage, "multipart", 1)
 	require.NoError(t, err, "an unpublished deployed-looking reservation cannot displace published deployed data")
 }
 

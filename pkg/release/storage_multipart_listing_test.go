@@ -179,7 +179,7 @@ func TestKubeListingsKeepDeletingRevisions(t *testing.T) {
 
 			for name, key := range deletingKeys {
 				for _, version := range []int{0, 1} {
-					_, err := s.storage.GetRelease(ctx, name, version)
+					_, err := getTestRelease(ctx, s.storage, name, version)
 					require.ErrorIs(t, err, ErrRevisionDeleting)
 					require.ErrorContains(t, err, key)
 				}

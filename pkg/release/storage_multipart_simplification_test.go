@@ -81,7 +81,7 @@ func TestMultipartInvalidCreatePreservesHistory(t *testing.T) {
 	rls.Version = 3
 	rls.Labels = map[string]string{multipartRoleLabel: "user-label"}
 	require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-	_, err := s.storage.GetRelease(ctx, rls.Name, 1)
+	_, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 	require.NoError(t, err, "invalid input must be rejected before pruning")
 }
 
@@ -96,7 +96,7 @@ func TestMultipartMissingPartIsNotMissingRevision(t *testing.T) {
 	part := multipartPartName(state, "resources", state.Groups["resources"].Generation, 0)
 	require.NoError(t, s.client.Tracker().Delete(s.backend.gvr(), testNamespace, part))
 
-	_, err = s.storage.GetRelease(ctx, rls.Name, 1)
+	_, err = getTestRelease(ctx, s.storage, rls.Name, 1)
 	require.ErrorIs(t, err, ErrReleaseUndecodable)
 	assert.NotErrorIs(t, err, ErrReleaseNotFound)
 }
@@ -127,7 +127,7 @@ func TestMultipartPreparingPromotionKeepsPredecessorMetadata(t *testing.T) {
 	assert.Equal(t, "deployed", revisions[0].Status)
 	assert.Empty(t, s.client.Actions(), "promotion metadata must not load either body")
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(ordinary.Name, 2, helmreleasecommon.StatusPendingUpgrade))))
-	previous, err := s.storage.GetRelease(ctx, ordinary.Name, 1)
+	previous, err := getTestRelease(ctx, s.storage, ordinary.Name, 1)
 	require.NoError(t, err, "the last deployed predecessor must survive pruning")
 	assert.Equal(t, "deployed", previous.Status())
 }
@@ -170,7 +170,7 @@ func TestMultipartUnfinishedPromotionAllowsOrdinaryUpdate(t *testing.T) {
 	s.client.ReactionChain = s.client.ReactionChain[1:]
 	ordinary.Manifest = "changed later"
 	require.NoError(t, writeTestOrdinaryRelease(ctx, t, s.storage, ordinary))
-	old, err := s.storage.GetRelease(ctx, ordinary.Name, 1)
+	old, err := getTestRelease(ctx, s.storage, ordinary.Name, 1)
 	require.NoError(t, err)
 	assert.Equal(t, ordinary.Manifest, old.Manifest())
 }

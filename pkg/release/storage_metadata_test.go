@@ -83,7 +83,7 @@ func TestReleaseStorage_VersionReadsDoNotKeepAnnotations(t *testing.T) {
 	assert.Equal(t, "platform", revisions[0].Annotations["team"])
 	assert.Equal(t, storageAnnotationReleaseVersionV1, revisions[0].Annotations[storageAnnotationReleaseVersion])
 
-	loaded, err := storage.GetRelease(ctx, "app", 0)
+	loaded, err := getTestRelease(ctx, storage, "app", 0)
 	require.NoError(t, err)
 	assert.Equal(t, revisions[0].Annotations, loaded.Annotations())
 }

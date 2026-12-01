@@ -86,14 +86,9 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 			continue
 		}
 
-		body := head
-		if body.Body == nil {
-			var err error
-
-			body, err = b.get(ctx, head.Namespace, head.Key)
-			if err != nil {
-				return result, fmt.Errorf("inspect Helm rollback revision %d: %w", version-1, err)
-			}
+		body, err := b.get(ctx, head.Namespace, head.Key)
+		if err != nil {
+			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", version-1, err)
 		}
 
 		if body.UID != head.UID || body.ResourceVersion != head.ResourceVersion {
@@ -140,8 +135,6 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 		if opts.RollbackRevision != version-2 {
 			return result, fmt.Errorf("release %q has an interrupted Helm rollback followed by revision %d; use Nelm to roll back explicitly to revision %d", name, version, version-2)
 		}
-
-		var err error
 
 		result.RecoverySource, err = b.loadRecoverySource(ctx, sources[version-2])
 		if err != nil {

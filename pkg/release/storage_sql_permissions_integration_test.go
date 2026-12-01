@@ -81,7 +81,7 @@ func TestSQLStorageBackend_AnnotationWritePermissionHintPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, stored.Annotations, "annotation rows are hidden without an annotation policy")
 
-	loaded, err := storage.GetRelease(ctx, "existing", 1)
+	loaded, err := getTestRelease(ctx, storage, "existing", 1)
 	require.NoError(t, err)
 	assert.Equal(t, "platform", loaded.Annotations()["team"])
 

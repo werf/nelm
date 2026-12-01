@@ -1105,6 +1105,20 @@ func newSecretValuesTypesChart(t *testing.T) string {
 	return path
 }
 
+func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namespace, name string, version int) (helmrelease.Accessor, error) {
+	data, err := storage.LoadRevision(ctx, release.Revision{Name: name, Namespace: namespace, Version: version}, release.LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	if err != nil {
+		return nil, fmt.Errorf("load release: %w", err)
+	}
+
+	accessor, err := release.FullRevisionAccessor(ctx, data)
+	if err != nil {
+		return nil, fmt.Errorf("build release: %w", err)
+	}
+
+	return accessor, nil
+}
+
 func newTestReleaseGetData(t *testing.T, accessor helmrelease.Accessor) *release.RevisionData {
 	t.Helper()
 

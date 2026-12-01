@@ -34,10 +34,6 @@ type revisionMetadataUpdate struct {
 	full   helmrel.Accessor
 }
 
-func (s *releaseStorage) FinalizeUninstall(ctx context.Context, name string) error {
-	return s.finalizeUninstall(ctx, name, nil)
-}
-
 func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error {
 	metadata := opts.snapshot
 	if err := metadata.require(revision.Name); err != nil {
@@ -102,7 +98,7 @@ func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revis
 	return nil
 }
 
-func (s *releaseStorage) finalizeUninstall(ctx context.Context, name string, metadata *historyMetadata) error {
+func (s *releaseStorage) FinalizeUninstall(ctx context.Context, name string) error {
 	b, ok := s.backend.(*kubeStorageBackend)
 	if !ok {
 		return nil
@@ -133,10 +129,6 @@ func (s *releaseStorage) finalizeUninstall(ctx context.Context, name string, met
 	for version := range versions {
 		if err := b.deleteRevision(ctx, namespace, name, version, true, nil, nil); err != nil {
 			return err
-		}
-
-		if metadata != nil {
-			metadata.deleteRevision(namespace, version)
 		}
 	}
 
@@ -485,17 +477,6 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 
 	key := storageKey(revision.Name, revision.Version)
 	if update.state == nil {
-		if metadata != nil {
-			obj, err := backend.updateLabelsWithResult(ctx, namespace, key, withoutSystemLabels(update.labels))
-			if err != nil {
-				return fmt.Errorf("update labels of release object %q: %w", key, err)
-			}
-
-			metadata.recordRevision(obj, nil)
-
-			return nil
-		}
-
 		if err := s.backend.updateLabels(ctx, namespace, key, withoutSystemLabels(update.labels)); err != nil {
 			return fmt.Errorf("update labels of release object %q: %w", key, err)
 		}

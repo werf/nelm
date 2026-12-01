@@ -46,7 +46,7 @@ func TestArchiveProjectionDoesNotExposeUnrequestedDefaults(t *testing.T) {
 				assert.Nil(t, data.Defaults)
 				assert.False(t, data.Loaded.Defaults)
 
-				full, err := s.storage.GetRelease(ctx, rls.Name, 1)
+				full, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 				require.NoError(t, err)
 				assert.Equal(t, rls.Chart.Values, full.Releaser().(*helmrelease.Release).Chart.Values)
 			})
@@ -222,7 +222,7 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 				if target == "head" {
 					require.NoError(t, headErr)
 
-					_, err := s.storage.GetRelease(ctx, rls.Name, 1)
+					_, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 					require.ErrorIs(t, err, ErrRevisionDeleting)
 					_, err = h.LoadRevision(ctx, revision, LoadRevisionOptions{})
 					require.ErrorIs(t, err, ErrRevisionDeleting)
@@ -269,7 +269,7 @@ func TestMultipartEmptyFieldsMatchOrdinaryCodec(t *testing.T) {
 				ordinary, err := decodeRelease(body)
 				require.NoError(t, err)
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-				full, err := s.storage.GetRelease(ctx, rls.Name, 1)
+				full, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 				require.NoError(t, err)
 
 				multipart := full.Releaser().(*helmrelease.Release)
@@ -299,7 +299,7 @@ func TestMultipartStubDescriptionIsDiagnostic(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, multipartMessage, stub.Info.Description)
 
-			full, err := s.storage.GetRelease(ctx, rls.Name, 1)
+			full, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rls.Info.Description, full.Releaser().(*helmrelease.Release).Info.Description)
 		})
@@ -315,7 +315,7 @@ func TestOrdinaryStorageReadsExactNumbers(t *testing.T) {
 			rls.Config = map[string]any{"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), "3"}}
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 
-			ordinary, err := s.storage.GetRelease(ctx, rls.Name, rls.Version)
+			ordinary, err := getTestRelease(ctx, s.storage, rls.Name, rls.Version)
 			require.NoError(t, err)
 			assert.Equal(t, rls.Config, ordinary.Config())
 
@@ -382,7 +382,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 			rls := multipartTestRelease(t, 1)
 			rls.Info.Resources = map[string][]runtime.Object{"Secret": {&unstructured.Unstructured{Object: map[string]any{"data": map[string]any{"key": "synthetic-private-value"}}}}}
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			_, err := s.storage.GetRelease(ctx, rls.Name, 1)
+			_, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 			require.ErrorContains(t, err, "archive")
 			assert.NotContains(t, err.Error(), "synthetic-private-value")
 		})

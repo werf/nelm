@@ -3,7 +3,6 @@ package release
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,7 +38,12 @@ type helmHeadDiagnostic struct {
 }
 
 func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
-	if revision.Version == 0 && revision.Name != "" && revision.Namespace != "" {
+	if revision.Version != 0 || revision.Name == "" || revision.Namespace == "" {
+		return s.loadRevision(ctx, revision, opts)
+	}
+
+	// A concurrent install may prune the latest revision before it is read.
+	for attempt := 0; ; attempt++ {
 		revisions, err := s.readableRevisions(ctx, revision.Namespace, revision.Name)
 		if err != nil {
 			return nil, err
@@ -49,9 +53,14 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 			return nil, ErrReleaseNotFound
 		}
 
-		revision = revisions[len(revisions)-1]
+		data, err := s.loadRevision(ctx, revisions[len(revisions)-1], opts)
+		if err == nil || !errors.Is(err, ErrReleaseNotFound) || attempt > 0 {
+			return data, err
+		}
 	}
+}
 
+func (s *releaseStorage) loadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
 	if revision.Deleting {
 		return nil, deletingRevisionError(revision)
 	}
@@ -194,20 +203,6 @@ func (s *releaseStorage) LoadRevision(ctx context.Context, revision Revision, op
 	return data, nil
 }
 
-func (s *releaseStorage) loadFullRevision(ctx context.Context, revision Revision) (helmrel.Accessor, error) {
-	data, err := s.LoadRevision(ctx, revision, LoadRevisionOptions{
-		Resources: true,
-		Config:    true,
-		Defaults:  true,
-		Archive:   true,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return FullRevisionAccessor(ctx, data)
-}
-
 func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
 	if state.Phase != multipartPhasePublished && (opts.Resources || opts.Config || opts.Defaults || opts.Archive) {
 		return nil, fmt.Errorf("%w: release %q revision %d (%s)", ErrRevisionUnpublished, state.Name, state.Revision, state.Phase)
@@ -344,13 +339,6 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *stored
 		}
 
 		chunk := part.Body
-		if b.multipartBase64 {
-			chunk, err = base64.StdEncoding.DecodeString(string(chunk))
-			if err != nil {
-				return nil, fmt.Errorf("%w: decode part %q: %w", ErrReleaseUndecodable, key, err)
-			}
-		}
-
 		if len(chunk) == 0 || body.Len()+len(chunk) > descriptor.CompressedSize {
 			return nil, fmt.Errorf("%w: part %q exceeds declared group size or is empty", ErrReleaseUndecodable, key)
 		}

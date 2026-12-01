@@ -37,7 +37,7 @@ func TestDeletingRevisionOnlyAffectsSelectedResults(t *testing.T) {
 			state.Deleting = true
 			_, err = s.backend.changeMultipartState(ctx, obj, state)
 			require.NoError(t, err)
-			latest, err := s.storage.GetRelease(ctx, rls.Name, 0)
+			latest, err := getTestRelease(ctx, s.storage, rls.Name, 0)
 			require.NoError(t, err)
 			assert.Equal(t, 2, latest.Version())
 
@@ -108,7 +108,7 @@ func TestHelmPendingRollbackCleanup(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, state.ResourceVersion, after.ResourceVersion)
 
-				got, err := s.storage.GetRelease(ctx, rls.Name, 1)
+				got, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 				require.NoError(t, err)
 				assert.Equal(t, rls.Config, got.Config())
 			})
@@ -244,11 +244,11 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 			require.ErrorIs(t, err, ErrRevisionDeleting)
 			require.ErrorContains(t, err, testNamespace+"/"+rls.Name+" revision 1")
 			require.ErrorContains(t, err, obj.Key)
-			_, err = s.storage.GetRelease(ctx, rls.Name, 1)
+			_, err = getTestRelease(ctx, s.storage, rls.Name, 1)
 			require.ErrorIs(t, err, ErrRevisionDeleting)
 			require.ErrorContains(t, err, testNamespace+"/"+rls.Name+" revision 1")
 			require.ErrorContains(t, err, obj.Key)
-			_, err = s.storage.GetRelease(ctx, rls.Name, 0)
+			_, err = getTestRelease(ctx, s.storage, rls.Name, 0)
 			require.ErrorIs(t, err, ErrRevisionDeleting)
 			require.ErrorContains(t, err, testNamespace+"/"+rls.Name+" revision 1")
 			require.ErrorContains(t, err, obj.Key)
@@ -326,7 +326,7 @@ func TestMultipartOrphanCleanup(t *testing.T) {
 				require.Len(t, revs, 1)
 				assert.False(t, revs[0].Multipart)
 
-				got, err := s.storage.GetRelease(ctx, rls.Name, 1)
+				got, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 				require.NoError(t, err)
 				assert.Equal(t, ordinary.Manifest, got.Manifest())
 				next := multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))

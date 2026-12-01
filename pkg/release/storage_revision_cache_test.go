@@ -39,7 +39,7 @@ func TestCommandStorageDoesNotRetainMultipartGroups(t *testing.T) {
 			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, state, UpdateRevisionStateOptions{}))
 			s.client.ClearActions()
 
-			full, err := s.storage.GetRelease(ctx, rel.Name, 1)
+			full, err := getTestRelease(ctx, s.storage, rel.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rel.Manifest, full.Manifest())
 			assert.Equal(t, state.Status.String(), full.Status())
@@ -50,7 +50,7 @@ func TestCommandStorageDoesNotRetainMultipartGroups(t *testing.T) {
 
 			s.client.ClearActions()
 
-			again, err := s.storage.GetRelease(ctx, rel.Name, 1)
+			again, err := getTestRelease(ctx, s.storage, rel.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, json.Number("9007199254740993"), again.Config()["precise"])
 			assert.Equal(t, []byte("unmodified file"), again.Releaser().(*helmrelease.Release).Chart.Files[0].Data)

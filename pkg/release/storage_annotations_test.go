@@ -77,13 +77,13 @@ func TestReleaseStorage_KubeAndMemoryAnnotationsReplaceAndPreserve(t *testing.T)
 					require.NoError(t, err)
 					assert.Equal(t, stored.Annotations, body.Info.Annotations)
 
-					accessor, err := storage.GetRelease(ctx, "app", 1)
+					accessor, err := getTestRelease(ctx, storage, "app", 1)
 					require.NoError(t, err)
 					assert.IsType(t, &v1release.Release{}, accessor.Releaser())
 					assert.Equal(t, originalAnnotations, accessor.Annotations())
 					accessor.SetStatus(common.StatusDeployed)
 					require.NoError(t, updateTestReleaseStatus(ctx, t, storage, accessor))
-					accessor, err = storage.GetRelease(ctx, "app", 1)
+					accessor, err = getTestRelease(ctx, storage, "app", 1)
 					require.NoError(t, err)
 					assert.Equal(t, string(common.StatusDeployed), accessor.Status())
 					assert.Equal(t, originalAnnotations, accessor.Annotations())
@@ -99,7 +99,7 @@ func TestReleaseStorage_KubeAndMemoryAnnotationsReplaceAndPreserve(t *testing.T)
 					require.NoError(t, writeTestOrdinaryRelease(ctx, t, storage, lo.Must(ReleaserToV1Release(updatedAccessor.Releaser()))))
 					assert.Equal(t, map[string]string{"team": "new"}, updatedAccessor.Annotations())
 
-					accessor, err = storage.GetRelease(ctx, "app", 1)
+					accessor, err = getTestRelease(ctx, storage, "app", 1)
 					require.NoError(t, err)
 					assert.Equal(t, map[string]string{
 						"team":                          "new",
@@ -119,7 +119,7 @@ func TestReleaseStorage_KubeAndMemoryAnnotationsReplaceAndPreserve(t *testing.T)
 					require.NoError(t, writeTestOrdinaryRelease(ctx, t, storage, lo.Must(ReleaserToV1Release(updatedAccessor.Releaser()))))
 					assert.Nil(t, updatedAccessor.Annotations())
 
-					accessor, err = storage.GetRelease(ctx, "app", 1)
+					accessor, err = getTestRelease(ctx, storage, "app", 1)
 					require.NoError(t, err)
 					assert.Equal(t, map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, accessor.Annotations())
 
@@ -186,7 +186,7 @@ func TestReleaseStorage_KubeOlderWriterPreservesBodyAnnotations(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, stored.Annotations)
 
-			loaded, err := s.storage.GetRelease(ctx, "app", 1)
+			loaded, err := getTestRelease(ctx, s.storage, "app", 1)
 			require.NoError(t, err)
 			assert.Equal(t, string(common.StatusDeployed), loaded.Status())
 			assert.Equal(t, expected, loaded.Annotations())
@@ -198,7 +198,7 @@ func TestReleaseStorage_KubeOlderWriterPreservesBodyAnnotations(t *testing.T) {
 
 			expected["team"] = "older"
 			expected["extra"] = "value"
-			loaded, err = s.storage.GetRelease(ctx, "app", 1)
+			loaded, err = getTestRelease(ctx, s.storage, "app", 1)
 			require.NoError(t, err)
 			assert.Equal(t, expected, loaded.Annotations())
 

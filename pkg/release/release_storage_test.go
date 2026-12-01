@@ -102,7 +102,7 @@ func TestReleaseStorage_CreateAndUpdateWriteHelmFormat(t *testing.T) {
 			assert.Equal(t, "value", created.Labels["custom"])
 			assert.NotEmpty(t, created.Labels["createdAt"])
 
-			loaded, err := s.storage.GetRelease(ctx, "myrel", 1)
+			loaded, err := getTestRelease(ctx, s.storage, "myrel", 1)
 			require.NoError(t, err)
 
 			loaded.SetStatus(helmreleasecommon.StatusDeployed)
@@ -119,7 +119,7 @@ func TestReleaseStorage_CreateAndUpdateWriteHelmFormat(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, helmreleasecommon.StatusDeployed, rlsFromBody.Info.Status, "the status is rewritten in the body too")
 
-			relabeled, err := s.storage.GetRelease(ctx, "myrel", 1)
+			relabeled, err := getTestRelease(ctx, s.storage, "myrel", 1)
 			require.NoError(t, err)
 
 			relabeledRls, err := ReleaserToV1Release(relabeled.Releaser())
@@ -260,7 +260,7 @@ func TestReleaseStorage_GetReleaseKeepsStorageLabels(t *testing.T) {
 	rls.Labels = map[string]string{"moduleChecksum": "bbb"}
 	putTestKubeRelease(t, s, rls)
 
-	rel, err := s.storage.GetRelease(context.Background(), "myrel", 2)
+	rel, err := getTestRelease(context.Background(), s.storage, "myrel", 2)
 	require.NoError(t, err)
 	assert.Equal(t, "bbb", rel.Labels()["moduleChecksum"])
 	assert.Equal(t, "helm", rel.Labels()["owner"])
@@ -275,7 +275,7 @@ func TestReleaseStorage_GetReleaseLatestFetchesOneBody(t *testing.T) {
 
 	putTestKubeRelease(t, s, newTestReleaseWithStatus("otherrel", 99, helmreleasecommon.StatusDeployed))
 
-	rel, err := s.storage.GetRelease(context.Background(), "myrel", 0)
+	rel, err := getTestRelease(context.Background(), s.storage, "myrel", 0)
 	require.NoError(t, err)
 	assert.Equal(t, 11, rel.Version(), "the latest revision is the numeric maximum")
 
@@ -315,7 +315,7 @@ func TestReleaseStorage_GetReleaseLatestRelistsWhenLatestIsRemoved(t *testing.T)
 		return true, list, nil
 	})
 
-	rel, err := s.storage.GetRelease(context.Background(), "myrel", 0)
+	rel, err := getTestRelease(context.Background(), s.storage, "myrel", 0)
 	require.NoError(t, err)
 	assert.Equal(t, 4, rel.Version())
 	assert.Equal(t, 2, calls)
@@ -330,7 +330,7 @@ func TestReleaseStorage_GetReleaseLatestSkipsUnparseableVersion(t *testing.T) {
 	putTestKubeObject(t, s, &storedObject{Namespace: testNamespace, Key: "broken", Labels: map[string]string{"owner": "helm", "name": "myrel", "version": "not-a-number"}})
 	putTestKubeRelease(t, s, newTestReleaseWithStatus("otherrel", 99, helmreleasecommon.StatusDeployed))
 
-	rel, err := s.storage.GetRelease(context.Background(), "myrel", 0)
+	rel, err := getTestRelease(context.Background(), s.storage, "myrel", 0)
 	require.NoError(t, err)
 	assert.Equal(t, 11, rel.Version())
 }
@@ -338,10 +338,10 @@ func TestReleaseStorage_GetReleaseLatestSkipsUnparseableVersion(t *testing.T) {
 func TestReleaseStorage_GetReleaseNotFound(t *testing.T) {
 	s := newTestKubeStorage(t, kubeStorageKindSecret, testNamespace, 0)
 
-	_, err := s.storage.GetRelease(context.Background(), "absent", 0)
+	_, err := getTestRelease(context.Background(), s.storage, "absent", 0)
 	require.ErrorIs(t, err, ErrReleaseNotFound)
 
-	_, err = s.storage.GetRelease(context.Background(), "absent", 3)
+	_, err = getTestRelease(context.Background(), s.storage, "absent", 3)
 	require.ErrorIs(t, err, ErrReleaseNotFound)
 }
 
@@ -349,7 +349,7 @@ func TestReleaseStorage_GetReleaseUndecodable(t *testing.T) {
 	s := newTestKubeStorage(t, kubeStorageKindSecret, testNamespace, 0)
 	putTestKubeObject(t, s, newUndecodableTestStoredObject(t, testNamespace, "myrel", 1, helmreleasecommon.StatusDeployed))
 
-	_, err := s.storage.GetRelease(context.Background(), "myrel", 0)
+	_, err := getTestRelease(context.Background(), s.storage, "myrel", 0)
 	require.ErrorIs(t, err, ErrReleaseUndecodable)
 	require.NotErrorIs(t, err, ErrReleaseNotFound)
 	assert.Contains(t, err.Error(), `"sh.helm.release.v1.myrel.v1"`)
@@ -566,10 +566,10 @@ func TestReleaseStorage_NamedReadsRequireName(t *testing.T) {
 	s := newTestKubeStorage(t, kubeStorageKindSecret, testNamespace, 0)
 	putTestKubeRelease(t, s, newTestReleaseWithStatus("other", 7, helmreleasecommon.StatusDeployed))
 
-	_, err := s.storage.GetRelease(ctx, "", 0)
+	_, err := getTestRelease(ctx, s.storage, "", 0)
 	require.Error(t, err)
 
-	_, err = s.storage.GetRelease(ctx, "", 7)
+	_, err = getTestRelease(ctx, s.storage, "", 7)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrReleaseNotFound)
 
@@ -589,7 +589,7 @@ func TestReleaseStorage_NamespacedOperationsRequireNamespace(t *testing.T) {
 	require.Error(t, deleteTestRevision(ctx, t, s.storage, "myrel", 1))
 	require.Error(t, s.storage.UpdateLabels(ctx, "myrel", 1, map[string]string{"a": "b"}))
 
-	_, err := s.storage.GetRelease(ctx, "myrel", 1)
+	_, err := getTestRelease(ctx, s.storage, "myrel", 1)
 	require.Error(t, err)
 
 	_, err = s.storage.Revisions(ctx, "myrel")
@@ -662,7 +662,7 @@ func TestReleaseStorage_UpdateLabelsKeepsSystemLabels(t *testing.T) {
 
 	require.NoError(t, s.UpdateLabels(ctx, "myrel", 1, map[string]string{"custom": "value", "status": "failed"}))
 
-	rel, err := s.GetRelease(ctx, "myrel", 1)
+	rel, err := getTestRelease(ctx, s, "myrel", 1)
 	require.NoError(t, err)
 	assert.Equal(t, "value", rel.Labels()["custom"])
 	assert.Equal(t, "deployed", rel.Labels()["status"])

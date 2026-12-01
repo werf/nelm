@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -192,11 +191,6 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 
 	var parts []*storedObject
 
-	chunkSize := multipartObjectLimit
-	if b.multipartBase64 {
-		chunkSize = multipartObjectLimit / 4 * 3
-	}
-
 	for _, name := range multipartGroups {
 		body := groups[name]
 
@@ -204,22 +198,17 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 			Generation:     multipartToken(),
 			CompressedSize: len(body),
 			SHA256:         fmt.Sprintf("%x", sha256.Sum256(body)),
-			PartCount:      (len(body) + chunkSize - 1) / chunkSize,
+			PartCount:      (len(body) + multipartObjectLimit - 1) / multipartObjectLimit,
 		}
 
 		next.Groups[name] = descriptor
 		for index := 0; index < descriptor.PartCount; index++ {
-			chunk := body[index*chunkSize : min((index+1)*chunkSize, len(body))]
-			if b.multipartBase64 {
-				chunk = []byte(base64.StdEncoding.EncodeToString(chunk))
-			}
-
 			part := &storedObject{
 				Namespace: ordinary.Namespace,
 				Key:       multipartPartName(&next, name, descriptor.Generation, index),
 				DataKey:   multipartChunkKey,
-				Body:      chunk,
-				Binary:    !b.multipartBase64,
+				Body:      body[index*multipartObjectLimit : min((index+1)*multipartObjectLimit, len(body))],
+				Binary:    true,
 				Labels: map[string]string{
 					storageLabelOwner:        multipartOwner,
 					storageLabelName:         rls.Name,
