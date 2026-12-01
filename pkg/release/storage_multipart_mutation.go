@@ -99,7 +99,9 @@ func (s *ReleaseStorage) FinalizeUninstall(ctx context.Context, name string) err
 		return fmt.Errorf("list multipart objects of release %q: %w", name, err)
 	}
 
+	inventory := multipartCleanupInventory{}
 	versions := map[int]bool{}
+
 	for _, obj := range objects {
 		revision, _, err := multipartObjectRevision(obj)
 		if err != nil {
@@ -108,11 +110,12 @@ func (s *ReleaseStorage) FinalizeUninstall(ctx context.Context, name string) err
 
 		if revision.Name == name && revision.Version > 0 {
 			versions[revision.Version] = true
+			inventory[strconv.Itoa(revision.Version)] = append(inventory[strconv.Itoa(revision.Version)], obj)
 		}
 	}
 
 	for version := range versions {
-		if err := b.deleteRevision(ctx, namespace, name, version, true, nil, nil); err != nil {
+		if err := b.deleteRevision(ctx, namespace, name, version, true, nil, inventory); err != nil {
 			return err
 		}
 	}
