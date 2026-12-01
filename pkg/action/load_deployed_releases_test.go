@@ -31,10 +31,10 @@ func (s *countingStorager) Delete(ctx context.Context, name string, version int,
 	return nil
 }
 
-func (s *countingStorager) GetRelease(ctx context.Context, name string, version int) (helmrel.Accessor, error) {
-	s.gets = append(s.gets, version)
+func (s *countingStorager) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
+	s.gets = append(s.gets, revision.Version)
 
-	return newTestReleaseAccessorForAction(name, version, helmreleasestatus.StatusDeployed)
+	return &release.RevisionData{Revision: revision, Published: true, Loaded: opts, Resources: &release.RevisionResources{}, State: release.RevisionState{Status: helmreleasestatus.Status(revision.Status)}}, nil
 }
 
 func (s *countingStorager) LatestRevisions(ctx context.Context, opts release.LatestRevisionsOptions) ([]release.Revision, error) {

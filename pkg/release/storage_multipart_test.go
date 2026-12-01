@@ -31,7 +31,7 @@ func TestMultipartAuthoritativeSelectorAndSummary(t *testing.T) {
 	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
 	rls := multipartTestRelease(t, 1)
 	rls.Labels = map[string]string{"team": "a"}
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 	require.NoError(t, err)
 
@@ -40,7 +40,7 @@ func TestMultipartAuthoritativeSelectorAndSummary(t *testing.T) {
 
 	ordinary := newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed)
 	ordinary.Labels = map[string]string{"team": "b", multipartRoleLabel: "part"}
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, ordinary)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
 	require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, ordinary)))
 	s.client.ClearActions()
 	latest, err := s.storage.LatestRevisions(ctx, LatestRevisionsOptions{LabelSelector: "team=a,status=deployed"})
@@ -91,7 +91,7 @@ func TestMultipartFormatBoundary(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls.Version = 1
 			rls.Config = map[string]any{"payload": base64.StdEncoding.EncodeToString(payload[:lower])}
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 			require.NoError(t, err)
 			assert.Len(t, head.Body, multipartObjectLimit)
@@ -104,7 +104,7 @@ func TestMultipartFormatBoundary(t *testing.T) {
 			encoded, err := newStoredObject(testNamespace, rls, storageLabelCreatedAt)
 			require.NoError(t, err)
 			require.Greater(t, len(encoded.Body), multipartObjectLimit)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			_, _, err = s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 2})
 			require.NoError(t, err)
 			original, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
@@ -118,7 +118,7 @@ func TestMultipartLabelsCannotResurrectDeletingHead(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := multipartTestRelease(t, 1)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
 	obj, state, err := s.backend.readMultipartState(ctx, revision)
 	require.NoError(t, err)
@@ -142,7 +142,7 @@ func TestMultipartLargeDescriptionStaysInState(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
 			rls.Info.Description = rls.Config["large"].(string)[:multipartObjectLimit-2000]
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{})
 			require.NoError(t, err)
 			assert.Equal(t, rls.Info.Description, data.State.Description)
@@ -159,7 +159,7 @@ func TestMultipartMetadataPartialCompletionAndRepair(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := multipartTestRelease(t, 1)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	s.client.PrependReactor("update", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		obj := multipartActionObject(t, kubeStorageKindSecret, action)
 		if obj.DataKey == kubeStorageDataKey {
@@ -189,7 +189,7 @@ func TestMultipartOriginAnnotationAloneDoesNotAuthorizeOverwrite(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := multipartTestRelease(t, 1)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 	require.NoError(t, err)
 	trueRelease, err := decodeStoredObject(head)
@@ -203,7 +203,7 @@ func TestMultipartOriginAnnotationAloneDoesNotAuthorizeOverwrite(t *testing.T) {
 	replacement.Labels[multipartStateUIDLabel] = "different-state"
 	replacement.UID, replacement.ResourceVersion = head.UID, head.ResourceVersion
 	require.NoError(t, s.backend.update(ctx, replacement))
-	err = s.storage.UpdateRevisionState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, revisionStateFromRelease(rls), UpdateRevisionStateOptions{})
+	err = updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, revisionStateFromRelease(rls), UpdateRevisionStateOptions{})
 	require.NoError(t, err)
 	observed, err := s.backend.get(ctx, testNamespace, head.Key)
 	require.NoError(t, err)
@@ -225,7 +225,7 @@ func TestMultipartOversizedStateAndReservedLabelsAreNotPublished(t *testing.T) {
 				rls.Labels = map[string]string{multipartRoleLabel: "user"}
 			}
 
-			require.Error(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 
 			for _, action := range s.client.Actions() {
 				assert.NotEqual(t, "create", action.GetVerb())
@@ -286,7 +286,7 @@ func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {
 			require.NoError(t, err)
 			ordinary, err := decodeRelease(encoded)
 			require.NoError(t, err)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
 			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
@@ -357,7 +357,7 @@ func TestMultipartPreparingMetadataCannotReplaceOrdinaryPayload(t *testing.T) {
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	ordinary := newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusDeployed)
 	ordinary.Manifest = "ordinary payload"
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, ordinary)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
 	s.client.PrependReactor("create", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		object := multipartActionObject(t, kubeStorageKindSecret, action)
 		if strings.Contains(object.Key, ".config.") {
@@ -407,7 +407,7 @@ func TestMultipartPublicationFailures(t *testing.T) {
 
 					return false, nil, nil
 				})
-				err := s.storage.Create(ctx, multipartTestAccessor(t, rls))
+				err := createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls))
 				require.Error(t, err)
 
 				revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
@@ -452,7 +452,7 @@ func TestMultipartRequestedGroupsCheckIntegrityWithoutLoadingOthers(t *testing.T
 				ctx := context.Background()
 				s := newTestMultipartStorage(t, kind)
 				rls := multipartTestRelease(t, 1)
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 				revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
 				_, state, err := s.backend.readMultipartState(ctx, revision)
 				require.NoError(t, err)
@@ -505,7 +505,7 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 			rls.Config["exact"] = json.Number("9007199254740993")
 			rls.Chart.Values["exact"] = json.Number("9007199254740993")
 			rls.Chart.Files = []*chartcommon.File{nil, {Name: "patches.yaml", Data: []byte("diffPatches: []\n")}}
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			full, err := s.storage.GetRelease(ctx, rls.Name, 1)
 			require.NoError(t, err)
 			decoded, err := ReleaserToV1Release(full.Releaser())
@@ -551,7 +551,7 @@ func TestMultipartStateUpdateAndUnchangedGroups(t *testing.T) {
 			ctx := context.Background()
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
 			_, before, err := s.backend.readMultipartState(ctx, revision)
 			require.NoError(t, err)
@@ -559,7 +559,7 @@ func TestMultipartStateUpdateAndUnchangedGroups(t *testing.T) {
 
 			next := before.Info
 			next.Status, next.Description, next.LastDeployed = helmreleasecommon.StatusFailed, "failure", time.Now().UTC().Truncate(time.Second)
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revision, next, UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, next, UpdateRevisionStateOptions{}))
 
 			for _, action := range s.client.Actions() {
 				if action.GetVerb() == "get" {
@@ -583,7 +583,7 @@ func TestMultipartStateUpdateAndUnchangedGroups(t *testing.T) {
 			assert.Equal(t, before.Groups["resources"], after.Groups["resources"])
 			assert.Equal(t, before.Groups["archive"], after.Groups["archive"])
 			assert.NotEqual(t, before.Groups["config"].Generation, after.Groups["config"].Generation)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))))
 			parts, err := s.backend.snapshotMultipartParts(ctx, testNamespace, after.Name, after.Revision, nil, nil)
 			require.NoError(t, err)
 
@@ -597,7 +597,7 @@ func TestMultipartStateUpdateAndUnchangedGroups(t *testing.T) {
 			got, err := s.storage.GetRelease(ctx, rls.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rls.Config, got.Config())
-			require.NoError(t, s.storage.Delete(ctx, rls.Name, 1))
+			require.NoError(t, deleteTestRevision(ctx, t, s.storage, rls.Name, 1))
 			parts, err = s.backend.snapshotMultipartParts(ctx, testNamespace, after.Name, after.Revision, nil, nil)
 			require.NoError(t, err)
 			assert.Empty(t, parts)
@@ -609,7 +609,7 @@ func TestMultipartSummaryDiagnosesLostStateAndCopiedStub(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := multipartTestRelease(t, 1)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 	require.NoError(t, err)
 	copied, err := decodeStoredObject(head)
@@ -652,7 +652,7 @@ func TestOrphanMissingPartDoesNotHideOrdinaryRevision(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusDeployed)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	predecessor, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 	require.NoError(t, err)
 	rls = multipartTestRelease(t, 1)

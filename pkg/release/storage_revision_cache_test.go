@@ -23,7 +23,7 @@ func TestCommandStorageDoesNotRetainMultipartGroups(t *testing.T) {
 			rel := multipartTestRelease(t, 1)
 			rel.Config["precise"] = json.Number("9007199254740993")
 			rel.Chart.Files = []*chartcommon.File{{Name: "payload", Data: []byte("unmodified file")}}
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
 			revisions, err := s.storage.Revisions(ctx, rel.Name)
 			require.NoError(t, err)
@@ -36,7 +36,7 @@ func TestCommandStorageDoesNotRetainMultipartGroups(t *testing.T) {
 			first.Resources.Manifest = "caller change"
 			state := revisionStateFromRelease(rel)
 			state.Status = helmstatus.StatusSuperseded
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revision, state, UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, state, UpdateRevisionStateOptions{}))
 			s.client.ClearActions()
 
 			full, err := s.storage.GetRelease(ctx, rel.Name, 1)
@@ -76,7 +76,7 @@ func TestCommandStorageObservesStateOnlyChange(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
 			revisions, err := s.storage.Revisions(ctx, rel.Name)
 			require.NoError(t, err)

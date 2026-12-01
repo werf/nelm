@@ -153,14 +153,14 @@ func TestSQLStorageBackend_AnnotationInsertRollsBack(t *testing.T) {
 func TestSQLStorageBackend_CreateExisting(t *testing.T) {
 	backend, mock := newTestSQLBackend(t)
 
-	acc := newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusPendingInstall)
+	rel := newTestReleaseWithStatus("myrel", 1, helmreleasecommon.StatusPendingInstall)
 
 	mock.ExpectBegin()
 	mock.ExpectExec(`INSERT INTO releases_v1 (key,type,body,name,namespace,version,status,owner,createdAt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`).
 		WillReturnError(&pq.Error{Code: pqerror.UniqueViolation})
 	mock.ExpectRollback()
 
-	require.ErrorIs(t, newReleaseStorage(testNamespace, backend, 0).Create(context.Background(), acc), ErrReleaseExists)
+	require.ErrorIs(t, backend.create(context.Background(), newTestStoredObject(t, rel)), ErrReleaseExists)
 }
 
 func TestSQLStorageBackend_CreateInsertsReleaseAndCustomLabels(t *testing.T) {
@@ -200,14 +200,36 @@ func TestSQLStorageBackend_CreateLegacyWithoutAnnotations(t *testing.T) {
 	require.NoError(t, backend.create(context.Background(), obj))
 }
 
-func TestSQLStorageBackend_CreatePreflightReadsNoAnnotations(t *testing.T) {
+func TestSQLHistoryStopsAfterUnconfirmedCommit(t *testing.T) {
+	ctx := t.Context()
 	backend, mock := newTestSQLBackend(t)
-	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+		WithArgs("helm", testNamespace, "myrel").
+		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}))
+	history, err := BuildHistory(ctx, "myrel", newReleaseStorage(testNamespace, backend, 0))
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`INSERT INTO releases_v1 (key,type,body,name,namespace,version,status,owner,createdAt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(`DELETE FROM nelm_release_annotations_v1 WHERE releaseKey = $1 AND releaseNamespace = $2`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO nelm_release_annotations_v1 (releaseKey,releaseNamespace,key,value,releaseModifiedAt) SELECT r.key,r.namespace,a.key,a.value,COALESCE(r.modifiedAt, 0) FROM releases_v1 r CROSS JOIN unnest($3::text[], $4::text[]) AS a(key,value) WHERE r.key = $1 AND r.namespace = $2`).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit().WillReturnError(assert.AnError)
+
+	err = history.CreateRelease(ctx, newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusPendingInstall))
+	require.ErrorIs(t, err, errUnconfirmedHistoryMutation)
+	require.ErrorIs(t, err, assert.AnError)
+	require.ErrorContains(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, "myrel", 2, helmreleasecommon.StatusPendingUpgrade)), "retry the command")
+	assert.Empty(t, history.Revisions())
+}
+
+func TestSQLStorageBackend_CreateReusesHistory(t *testing.T) {
+	backend, mock := newTestSQLBackend(t)
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
 		WithArgs("helm", testNamespace, "myrel").
 		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
 			AddRow(storageKey("myrel", 1), testNamespace, "myrel", 1, "deployed", "helm", 100, 0))
 
-	require.ErrorIs(t, newReleaseStorage(testNamespace, backend, 1).Create(context.Background(), newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusDeployed)), ErrReleaseExists)
+	require.ErrorIs(t, createTestRevision(t.Context(), t, newReleaseStorage(testNamespace, backend, 1), newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusDeployed)), ErrReleaseExists)
 }
 
 func TestSQLStorageBackend_DeleteMissing(t *testing.T) {

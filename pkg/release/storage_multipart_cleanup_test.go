@@ -33,7 +33,7 @@ func TestDelayedPromotionCleanup(t *testing.T) {
 				rel := newTestReleaseWithStatus("multipart", 1, helmstatus.StatusFailed)
 				rel.Labels = map[string]string{"retired": "old"}
 				rel.Info.Annotations = map[string]string{"audit.example/retired": "old"}
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
 				var delayed *storedObject
 
@@ -68,7 +68,7 @@ func TestDelayedPromotionCleanup(t *testing.T) {
 
 				s.client.ClearActions()
 				s.metadataClient.ClearActions()
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmstatus.StatusDeployed))))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmstatus.StatusDeployed))))
 
 				stateReads := 0
 				for _, a := range s.client.Actions() {
@@ -79,11 +79,14 @@ func TestDelayedPromotionCleanup(t *testing.T) {
 					}
 				}
 
+				headReads := 0
 				for _, a := range s.metadataClient.Actions() {
-					if a.GetVerb() == "get" {
-						require.NotEqual(t, headKey, a.(k8stesting.GetAction).GetName())
+					if a.GetVerb() == "get" && a.(k8stesting.GetAction).GetName() == headKey {
+						headReads++
 					}
 				}
+
+				require.Equal(t, 1, headReads, "orphan cleanup checks the predecessor after a delayed promotion")
 
 				if outcome == "missing" {
 					require.Zero(t, stateReads)
@@ -112,8 +115,8 @@ func TestMultipartCleanupFencesAnUncertainPublication(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, multipartTestRelease(t, 2))))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 2))))
 
 			var delayed *storedObject
 
@@ -132,14 +135,14 @@ func TestMultipartCleanupFencesAnUncertainPublication(t *testing.T) {
 			before, err := s.storage.GetRelease(ctx, rel.Name, 1)
 			require.NoError(t, err)
 			s.client.ClearActions()
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 3, helmstatus.StatusDeployed))))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 3, helmstatus.StatusDeployed))))
 			assert.Equal(t, 1, countActions(s.client.Actions(), "update"))
 			require.True(t, apierrors.IsConflict(s.backend.update(ctx, delayed)))
 			after, err := s.storage.GetRelease(ctx, rel.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, before.Config(), after.Config())
 			s.client.ClearActions()
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 4, helmstatus.StatusDeployed))))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 4, helmstatus.StatusDeployed))))
 			assert.Zero(t, countActions(s.client.Actions(), "update"))
 		})
 	}
@@ -151,7 +154,7 @@ func TestMultipartCleanupFencesDelayedStatusWrite(t *testing.T) {
 			ctx := t.Context()
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			history, err := BuildHistory(ctx, rel.Name, s.storage)
 			require.NoError(t, err)
 
@@ -177,7 +180,7 @@ func TestMultipartCleanupFencesDelayedStatusWrite(t *testing.T) {
 
 			rel.Config = map[string]any{"new": true}
 			require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, rel)))
-			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
 
 			key := multipartPartName(before.decoded, "config", before.decoded.Groups["config"].Generation, 0)
 			_, err = s.backend.getObjectMetadata(ctx, testNamespace, key)
@@ -197,10 +200,10 @@ func TestMultipartCreateDoesNotReadStateForCleanGenerations(t *testing.T) {
 			ctx := t.Context()
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			s.client.ClearActions()
 
-			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
 
 			for _, action := range s.client.Actions() {
 				if get, ok := action.(k8stesting.GetAction); ok {
@@ -217,7 +220,7 @@ func TestMultipartCleanupPreservesLinkedStateWithBackupHead(t *testing.T) {
 			ctx := t.Context()
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
 			require.NoError(t, err)
 
@@ -241,7 +244,7 @@ func TestMultipartCleanupPreservesLinkedStateWithBackupHead(t *testing.T) {
 				assert.Equal(t, stateObj.UID, storedState.UID)
 			}
 
-			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, rel.Name, 2, helmstatus.StatusPendingUpgrade)))
 			loaded, err := s.storage.GetRelease(ctx, rel.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rel.Config, loaded.Config())
@@ -255,9 +258,9 @@ func TestMultipartCreateSharesCleanupInventory(t *testing.T) {
 			ctx := t.Context()
 			s := newTestMultipartStorage(t, kind)
 			name := multipartTestRelease(t, 2).Name
-			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, name, 1, helmstatus.StatusSuperseded)))
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, multipartTestRelease(t, 2))))
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, multipartTestRelease(t, 3))))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 1, helmstatus.StatusSuperseded)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 2))))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 3))))
 			require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(name, 3)))
 
 			const staleKey = "nelm.release.v1.multipart.v2.config.stale.part-0"
@@ -268,7 +271,7 @@ func TestMultipartCreateSharesCleanupInventory(t *testing.T) {
 
 			s.storage.historyLimit = 2
 			s.metadataClient.ClearActions()
-			require.NoError(t, s.storage.Create(ctx, newTestReleaseAccessor(t, name, 4, helmstatus.StatusPendingUpgrade)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 4, helmstatus.StatusPendingUpgrade)))
 			assert.Equal(t, 3, countActions(s.metadataClient.Actions(), "list"), "two history lists and one shared cleanup inventory")
 
 			for _, key := range []string{storageKey(name, 1), staleKey, multipartStateName(name, 3)} {
@@ -292,7 +295,7 @@ func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 				var heads []*storedObject
 				for version := 1; version <= 2; version++ {
 					rel := multipartTestRelease(t, version)
-					require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+					require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 					head, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rel.Name, version))
 					require.NoError(t, err)
 
@@ -381,7 +384,7 @@ func TestMultipartConfigDiagnosticsAndReadErrors(t *testing.T) {
 			rel := multipartTestRelease(t, 1)
 			literal := strings.Repeat("7319", 100)
 			rel.Config["private"] = json.Number(literal)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			data, err := s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
 			require.NoError(t, err)
 			require.Equal(t, json.Number(literal), data.Config["private"])
@@ -437,18 +440,21 @@ func TestMultipartCreateRejectsGuardBeforeCleanup(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
 			require.NoError(t, err)
 			guard, err := decodeStoredObject(head)
 			require.NoError(t, err)
 			require.NoError(t, s.backend.delete(ctx, testNamespace, head.Key))
 
+			history, err := BuildHistory(ctx, rel.Name, s.storage)
+			require.NoError(t, err)
+
 			guard.Version++
 			s.storage.historyLimit = 1
 			s.client.ClearActions()
 			s.metadataClient.ClearActions()
-			require.ErrorContains(t, s.storage.Create(ctx, multipartTestAccessor(t, guard)), "diagnostic multipart stub")
+			require.ErrorContains(t, history.CreateRelease(ctx, multipartTestAccessor(t, guard)), "diagnostic multipart stub")
 			assert.Empty(t, s.client.Actions())
 			assert.Empty(t, s.metadataClient.Actions())
 		})
@@ -461,13 +467,13 @@ func TestMultipartReaderOfCollectedGeneration(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			old, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
 			require.NoError(t, err)
 
 			rel.Config = map[string]any{"updated": true}
 			require.NoError(t, s.storage.Update(ctx, multipartTestAccessor(t, rel)))
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmstatus.StatusDeployed))))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmstatus.StatusDeployed))))
 			_, err = s.backend.loadMultipartData(ctx, old, state, LoadRevisionOptions{Config: true})
 			require.ErrorContains(t, err, "retry the read")
 			require.NotErrorIs(t, err, ErrReleaseUndecodable)
@@ -487,7 +493,7 @@ func TestMultipartRescueRetainsSourceThroughReservationFailure(t *testing.T) {
 					s := newTestMultipartStorage(t, kind)
 
 					source := multipartTestRelease(t, 2)
-					require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, source)))
+					require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, source)))
 					obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(source))
 					require.NoError(t, err)
 
@@ -557,7 +563,7 @@ func TestMultipartRescueRetainsSourceThroughReservationFailure(t *testing.T) {
 						}
 					}
 
-					require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(source.Name, 6, helmstatus.StatusDeployed))))
+					require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(source.Name, 6, helmstatus.StatusDeployed))))
 					_, err = s.backend.getObjectMetadata(ctx, testNamespace, obj.Key)
 					require.ErrorIs(t, err, ErrReleaseNotFound)
 				})
@@ -573,7 +579,7 @@ func TestMultipartStubMetadataAfterInterruptedSync(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
 			rel.Labels = map[string]string{"retired": "yes"}
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
 			require.NoError(t, err)
 
@@ -594,7 +600,7 @@ func TestMultipartStubMetadataAfterInterruptedSync(t *testing.T) {
 			s.client.ReactionChain = s.client.ReactionChain[1:]
 			state := revisionStateFromRelease(rel)
 			state.Status = helmstatus.StatusSuperseded
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rel), state, UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state, UpdateRevisionStateOptions{}))
 			got, err := s.backend.get(ctx, testNamespace, head.Key)
 			require.NoError(t, err)
 			assert.NotContains(t, got.Labels, "retired")
@@ -613,7 +619,7 @@ func TestMultipartUninstallFinalizesHeadlessObjects(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			for version := 1; version <= 3; version++ {
 				rel := multipartTestRelease(t, version)
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			}
 
 			for version := 1; version <= 3; version++ {
@@ -749,8 +755,8 @@ func TestPhysicallyDeletingRevision(t *testing.T) {
 			t.Run(string(kind)+"/"+key, func(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 				rel := multipartTestRelease(t, 1)
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmstatus.StatusDeployed))))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmstatus.StatusDeployed))))
 				obj, err := s.backend.get(ctx, testNamespace, key)
 				require.NoError(t, err)
 
@@ -767,7 +773,7 @@ func TestPhysicallyDeletingRevision(t *testing.T) {
 				require.Equal(t, 2, latest.Version())
 				require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(rel.Name, 2)))
 				putTestCopiedMultipartHead(t, s, rel.Name, 1, 2)
-				result, err := s.storage.CheckMutation(ctx, rel.Name, CheckMutationOptions{ReleaseLocked: true})
+				result, err := checkTestMutation(ctx, t, s.storage, rel.Name, CheckMutationOptions{ReleaseLocked: true})
 				require.NoError(t, err)
 				require.Zero(t, result.IgnoredRevision)
 			})
@@ -781,7 +787,7 @@ func TestPreparingMultipartCannotAuthorizeTailCleanup(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
 			require.NoError(t, err)
 
@@ -790,7 +796,7 @@ func TestPreparingMultipartCannotAuthorizeTailCleanup(t *testing.T) {
 			require.NoError(t, err)
 			putTestCopiedMultipartHead(t, s, rel.Name, 1, 2)
 			s.client.ClearActions()
-			result, err := s.storage.CheckMutation(ctx, rel.Name, CheckMutationOptions{ReleaseLocked: true})
+			result, err := checkTestMutation(ctx, t, s.storage, rel.Name, CheckMutationOptions{ReleaseLocked: true})
 			require.NoError(t, err)
 			assert.Zero(t, result.IgnoredRevision)
 			assert.Empty(t, s.client.Actions())
@@ -804,7 +810,7 @@ func TestSupersededRollbackRequiresEvidenceInMiddleRevision(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 2)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			terminal := newTestStoredObject(t, newTestReleaseWithStatus(rel.Name, 4, helmstatus.StatusFailed))
 			terminal.Annotations = nil
 			require.NoError(t, s.backend.create(ctx, terminal))
@@ -826,7 +832,7 @@ func TestSupersededRollbackRequiresEvidenceInMiddleRevision(t *testing.T) {
 				require.NoError(t, s.backend.create(ctx, head))
 				s.client.ClearActions()
 
-				_, err := s.storage.CheckMutation(ctx, rel.Name, CheckMutationOptions{ReadOnly: true})
+				_, err := checkTestMutation(ctx, t, s.storage, rel.Name, CheckMutationOptions{ReadOnly: true})
 				if tc.want {
 					require.ErrorContains(t, err, "explicitly to revision 2")
 				} else {
@@ -847,7 +853,7 @@ func TestCommandStorageReusesMultipartState(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
 			history, err := BuildHistory(ctx, rel.Name, s.storage)
 			require.NoError(t, err)

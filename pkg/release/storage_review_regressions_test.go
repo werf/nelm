@@ -38,7 +38,7 @@ func TestArchiveProjectionDoesNotExposeUnrequestedDefaults(t *testing.T) {
 					rls.Config = nil
 				}
 
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 				data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{Archive: true})
 				require.NoError(t, err)
 				require.NotNil(t, data.Archive)
@@ -60,7 +60,7 @@ func TestForeignNelmObjectsDoNotBreakReleaseListings(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 
 			for key, labels := range map[string]map[string]string{
 				"nelm.release.v1.backup": {storageLabelOwner: multipartOwner, multipartRoleLabel: "state", storageLabelName: rls.Name},
@@ -114,7 +114,7 @@ func TestInvalidLabelsPreserveHistoryBeforeCreate(t *testing.T) {
 
 			rls := newTestReleaseWithStatus("app", 3, helmreleasecommon.StatusPendingUpgrade)
 			rls.Labels = map[string]string{"team": "invalid/value"}
-			createErr := s.storage.Create(ctx, multipartTestAccessor(t, rls))
+			createErr := createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls))
 			require.Error(t, createErr)
 
 			for _, action := range s.client.Actions() {
@@ -137,7 +137,7 @@ func TestMalformedMultipartStateStillBreaksListing(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			state, _, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
 			require.NoError(t, err)
 			delete(state.Labels, multipartRoleLabel)
@@ -160,7 +160,7 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 			t.Run(string(kind)+"/"+target, func(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 				rls := multipartTestRelease(t, 1)
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 				stateObject, state, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
 				require.NoError(t, err)
 
@@ -262,7 +262,7 @@ func TestMultipartEmptyFieldsMatchOrdinaryCodec(t *testing.T) {
 				require.NoError(t, err)
 				ordinary, err := decodeRelease(body)
 				require.NoError(t, err)
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 				full, err := s.storage.GetRelease(ctx, rls.Name, 1)
 				require.NoError(t, err)
 
@@ -286,7 +286,7 @@ func TestMultipartStubDescriptionIsDiagnostic(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
 			rls.Info.Description = "native deployment description"
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 			require.NoError(t, err)
 			stub, err := decodeStoredObject(head)
@@ -307,7 +307,7 @@ func TestOrdinaryStorageReadsExactNumbers(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
 			rls.Config = map[string]any{"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), "3"}}
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 
 			ordinary, err := s.storage.GetRelease(ctx, rls.Name, rls.Version)
 			require.NoError(t, err)
@@ -338,7 +338,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 
 			state := revisionStateFromRelease(rls)
 			state.Status = helmreleasecommon.StatusFailed
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rls), state, UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rls), state, UpdateRevisionStateOptions{}))
 			obj, err := s.backend.get(ctx, testNamespace, obj.Key)
 			require.NoError(t, err)
 
@@ -354,7 +354,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 			obj.Body = encodeHelmRelease(t, rls)
 			obj.Annotations = map[string]string{"team": "other"}
 			require.NoError(t, s.backend.create(ctx, obj))
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revisionFromRelease(rls), revisionStateFromRelease(rls), UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rls), revisionStateFromRelease(rls), UpdateRevisionStateOptions{}))
 			got, err := s.storage.LoadRevisionSummary(ctx, revisionFromRelease(rls))
 			require.NoError(t, err)
 			assert.Equal(t, "legacy", got.Annotations["team"])
@@ -362,7 +362,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 		t.Run(string(kind)+"/stub", func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 			require.NoError(t, err)
 			stub, err := decodeStoredObject(head)
@@ -375,7 +375,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 		t.Run(string(kind)+"/foreign", func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			obj := newTestStoredObject(t, rls)
 			obj.Key = "app-settings"
 			obj.Labels[storageLabelVersion] = "1.2.3"
@@ -388,7 +388,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
 			rls.Info.Resources = map[string][]runtime.Object{"Secret": {&unstructured.Unstructured{Object: map[string]any{"data": map[string]any{"key": "synthetic-private-value"}}}}}
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			_, err := s.storage.GetRelease(ctx, rls.Name, 1)
 			require.ErrorContains(t, err, "archive")
 			assert.NotContains(t, err.Error(), "synthetic-private-value")
@@ -402,7 +402,7 @@ func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 1, helmreleasecommon.StatusDeployed))))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 1, helmreleasecommon.StatusDeployed))))
 			s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 				obj := multipartActionObject(t, kind, action)
 				if obj.DataKey == multipartChunkKey {
@@ -416,7 +416,7 @@ func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T
 			s.client.PrependReactor("delete", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, action.(k8stesting.DeleteAction).GetName(), assert.AnError)
 			})
-			require.Error(t, s.storage.Delete(ctx, rls.Name, 1))
+			require.Error(t, deleteTestRevision(ctx, t, s.storage, rls.Name, 1))
 			history, err := BuildHistory(ctx, rls.Name, s.storage)
 			require.NoError(t, err)
 			data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})

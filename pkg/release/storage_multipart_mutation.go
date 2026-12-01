@@ -39,6 +39,11 @@ func (s *releaseStorage) FinalizeUninstall(ctx context.Context, name string) err
 }
 
 func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error {
+	metadata := opts.snapshot
+	if err := metadata.require(revision.Name); err != nil {
+		return err
+	}
+
 	if opts.Release != nil {
 		if opts.Release.Name() != revision.Name || opts.Release.Namespace() != revision.Namespace || opts.Release.Version() != revision.Version {
 			return errors.New("release identity differs from selected revision")
@@ -61,11 +66,6 @@ func (s *releaseStorage) UpdateRevisionState(ctx context.Context, revision Revis
 
 	if !opts.DeployedAt.IsZero() {
 		state.FirstDeployed, state.LastDeployed = opts.DeployedAt, opts.DeployedAt
-	}
-
-	metadata := opts.snapshot
-	if metadata == nil || !metadata.loaded {
-		return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{state: &state, full: opts.FullRelease}, nil)
 	}
 
 	err := s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{state: &state, full: opts.FullRelease}, metadata)
@@ -433,15 +433,14 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *h
 		key := storageKey(revision.Name, revision.Version)
 
 		head, _ := metadata.revisionObjects(obj.Namespace, revision.Version)
-		if metadata.loaded {
-			current, err := b.getObjectMetadata(ctx, obj.Namespace, key)
-			if err != nil && !errors.Is(err, ErrReleaseNotFound) {
-				return err
-			}
 
-			if !sameHistoryObject(current, head) {
-				return fmt.Errorf("head %q changed since the history was read; retry the command", key)
-			}
+		current, err := b.getObjectMetadata(ctx, obj.Namespace, key)
+		if err != nil && !errors.Is(err, ErrReleaseNotFound) {
+			return err
+		}
+
+		if !sameHistoryObject(current, head) {
+			return fmt.Errorf("head %q changed since the history was read; retry the command", key)
 		}
 
 		if head != nil {
@@ -624,7 +623,7 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		}
 	}
 
-	if update.full != nil && entry != nil && entry.ordinaryObserved && !entry.ordinaryPayloadChanged && !entry.revision.Multipart {
+	if kubernetes && update.full != nil && entry != nil && entry.ordinaryObserved && !entry.ordinaryPayloadChanged && !entry.revision.Multipart {
 		if update.full.Name() != revision.Name || update.full.Namespace() != revision.Namespace || update.full.Version() != revision.Version {
 			return errors.New("full release identity differs from selected revision")
 		}

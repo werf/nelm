@@ -17,11 +17,11 @@ func TestMultipartCreateDoesNotRewriteExistingRevisions(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := multipartTestRelease(t, 1)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	before, _, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
 	require.NoError(t, err)
 
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))))
 	after, _, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
 	require.NoError(t, err)
 	assert.Equal(t, before.Body, after.Body)
@@ -32,7 +32,7 @@ func TestMultipartCreateWritesFinalHeadOnce(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
 	rls := multipartTestRelease(t, 1)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 
 	assert.Zero(t, countActions(s.client.Actions(), "get"), "publication must create the head without probing again")
 
@@ -76,11 +76,11 @@ func TestMultipartInvalidCreatePreservesHistory(t *testing.T) {
 	s.storage.historyLimit = 2
 	rls := multipartTestRelease(t, 1)
 	rls.Info.Status = helmreleasecommon.StatusSuperseded
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))))
 	rls.Version = 3
 	rls.Labels = map[string]string{multipartRoleLabel: "user-label"}
-	require.Error(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	_, err := s.storage.GetRelease(ctx, rls.Name, 1)
 	require.NoError(t, err, "invalid input must be rejected before pruning")
 }
@@ -89,7 +89,7 @@ func TestMultipartMissingPartIsNotMissingRevision(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := multipartTestRelease(t, 1)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	_, state, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
 	require.NoError(t, err)
 
@@ -106,7 +106,7 @@ func TestMultipartPreparingPromotionKeepsPredecessorMetadata(t *testing.T) {
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	s.storage.historyLimit = 1
 	ordinary := newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusDeployed)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, ordinary)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
 	s.client.PrependReactor("create", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		obj := multipartActionObject(t, kubeStorageKindSecret, action)
 		if obj.DataKey == multipartChunkKey {
@@ -126,7 +126,7 @@ func TestMultipartPreparingPromotionKeepsPredecessorMetadata(t *testing.T) {
 	require.Len(t, revisions, 1)
 	assert.Equal(t, "deployed", revisions[0].Status)
 	assert.Empty(t, s.client.Actions(), "promotion metadata must not load either body")
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(ordinary.Name, 2, helmreleasecommon.StatusPendingUpgrade))))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(ordinary.Name, 2, helmreleasecommon.StatusPendingUpgrade))))
 	previous, err := s.storage.GetRelease(ctx, ordinary.Name, 1)
 	require.NoError(t, err, "the last deployed predecessor must survive pruning")
 	assert.Equal(t, "deployed", previous.Status())
@@ -138,7 +138,7 @@ func TestMultipartRevisionMetadataNeverLoadsBodies(t *testing.T) {
 			ctx := context.Background()
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			s.client.ClearActions()
 
 			revisions, err := s.storage.Revisions(ctx, rls.Name)
@@ -158,7 +158,7 @@ func TestMultipartUnfinishedPromotionAllowsOrdinaryUpdate(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	ordinary := newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusDeployed)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, ordinary)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
 	s.client.PrependReactor("update", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		if multipartActionObject(t, kubeStorageKindSecret, action).DataKey == multipartStateKey {
 			return true, nil, apierrors.NewTimeoutError("publication outcome unknown", 1)

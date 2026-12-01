@@ -14,33 +14,18 @@ import (
 )
 
 func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts CheckMutationOptions) (CheckMutationResult, error) {
+	var result CheckMutationResult
+
 	metadata := opts.snapshot
-	if metadata != nil {
-		metadata.readOnly = opts.ReadOnly
-		if !metadata.loaded {
-			metadata = nil
-		}
+	if err := metadata.require(name); err != nil {
+		return result, err
 	}
 
-	return s.checkMutation(ctx, name, opts, metadata)
-}
-
-func (s *releaseStorage) checkMutation(ctx context.Context, name string, opts CheckMutationOptions, metadata *historyMetadata) (CheckMutationResult, error) {
-	var result CheckMutationResult
+	metadata.readOnly = opts.ReadOnly
 
 	b, ok := s.backend.(*kubeStorageBackend)
 	if !ok {
 		return result, nil
-	}
-
-	if metadata == nil {
-		objects, orphans, err := s.revisionSnapshot(ctx, name, true)
-		if err != nil {
-			return result, err
-		}
-
-		metadata = &historyMetadata{name: name}
-		metadata.setObjects(objects, orphans)
 	}
 
 	sources := map[int]*storedObject{}

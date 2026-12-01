@@ -60,7 +60,7 @@ func TestReleaseStorage_KubeAndMemoryAnnotationsReplaceAndPreserve(t *testing.T)
 					rls := releaseCase.newRelease(map[string]string{"team": "old", "remove": "yes"})
 					inputAccessor, err := helmrel.NewAccessor(rls)
 					require.NoError(t, err)
-					require.NoError(t, storage.Create(ctx, inputAccessor))
+					require.NoError(t, createTestRevision(ctx, t, storage, inputAccessor))
 					assert.Equal(t, map[string]string{"team": "old", "remove": "yes"}, inputAccessor.Annotations())
 
 					stored, err := backend.get(ctx, "ns", storageKey("app", 1))
@@ -161,7 +161,7 @@ func TestReleaseStorage_KubeOlderWriterPreservesBodyAnnotations(t *testing.T) {
 			rls.Info.Annotations = map[string]string{"team": "platform"}
 			accessor, err := helmrel.NewAccessor(rls)
 			require.NoError(t, err)
-			require.NoError(t, s.storage.Create(ctx, accessor))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, accessor))
 
 			expected := map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "team": "platform"}
 
@@ -235,7 +235,7 @@ func TestReleaseStorage_KubeValidatesBeforePruningOrUpdating(t *testing.T) {
 					accessor, err := helmrel.NewAccessor(next)
 					require.NoError(t, err)
 					s.client.ClearActions()
-					require.Error(t, s.storage.Create(context.Background(), accessor))
+					require.Error(t, createTestRevision(context.Background(), t, s.storage, accessor))
 					assert.Empty(t, s.client.Actions())
 					_, err = s.backend.get(context.Background(), "ns", storageKey("app", 1))
 					require.NoError(t, err)

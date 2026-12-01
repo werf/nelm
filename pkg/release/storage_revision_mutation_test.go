@@ -29,7 +29,7 @@ func TestOrdinaryMetadataUpdatePreservesProvenance(t *testing.T) {
 
 			state := revisionStateFromRelease(rls)
 			state.Status = helmreleasecommon.StatusSuperseded
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state, UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state, UpdateRevisionStateOptions{}))
 			head, err := s.backend.get(ctx, testNamespace, obj.Key)
 			require.NoError(t, err)
 			assert.NotContains(t, head.Annotations, storageAnnotationReleaseVersion)
@@ -49,7 +49,7 @@ func TestOrdinaryStateUpdatePromotesWithoutReclassifying(t *testing.T) {
 			ordinary, err := newStoredObject(testNamespace, rls, storageLabelCreatedAt)
 			require.NoError(t, err)
 			require.Less(t, len(ordinary.Body), multipartObjectLimit)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			rls.Info.Description = payload[900000:1150000]
 			grown, err := newStoredObject(testNamespace, rls, storageLabelModifiedAt)
 			require.NoError(t, err)
@@ -57,7 +57,7 @@ func TestOrdinaryStateUpdatePromotesWithoutReclassifying(t *testing.T) {
 			s.client.ClearActions()
 
 			revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, revision, revisionStateFromRelease(rls), UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, revisionStateFromRelease(rls), UpdateRevisionStateOptions{}))
 
 			stateReads := 0
 			for _, action := range s.client.Actions() {
@@ -85,12 +85,12 @@ func TestOrdinaryStateUpdateReusesReadObjects(t *testing.T) {
 			rls := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
 			rls.Manifest = "saved manifest"
 			rls.Config = map[string]any{"saved": "value"}
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			s.client.ClearActions()
 
 			state := revisionStateFromRelease(rls)
 			state.Status = helmreleasecommon.StatusFailed
-			require.NoError(t, s.storage.UpdateRevisionState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state, UpdateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state, UpdateRevisionStateOptions{}))
 
 			var stateReads, headReads int
 			for _, action := range s.client.Actions() {
@@ -164,7 +164,7 @@ func TestRevisionMetadataPublicationPartialCompletion(t *testing.T) {
 			t.Run(string(kind)+"/"+operation, func(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 				rls := multipartTestRelease(t, 1)
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 				revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
 				before, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 				require.NoError(t, err)
@@ -175,7 +175,7 @@ func TestRevisionMetadataPublicationPartialCompletion(t *testing.T) {
 						state := revisionStateFromRelease(rls)
 						state.Status = helmreleasecommon.StatusFailed
 
-						return s.storage.UpdateRevisionState(ctx, revision, state, UpdateRevisionStateOptions{})
+						return updateTestRevisionState(ctx, t, s.storage, revision, state, UpdateRevisionStateOptions{})
 					case "labels":
 						return s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "new"})
 					default:
@@ -240,12 +240,12 @@ func TestRevisionMetadataRejectsNamespaceMismatch(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	s.client.ClearActions()
 
 	revision := Revision{Name: rls.Name, Namespace: "another-namespace", Version: 1}
 	state := revisionStateFromRelease(rls)
 	state.Status = helmreleasecommon.StatusFailed
-	require.Error(t, s.storage.UpdateRevisionState(ctx, revision, state, UpdateRevisionStateOptions{}))
+	require.Error(t, updateTestRevisionState(ctx, t, s.storage, revision, state, UpdateRevisionStateOptions{}))
 	assert.Empty(t, s.client.Actions())
 }

@@ -22,7 +22,6 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
-	"github.com/werf/nelm/v2/pkg/util"
 )
 
 const (
@@ -121,23 +120,24 @@ type ReleaseStorageHistoryOptions struct {
 
 func (s *releaseStorage) Create(ctx context.Context, rel helmrel.Accessor, opts ...ReleaseStorageHistoryOptions) error {
 	metadata := lo.FirstOrEmpty(opts).snapshot
-	if metadata != nil && metadata.loaded && metadata.name == rel.Name() {
-		err := s.create(ctx, rel, metadata)
-		metadata.recordUnconfirmedMutation(err)
-
+	if err := metadata.require(rel.Name()); err != nil {
 		return err
 	}
 
-	return s.create(ctx, rel, nil)
+	err := s.create(ctx, rel, metadata)
+	metadata.recordUnconfirmedMutation(err)
+
+	return err
 }
 
 func (s *releaseStorage) Delete(ctx context.Context, name string, version int, opts ...ReleaseStorageHistoryOptions) error {
 	metadata := lo.FirstOrEmpty(opts).snapshot
-	if metadata == nil || !metadata.loaded || metadata.name != name {
-		return s.deleteRevision(ctx, name, version, nil, nil)
+	if err := metadata.require(name); err != nil {
+		return err
 	}
 
 	if err := s.deleteRevision(ctx, name, version, metadata, nil); err != nil {
+		metadata.recordUnconfirmedMutation(err)
 		return err
 	}
 
@@ -435,10 +435,8 @@ func (s *releaseStorage) Revisions(ctx context.Context, name string, opts ...Rel
 	revisions, err := objectRevisions(ctx, objects, true, true)
 	if err == nil {
 		if metadata := lo.FirstOrEmpty(opts).snapshot; metadata != nil && metadata.name == name {
-			if _, kube := s.backend.(*kubeStorageBackend); kube {
-				metadata.setObjects(objects, orphans)
-				metadata.loaded = true
-			}
+			metadata.setObjects(objects, orphans)
+			metadata.loaded = true
 		}
 	}
 
@@ -567,40 +565,22 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		return errors.New("release name is required")
 	}
 
-	if metadata == nil {
-		metadata = &historyMetadata{name: rls.Name}
-		if kubeBackend || s.historyLimit > 0 {
-			var objects, orphans []*storedObject
-
-			objects, orphans, err = s.revisionSnapshot(ctx, rls.Name, false)
-			if err != nil {
-				return err
-			}
-
-			if _, err := objectRevisions(ctx, objects, false, true); err != nil {
-				return err
-			}
-
-			metadata.setObjects(objects, orphans)
-		}
-	}
-
-	revisions, err := objectRevisions(ctx, metadata.objects(), false, true)
-	if err != nil {
+	if err := metadata.snapshotError(); err != nil {
 		return err
 	}
 
+	if entry := metadata.entry(rls.Version); entry != nil && entry.visible {
+		return ErrReleaseExists
+	}
+
+	revisions := metadata.revisions()
 	for _, revision := range revisions {
 		if revision.Deleting {
 			return deletingRevisionError(revision)
 		}
-
-		if revision.Version == rls.Version {
-			return ErrReleaseExists
-		}
 	}
 
-	if kubeBackend && write == nil && metadata.loaded &&
+	if kubeBackend && write == nil &&
 		(s.historyLimit > 0 && len(revisions) >= s.historyLimit || len(metadata.orphans()) > 0 || slices.ContainsFunc(metadata.objects(), func(obj *storedObject) bool { return obj.head != nil })) {
 		if _, err := backend.getObjectMetadata(ctx, namespace, obj.Key); err == nil {
 			return ErrReleaseExists
@@ -774,22 +754,15 @@ func (s *releaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 		toDelete = append(toDelete, revision)
 	}
 
-	errs := &util.MultiError{}
 	for _, revision := range toDelete {
 		if err := s.deleteRevision(ctx, metadata.name, revision.Version, metadata, inventory); err != nil && !errors.Is(err, ErrReleaseNotFound) {
-			if metadata.loaded {
-				return err
-			}
-
-			errs.Add(err)
-
-			continue
+			return err
 		}
 
 		metadata.deleteRevision(revision.Namespace, revision.Version)
 	}
 
-	return errs.OrNilIfNoErrs()
+	return nil
 }
 
 func (s *releaseStorage) requireNamespace() (string, error) {

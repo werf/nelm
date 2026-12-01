@@ -23,14 +23,14 @@ func TestDeletingRevisionOnlyAffectsSelectedResults(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
 			rls.Labels = map[string]string{"team": "blue"}
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			newer := newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed)
 			newer.Labels = map[string]string{"team": "red"}
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newer)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newer)))
 
 			other := newTestReleaseWithStatus("healthy", 1, helmreleasecommon.StatusDeployed)
 			other.Labels = map[string]string{"team": "red"}
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, other)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, other)))
 			obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
 			require.NoError(t, err)
 
@@ -75,7 +75,7 @@ func TestHelmPendingRollbackCleanup(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/copied-%t", kind, copied), func(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 				rls := multipartTestRelease(t, 1)
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 				state, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
 				require.NoError(t, err)
 
@@ -141,7 +141,7 @@ func TestHelmRollbackHistory(t *testing.T) {
 			t.Run(string(kind)+"/"+test.name, func(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 				rls := multipartTestRelease(t, 1)
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 
 				if test.copied {
 					putTestCopiedMultipartHead(t, s, rls.Name, 1, test.pending)
@@ -167,7 +167,7 @@ func TestHelmRollbackHistory(t *testing.T) {
 				require.NoError(t, s.backend.create(ctx, terminal))
 
 				if test.closed {
-					require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 4, helmreleasecommon.StatusDeployed))))
+					require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 4, helmreleasecommon.StatusDeployed))))
 				}
 
 				if test.orphan {
@@ -209,7 +209,7 @@ func TestHelmUninstallUsesLinkedState(t *testing.T) {
 			ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&output, &output))
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 			require.NoError(t, err)
 
@@ -235,7 +235,7 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
 			rev := revisionFromRelease(rls)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			obj, state, err := s.backend.readMultipartState(ctx, rev)
 			require.NoError(t, err)
 
@@ -282,7 +282,7 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 			revs, err = s.storage.Revisions(ctx, rls.Name)
 			require.NoError(t, err)
 			assert.Empty(t, revs)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 		})
 	}
 }
@@ -308,7 +308,7 @@ func TestMultipartOrphanCleanup(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 				s.storage.historyLimit = limit
 				rls := multipartTestRelease(t, 1)
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 				state, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
 				require.NoError(t, err)
 				head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
@@ -335,11 +335,11 @@ func TestMultipartOrphanCleanup(t *testing.T) {
 
 				s.client.PrependReactor("delete", s.backend.gvr().Resource, func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, assert.AnError })
 				s.client.ClearActions()
-				require.Error(t, s.storage.Create(ctx, next))
+				require.Error(t, createTestRevision(ctx, t, s.storage, next))
 				assert.Zero(t, countActions(s.client.Actions(), "create"))
 				s.client.ReactionChain = s.client.ReactionChain[1:]
 				s.client.ClearActions()
-				require.NoError(t, s.storage.Create(ctx, next))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, next))
 
 				var deletes []string
 				for _, a := range s.client.Actions() {
@@ -369,7 +369,7 @@ func TestMultipartSummaryAPIErrors(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 
 			for _, key := range []string{multipartStateName(rls.Name, 1), storageKey(rls.Name, 1)} {
 				client := &s.client.Fake
@@ -423,7 +423,7 @@ func TestReservationAdmissionMetadataSurvivesPublication(t *testing.T) {
 			})
 
 			rls := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			obj, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
 			require.NoError(t, err)
 			assert.Equal(t, "create-only", obj.Annotations["example.org/audit-id"])
@@ -438,7 +438,7 @@ func TestStorageWrapperKeepsHelmMarkers(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			head := newTestStoredObject(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusPendingRollback))
 			head.Annotations = map[string]string{storageAnnotationReleaseVersion: "v2"}
 			require.NoError(t, s.backend.create(ctx, head))

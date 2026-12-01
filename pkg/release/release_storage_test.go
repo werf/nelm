@@ -84,7 +84,7 @@ func TestReleaseStorage_CreateAndUpdateWriteHelmFormat(t *testing.T) {
 
 			acc, err := helmrel.NewAccessor(rls)
 			require.NoError(t, err)
-			require.NoError(t, s.storage.Create(ctx, acc))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, acc))
 
 			created, err := s.backend.get(ctx, testNamespace, "sh.helm.release.v1.myrel.v1")
 			require.NoError(t, err)
@@ -140,7 +140,7 @@ func TestReleaseStorage_CreateAndUpdateWriteHelmFormat(t *testing.T) {
 func TestReleaseStorage_CreateExistingRevision(t *testing.T) {
 	s := newMemoryReleaseStorage(t, newTestReleaseWithStatus("myrel", 1, helmreleasecommon.StatusDeployed))
 
-	err := s.Create(context.Background(), newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusDeployed))
+	err := createTestRevision(context.Background(), t, s, newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusDeployed))
 	require.ErrorIs(t, err, ErrReleaseExists)
 }
 
@@ -154,7 +154,7 @@ func TestReleaseStorage_CreatePrunesAfterHeadClassification(t *testing.T) {
 	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 4, helmreleasecommon.StatusDeployed))
 
 	s.client.ClearActions()
-	require.NoError(t, s.storage.Create(context.Background(), newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade)))
+	require.NoError(t, createTestRevision(context.Background(), t, s.storage, newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade)))
 
 	actions := s.client.Actions()
 	for _, action := range actions {
@@ -232,7 +232,7 @@ func TestReleaseStorage_CreatePrunesLikeHelm(t *testing.T) {
 
 			newAcc, err := helmrel.NewAccessor(newTestReleaseWithStatus("myrel", len(rels)+1, helmreleasecommon.StatusPendingUpgrade))
 			require.NoError(t, err)
-			require.NoError(t, storage.Create(context.Background(), newAcc))
+			require.NoError(t, createTestRevision(context.Background(), t, storage, newAcc))
 
 			revisions, err := storage.Revisions(context.Background(), "myrel")
 			require.NoError(t, err)
@@ -250,7 +250,7 @@ func TestReleaseStorage_CreatePrunesLikeHelm(t *testing.T) {
 func TestReleaseStorage_DeleteMissingRevision(t *testing.T) {
 	s := newMemoryReleaseStorage(t)
 
-	require.ErrorIs(t, s.Delete(context.Background(), "myrel", 1), ErrReleaseNotFound)
+	require.ErrorIs(t, deleteTestRevision(context.Background(), t, s, "myrel", 1), ErrReleaseNotFound)
 }
 
 func TestReleaseStorage_GetReleaseKeepsStorageLabels(t *testing.T) {
@@ -585,9 +585,9 @@ func TestReleaseStorage_NamespacedOperationsRequireNamespace(t *testing.T) {
 	s := newTestKubeStorage(t, kubeStorageKindSecret, "", 0)
 	acc := newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusDeployed)
 
-	require.Error(t, s.storage.Create(ctx, acc))
+	require.Error(t, createTestRevision(ctx, t, s.storage, acc))
 	require.Error(t, s.storage.Update(ctx, acc))
-	require.Error(t, s.storage.Delete(ctx, "myrel", 1))
+	require.Error(t, deleteTestRevision(ctx, t, s.storage, "myrel", 1))
 	require.Error(t, s.storage.UpdateLabels(ctx, "myrel", 1, map[string]string{"a": "b"}))
 
 	_, err := s.storage.GetRelease(ctx, "myrel", 1)
@@ -615,7 +615,7 @@ func TestReleaseStorage_PruningIgnoresObjectsOutsideTheirStorageKey(t *testing.T
 
 	acc, err := helmrel.NewAccessor(newTestRelease(testNamespace, "app", 3, helmreleasecommon.StatusPendingUpgrade))
 	require.NoError(t, err)
-	require.NoError(t, s.Create(ctx, acc))
+	require.NoError(t, createTestRevision(ctx, t, s, acc))
 
 	_, err = backend.get(ctx, testNamespace, storageKey("app", 1))
 	require.NoError(t, err, "the last deployed revision must survive pruning")

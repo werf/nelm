@@ -663,6 +663,102 @@ func testLatestBodySelectors(t *testing.T, create func(*storedObject), list func
 	})
 }
 
+var _ storageBackend = (*countingHistoryBackend)(nil)
+
+type countingHistoryBackend struct {
+	storageBackend
+
+	lists int
+}
+
+func (b *countingHistoryBackend) listMetadata(ctx context.Context, namespace, name string, withAnnotations bool) ([]*storedObject, error) {
+	b.lists++
+
+	objects, err := b.storageBackend.listMetadata(ctx, namespace, name, withAnnotations)
+	if err != nil {
+		return nil, err
+	}
+
+	return objects, nil
+}
+
+func createTestRevision(ctx context.Context, t *testing.T, storage ReleaseStorager, rel helmrel.Accessor) error {
+	t.Helper()
+
+	history, err := BuildHistory(ctx, rel.Name(), storage)
+	if err != nil {
+		return err
+	}
+
+	if err := storage.Create(ctx, rel, ReleaseStorageHistoryOptions{snapshot: &history.snapshot}); err != nil {
+		return fmt.Errorf("create test revision: %w", err)
+	}
+
+	return nil
+}
+
+func deleteTestRevision(ctx context.Context, t *testing.T, storage ReleaseStorager, name string, version int) error {
+	t.Helper()
+
+	history, err := BuildHistory(ctx, name, storage)
+	if err != nil {
+		return err
+	}
+
+	if err := storage.Delete(ctx, name, version, ReleaseStorageHistoryOptions{snapshot: &history.snapshot}); err != nil {
+		return fmt.Errorf("delete test revision: %w", err)
+	}
+
+	return nil
+}
+
+func updateTestRevisionState(ctx context.Context, t *testing.T, storage ReleaseStorager, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error {
+	t.Helper()
+
+	history, err := BuildHistory(ctx, revision.Name, storage)
+	if err != nil {
+		return err
+	}
+
+	opts.snapshot = &history.snapshot
+	if err := storage.UpdateRevisionState(ctx, revision, state, opts); err != nil {
+		return fmt.Errorf("update test revision: %w", err)
+	}
+
+	return nil
+}
+
+func checkTestMutation(ctx context.Context, t *testing.T, storage ReleaseStorager, name string, opts CheckMutationOptions) (CheckMutationResult, error) {
+	t.Helper()
+
+	history, err := BuildHistory(ctx, name, storage)
+	if err != nil {
+		return CheckMutationResult{}, err
+	}
+
+	opts.snapshot = &history.snapshot
+
+	result, err := storage.CheckMutation(ctx, name, opts)
+	if err != nil {
+		return result, fmt.Errorf("check test mutation: %w", err)
+	}
+
+	return result, nil
+}
+
+var _ ReleaseStorager = storageWithoutSnapshot{}
+
+type storageWithoutSnapshot struct{ ReleaseStorager }
+
+func (s storageWithoutSnapshot) Revisions(ctx context.Context, name string, opts ...ReleaseStorageHistoryOptions) ([]Revision, error) {
+	revisions, err := s.ReleaseStorager.Revisions(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("read revisions: %w", err)
+	}
+
+	return revisions, nil
+}
+
 type storageWithoutContextValues struct{ ReleaseStorager }
 
 func (s storageWithoutContextValues) Revisions(_ context.Context, name string, opts ...ReleaseStorageHistoryOptions) ([]Revision, error) {

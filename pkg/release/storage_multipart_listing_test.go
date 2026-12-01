@@ -34,7 +34,7 @@ func TestKubeLatestSummariesDetectChangedBody(t *testing.T) {
 						key = multipartStateName(rls.Name, 1)
 					}
 
-					require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+					require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 					s.client.ClearActions()
 					s.client.PrependReactor("get", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 						if action.(k8stesting.GetAction).GetName() != key {
@@ -77,7 +77,7 @@ func TestKubeLatestSummariesPreserveBodyGetErrors(t *testing.T) {
 	ctx := t.Context()
 	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
 	rls := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
-	require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 
 	key := storageKey(rls.Name, 1)
 
@@ -110,10 +110,10 @@ func TestKubeListingsKeepDeletingRevisions(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			healthy := newTestReleaseWithStatus("healthy", 1, helmreleasecommon.StatusDeployed)
-			require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, healthy)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, healthy)))
 
 			other := newTestRelease("other-ns", "another", 1, helmreleasecommon.StatusDeployed)
-			require.NoError(t, newReleaseStorage(other.Namespace, s.backend, 0).Create(ctx, multipartTestAccessor(t, other)))
+			require.NoError(t, createTestRevision(ctx, t, newReleaseStorage(other.Namespace, s.backend, 0), multipartTestAccessor(t, other)))
 
 			head, state := multipartTestRelease(t, 1), multipartTestRelease(t, 1)
 			head.Name, state.Name = "held-head", "held-state"
@@ -125,7 +125,7 @@ func TestKubeListingsKeepDeletingRevisions(t *testing.T) {
 				state.Name:    multipartStateName(state.Name, 1),
 			}
 			for _, held := range []*helmrelease.Release{ordinary, head, state} {
-				require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, held)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, held)))
 				key := deletingKeys[held.Name]
 				obj, err := s.backend.get(ctx, testNamespace, key)
 				require.NoError(t, err)
@@ -233,7 +233,7 @@ func TestMultipartLatestSummariesReadOnlyWinningState(t *testing.T) {
 						rls.Labels = map[string]string{"team": "current"}
 					}
 
-					require.NoError(t, s.storage.Create(ctx, multipartTestAccessor(t, rls)))
+					require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 					head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, version))
 					require.NoError(t, err)
 

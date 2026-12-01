@@ -53,12 +53,14 @@ func TestRollbackWithUnavailablePredecessorArchive(t *testing.T) {
 	rel.Config = map[string]any{"large": base64.StdEncoding.EncodeToString(noise), "exact": exact}
 	rel.Chart.Values = map[string]any{"exact": exact}
 
-	require.NoError(t, store.Create(ctx, acc))
+	history, err := release.BuildHistory(ctx, name, store)
+	require.NoError(t, err)
+	require.NoError(t, history.CreateRelease(ctx, acc))
 
 	rel.Version = 3
 	rel.Info.Status = status.StatusFailed
 
-	require.NoError(t, store.Create(ctx, acc))
+	require.NoError(t, history.CreateRelease(ctx, acc))
 	api.state.RWTransaction(func(s *progressPhasesAPIState) {
 		s.allowApply = true
 		for k := range s.configMaps {
@@ -122,8 +124,10 @@ func TestMultipartRescueRollbackReadsSourceGroupsOnce(t *testing.T) {
 			rel.Config = map[string]any{"large": base64.StdEncoding.EncodeToString(noise), "exact": exact}
 			rel.Chart.Values = map[string]any{"exact": exact}
 
-			require.NoError(t, store.Create(ctx, acc))
-			_, err = store.CheckMutation(ctx, name, release.CheckMutationOptions{ReadOnly: true})
+			history, err := release.BuildHistory(ctx, name, store)
+			require.NoError(t, err)
+			require.NoError(t, history.CreateRelease(ctx, acc))
+			_, err = history.CheckMutation(ctx, release.CheckMutationOptions{ReadOnly: true})
 			require.ErrorContains(t, err, "roll back explicitly to revision 1")
 
 			api.state.RWTransaction(func(s *progressPhasesAPIState) {

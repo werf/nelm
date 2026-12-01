@@ -124,7 +124,7 @@ func (b *sqlStorageBackend) create(ctx context.Context, obj *storedObject) error
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit transaction: %w", err)
+		return fmt.Errorf("commit transaction: %w: %w", errUnconfirmedHistoryMutation, err)
 	}
 
 	return nil
@@ -172,7 +172,7 @@ func (b *sqlStorageBackend) delete(ctx context.Context, namespace, key string) e
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit transaction: %w", err)
+		return fmt.Errorf("commit transaction: %w: %w", errUnconfirmedHistoryMutation, err)
 	}
 
 	return nil
@@ -587,7 +587,7 @@ func (b *sqlStorageBackend) update(ctx context.Context, obj *storedObject) error
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit transaction: %w", err)
+		return fmt.Errorf("commit transaction: %w: %w", errUnconfirmedHistoryMutation, err)
 	}
 
 	return nil

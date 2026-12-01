@@ -35,20 +35,20 @@ func (s *prunedRevisionStorager) Delete(ctx context.Context, name string, versio
 	return nil
 }
 
-func (s *prunedRevisionStorager) GetRelease(ctx context.Context, name string, version int) (helmrel.Accessor, error) {
-	if s.prunedSet[version] {
+func (s *prunedRevisionStorager) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
+	if s.prunedSet[revision.Version] {
 		return nil, release.ErrReleaseNotFound
 	}
 
-	if s.undecodableSet[version] {
-		return nil, fmt.Errorf("%w: rev %d", release.ErrReleaseUndecodable, version)
+	if s.undecodableSet[revision.Version] {
+		return nil, fmt.Errorf("%w: rev %d", release.ErrReleaseUndecodable, revision.Version)
 	}
 
 	if s.getErr != nil {
 		return nil, s.getErr
 	}
 
-	return newTestReleaseAccessorForAction(name, version, helmreleasestatus.StatusDeployed)
+	return &release.RevisionData{Revision: revision, Published: true, Loaded: opts, Resources: &release.RevisionResources{}, State: release.RevisionState{Status: helmreleasestatus.Status(revision.Status)}}, nil
 }
 
 func (s *prunedRevisionStorager) LatestRevisions(ctx context.Context, opts release.LatestRevisionsOptions) ([]release.Revision, error) {

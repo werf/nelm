@@ -137,7 +137,7 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 
 							start := time.Now()
 
-							require.NoError(t, storage.Create(ctx, accessor))
+							require.NoError(t, createTestRevision(ctx, t, storage, accessor))
 
 							measurement := multipartMeasurement{
 								Backend:       string(kind),
@@ -210,7 +210,7 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 							start = time.Now()
 							state := projection.State
 							state.Status = helmreleasecommon.StatusFailed
-							require.NoError(t, storage.UpdateRevisionState(ctx, revision, state, UpdateRevisionStateOptions{}))
+							require.NoError(t, updateTestRevisionState(ctx, t, storage, revision, state, UpdateRevisionStateOptions{}))
 
 							measurement.StateWriteDuration, measurement.StateWriteRequests = time.Since(start), requests.Load()
 							obj, stored, err := backend.readMultipartState(ctx, revision)
@@ -238,7 +238,7 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 
 							start = time.Now()
 
-							require.NoError(t, storage.Delete(ctx, rls.Name, 1))
+							require.NoError(t, deleteTestRevision(ctx, t, storage, rls.Name, 1))
 
 							measurement.DeleteDuration, measurement.DeleteRequests = time.Since(start), requests.Load()
 							_, err = backend.get(ctx, namespace.Name, multipartStateName(rls.Name, 1))
@@ -328,7 +328,7 @@ func TestMultipartKubernetesReadOnly(t *testing.T) {
 			storage := newReleaseStorage(ns.Name, backend, 0)
 			rls := multipartTestRelease(t, 1)
 			rls.Namespace = ns.Name
-			require.NoError(t, storage.Create(ctx, multipartTestAccessor(t, rls)))
+			require.NoError(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rls)))
 			revision := Revision{Name: rls.Name, Namespace: ns.Name, Version: 1}
 			before, _, err := backend.readMultipartState(ctx, revision)
 			require.NoError(t, err)
@@ -365,7 +365,7 @@ func TestMultipartKubernetesReadOnly(t *testing.T) {
 			after, _, err := backend.readMultipartState(ctx, revision)
 			require.NoError(t, err)
 			assert.Equal(t, before.ResourceVersion, after.ResourceVersion)
-			require.NoError(t, storage.Delete(ctx, rls.Name, 1))
+			require.NoError(t, deleteTestRevision(ctx, t, storage, rls.Name, 1))
 		})
 	}
 }

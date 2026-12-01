@@ -27,7 +27,7 @@ func TestReleaseStorage_AnnotationsSurviveStorageAndListing(t *testing.T) {
 	rls.Info.Annotations = map[string]string{"packages.deckhouse.io/managed-by": "deckhouse"}
 	acc, err := helmrel.NewAccessor(rls)
 	require.NoError(t, err)
-	require.NoError(t, s.storage.Create(ctx, acc))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, acc))
 
 	loaded, err := s.storage.GetRelease(ctx, "myrel", 1)
 	require.NoError(t, err)
@@ -204,7 +204,7 @@ func TestReleaseStorage_LoadRevisionSummary(t *testing.T) {
 	rls.Info.Annotations = map[string]string{"managed-by": "deckhouse"}
 	acc, err := helmrel.NewAccessor(rls)
 	require.NoError(t, err)
-	require.NoError(t, s.storage.Create(ctx, acc))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, acc))
 
 	cluster := newReleaseStorage("", s.backend, 0)
 

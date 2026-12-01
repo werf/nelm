@@ -81,22 +81,22 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	previous := h.snapshot.revisions()
 	createErr := h.storage.Create(writeCtx, rel, ReleaseStorageHistoryOptions{snapshot: &h.snapshot})
 
-	refreshErr := h.readSnapshot(writeCtx)
+	snapshotErr := h.snapshot.snapshotError()
 	if createErr != nil {
-		if errors.Is(createErr, errUnconfirmedHistoryMutation) || refreshErr != nil || !slices.EqualFunc(previous, h.snapshot.revisions(), sameRevisionMetadata) {
+		if errors.Is(createErr, errUnconfirmedHistoryMutation) || snapshotErr != nil || !slices.EqualFunc(previous, h.snapshot.revisions(), sameRevisionMetadata) {
 			h.mutationErr = createErr
 		}
 
-		if refreshErr != nil && !errors.Is(createErr, refreshErr) {
-			createErr = errors.Join(createErr, refreshErr)
+		if snapshotErr != nil && !errors.Is(createErr, snapshotErr) {
+			createErr = errors.Join(createErr, snapshotErr)
 		}
 
 		return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), createErr)
 	}
 
-	if refreshErr != nil {
-		h.mutationErr = refreshErr
-		return fmt.Errorf("refresh release history: %w", refreshErr)
+	if snapshotErr != nil {
+		h.mutationErr = snapshotErr
+		return fmt.Errorf("check release history: %w", snapshotErr)
 	}
 
 	if h.snapshot.entry(rel.Version()) == nil {
@@ -120,6 +120,10 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	}
 
 	if err := h.storage.Delete(ctx, name, revision, ReleaseStorageHistoryOptions{snapshot: &h.snapshot}); err != nil {
+		if h.mutationErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
+			h.mutationErr = err
+		}
+
 		return fmt.Errorf("uninstall release %q (revision: %d): %w", name, revision, err)
 	}
 
@@ -194,31 +198,22 @@ func (h *History) LoadRevision(ctx context.Context, revision Revision, opts Load
 }
 
 func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, error) {
-	if h.snapshot.loaded {
-		revisions := h.Revisions()
-		if version == 0 && len(revisions) > 0 {
-			version = revisions[len(revisions)-1].Version
-		}
-
-		revision, found := lo.Find(revisions, func(r Revision) bool { return r.Version == version })
-		if !found {
-			return nil, ErrReleaseNotFound
-		}
-
-		data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
-		if err != nil {
-			return nil, err
-		}
-
-		return FullRevisionAccessor(ctx, data)
+	revisions := h.Revisions()
+	if version == 0 && len(revisions) > 0 {
+		version = revisions[len(revisions)-1].Version
 	}
 
-	rel, err := h.storage.GetRelease(ctx, h.releaseName, version)
+	revision, found := lo.Find(revisions, func(r Revision) bool { return r.Version == version })
+	if !found {
+		return nil, ErrReleaseNotFound
+	}
+
+	data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
 	if err != nil {
-		return nil, fmt.Errorf("get release %q (revision: %d): %w", h.releaseName, version, err)
+		return nil, err
 	}
 
-	return rel, nil
+	return FullRevisionAccessor(ctx, data)
 }
 
 func (h *History) Revisions() []Revision {
@@ -319,29 +314,6 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 	return fmt.Errorf("revision %d not found in release history", revision.Version)
 }
 
-func (h *History) readSnapshot(ctx context.Context) error {
-	if h.snapshot.loaded {
-		for _, entry := range h.snapshot.entries {
-			if entry.revisionErr != nil {
-				return entry.revisionErr
-			}
-		}
-
-		return h.snapshot.readErr
-	}
-
-	revisions, err := h.storage.Revisions(ctx, h.releaseName, ReleaseStorageHistoryOptions{snapshot: &h.snapshot})
-	if err != nil {
-		return fmt.Errorf("list revisions: %w", err)
-	}
-
-	if !h.snapshot.loaded {
-		h.snapshot.replaceRevisions(revisions)
-	}
-
-	return nil
-}
-
 type CheckMutationResult struct {
 	IgnoredRevision int
 	RecoverySource  helmrel.Accessor
@@ -360,9 +332,13 @@ type CheckMutationOptions struct {
 func BuildHistory(ctx context.Context, releaseName string, historyStorage ReleaseStorager) (*History, error) {
 	h := &History{releaseName: releaseName, storage: historyStorage, snapshot: historyMetadata{name: releaseName}}
 
-	err := h.readSnapshot(ctx)
+	revisions, err := historyStorage.Revisions(ctx, releaseName, ReleaseStorageHistoryOptions{snapshot: &h.snapshot})
 	if err != nil {
 		return nil, fmt.Errorf("list revisions for release %q: %w", releaseName, err)
+	}
+
+	if !h.snapshot.loaded {
+		h.snapshot.replaceRevisions(revisions)
 	}
 
 	return h, nil

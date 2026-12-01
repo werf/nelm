@@ -38,6 +38,24 @@ type historyState struct {
 	unresolvedHead  bool
 }
 
+func (m *historyMetadata) require(name string) error {
+	if m == nil || !m.loaded || m.name != name {
+		return fmt.Errorf("loaded release history snapshot is required for release %q", name)
+	}
+
+	return nil
+}
+
+func (m *historyMetadata) snapshotError() error {
+	for _, entry := range m.entries {
+		if entry.revisionErr != nil {
+			return entry.revisionErr
+		}
+	}
+
+	return m.readErr
+}
+
 func (m *historyMetadata) recordUnconfirmedMutation(err error) {
 	if m.readErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
 		m.readErr = err
@@ -86,15 +104,7 @@ func (m *historyMetadata) revisions() []Revision {
 }
 
 func (m *historyMetadata) replaceRevisions(revisions []Revision) {
-	old := m.entries
-
-	m.entries = nil
 	for _, revision := range revisions {
-		i, found := slices.BinarySearchFunc(old, revision.Version, func(entry *historyEntry, version int) int { return cmp.Compare(entry.version, version) })
-		if found && !old[i].revision.Multipart && old[i].revision.PayloadAbsent && sameRevisionMetadata(old[i].revision, revision) {
-			revision.PayloadAbsent = true
-		}
-
 		entry := m.ensureEntry(revision.Version)
 		entry.revision, entry.visible = revision, true
 	}

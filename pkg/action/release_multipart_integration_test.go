@@ -447,11 +447,14 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				prev, err := release.ReleaserToV1Release(original.Releaser())
 				require.NoError(t, err)
 
+				history, err := release.BuildHistory(ctx, "probe", store)
+				require.NoError(t, err)
+
 				for i, status := range []helmreleasecommon.Status{helmreleasecommon.StatusPendingUpgrade, helmreleasecommon.StatusDeployed, helmreleasecommon.StatusFailed} {
 					prev.Version = i + 2
 					prev.Info.Status = status
 
-					require.NoError(t, store.Create(ctx, original))
+					require.NoError(t, history.CreateRelease(ctx, original))
 				}
 
 				for _, autoRollback := range []bool{false, true} {
@@ -504,7 +507,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				}
 
 				for v := 2; v <= 4; v++ {
-					require.NoError(t, store.Delete(ctx, "probe", v))
+					require.NoError(t, history.DeleteRelease(ctx, "probe", v))
 				}
 			})
 
