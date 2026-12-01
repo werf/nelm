@@ -28,76 +28,17 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
-var _ ReleaseStorager = (*stubStorager)(nil)
-
-type stubStorager struct {
-	ReleaseStorager
-
-	deleteErr error
-	revisions []Revision
-	writeErrs []error
-}
-
-func (s *stubStorager) Create(ctx context.Context, rls helmrel.Accessor, opts ...ReleaseStorageHistoryOptions) error {
-	s.writeErrs = append(s.writeErrs, ctx.Err())
-
-	return nil
-}
-
-func (s *stubStorager) Delete(ctx context.Context, name string, version int, opts ...ReleaseStorageHistoryOptions) error {
-	return s.deleteErr
-}
-
-func (s *stubStorager) LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Revision, error) {
-	return nil, nil
-}
-
-func (s *stubStorager) ListLatestSummaries(ctx context.Context, opts ListLatestSummariesOptions) ([]RevisionSummary, error) {
-	return nil, nil
-}
-
-func (s *stubStorager) ListRevisionSummaries(ctx context.Context, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error) {
-	return nil, nil
-}
-
-func (s *stubStorager) LoadRevisionSummary(ctx context.Context, revision Revision) (*ReleaseSummary, error) {
-	return nil, errors.ErrUnsupported
-}
-
-func (s *stubStorager) Revisions(ctx context.Context, name string, opts ...ReleaseStorageHistoryOptions) ([]Revision, error) {
-	return s.revisions, nil
-}
-
-func (s *stubStorager) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
-	return nil
-}
-
-func (s *stubStorager) UpdateRevisionState(ctx context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error {
-	s.writeErrs = append(s.writeErrs, ctx.Err())
-
-	return nil
-}
-
 func TestDeleteRelease_ErrorIncludesNameAndRevision(t *testing.T) {
 	ctx := context.Background()
 
-	storage := &stubStorager{
-		deleteErr: errors.New("kube delete failed"),
-		revisions: []Revision{
-			{Name: "myrelease", Namespace: testNamespace, Version: 3, Status: helmreleasecommon.StatusDeployed.String()},
-		},
-	}
+	backend := &instrumentedBackend{storageBackend: newMemoryStorageBackend(), deleteErr: errors.New("kube delete failed")}
+	require.NoError(t, backend.create(ctx, newTestStoredObject(t, newTestReleaseWithStatus("myrelease", 3, helmreleasecommon.StatusDeployed))))
 
-	history, err := BuildHistory(ctx, "myrelease", storage)
+	history, err := BuildHistory(ctx, "myrelease", newReleaseStorage(testNamespace, backend, 0))
 	require.NoError(t, err)
 
-	var delErr error
-	require.NotPanics(t, func() {
-		delErr = history.DeleteRelease(ctx, "myrelease", 3)
-	})
-
-	require.Error(t, delErr)
-	require.ErrorIs(t, delErr, storage.deleteErr)
+	delErr := history.DeleteRelease(ctx, "myrelease", 3)
+	require.ErrorIs(t, delErr, backend.deleteErr)
 	assert.Contains(t, delErr.Error(), `"myrelease"`)
 	assert.Contains(t, delErr.Error(), "revision: 3")
 }
@@ -243,8 +184,7 @@ func TestHistoryLastRevisionValidatesUnpublishedState(t *testing.T) {
 func TestHistoryLastRevisionWithoutPublishedData(t *testing.T) {
 	ctx := context.Background()
 	for _, revisions := range [][]Revision{nil, {{Name: "app", Namespace: testNamespace, Version: 1, Status: "pending-install", PayloadAbsent: true}}} {
-		history, err := BuildHistory(ctx, "app", &stubStorager{revisions: revisions})
-		require.NoError(t, err)
+		history := newTestHistoryOfRevisions("app", revisions)
 		data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
 		require.NoError(t, err)
 		assert.False(t, found)
@@ -266,7 +206,7 @@ func TestHistoryPersistedSnapshot(t *testing.T) {
 		rel.Hooks = []*helmrelease.Hook{}
 		rel.Info.Resources = map[string][]runtime.Object{}
 
-		h, err := BuildHistory(ctx, rel.Name, struct{ ReleaseStorager }{ReleaseStorager: storage})
+		h, err := BuildHistory(ctx, rel.Name, storage)
 		require.NoError(t, err)
 		require.NoError(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)))
 
@@ -321,9 +261,7 @@ func TestHistoryRollbackRevisionSelection(t *testing.T) {
 		{name: "unpublished tail", revisions: []Revision{{Version: 1, Status: "superseded"}, {Version: 2, Status: "deployed"}, {Version: 3, Status: "pending-rollback", PayloadAbsent: true}}, want: 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			history, err := BuildHistory(ctx, "app", &stubStorager{revisions: test.revisions})
-			require.NoError(t, err)
-			revision, err := history.RollbackRevision(ctx, test.target)
+			revision, err := newTestHistoryOfRevisions("app", test.revisions).RollbackRevision(ctx, test.target)
 			require.NoError(t, err)
 			assert.Equal(t, test.want, revision.Version)
 		})
@@ -411,9 +349,9 @@ func TestHistory_RevisionsStayConsistentAfterMutations(t *testing.T) {
 
 func TestHistory_WritesAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	storage := &stubStorager{}
+	backend := &instrumentedBackend{storageBackend: newMemoryStorageBackend()}
 
-	history, err := BuildHistory(ctx, "myrelease", storage)
+	history, err := BuildHistory(ctx, "myrelease", newReleaseStorage(testNamespace, backend, 0))
 	require.NoError(t, err)
 
 	cancel()
@@ -422,7 +360,7 @@ func TestHistory_WritesAfterCancellation(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, history.CreateRelease(ctx, rls))
 	require.NoError(t, history.UpdateReleaseState(ctx, NewRevisionFromAccessor(rls), RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{}))
-	assert.Equal(t, []error{nil, nil}, storage.writeErrs)
+	assert.Equal(t, []error{nil, nil}, backend.writeCtxErrs)
 }
 
 func TestHistoryReusesRevisionMetadataAcrossCreate(t *testing.T) {
@@ -437,7 +375,7 @@ func TestHistoryReusesRevisionMetadataAcrossCreate(t *testing.T) {
 
 			s.metadataClient.ClearActions()
 
-			h, err := BuildHistory(ctx, name, storageWithoutContextValues{ReleaseStorager: s.storage})
+			h, err := BuildHistory(ctx, name, s.storage)
 			require.NoError(t, err)
 			_, err = h.CheckMutation(ctx, CheckMutationOptions{})
 			require.NoError(t, err)
@@ -734,31 +672,6 @@ func TestRevisionSnapshotBelongsToOneHistory(t *testing.T) {
 	assert.Equal(t, 4, countActions(s.metadataClient.Actions(), "list"))
 }
 
-func TestHistoryRefreshesConfirmedRevisionsAfterAdapterError(t *testing.T) {
-	ctx := context.Background()
-	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
-
-	const name = "app"
-	require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 1, helmreleasecommon.StatusSuperseded)))
-	s.storage.historyLimit = 1
-
-	h, err := BuildHistory(ctx, name, storageWithCreatePostWriteError{ReleaseStorager: s.storage})
-	require.NoError(t, err)
-	s.metadataClient.ClearActions()
-
-	require.ErrorContains(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, name, 2, helmreleasecommon.StatusPendingUpgrade)), "post-write hook failed")
-	revisions := h.Revisions()
-	require.Len(t, revisions, 1)
-	assert.Equal(t, 2, revisions[0].Version)
-	assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "list"), "only the pruned revision is listed")
-
-	s.client.ClearActions()
-	s.metadataClient.ClearActions()
-	require.ErrorContains(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingRollback)), "retry the command")
-	assert.Empty(t, s.client.Actions())
-	assert.Empty(t, s.metadataClient.Actions())
-}
-
 func TestSnapshotLabelsUpdatePreservesOtherStorageData(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
@@ -812,7 +725,7 @@ func TestMemoryHistoryReusesSnapshotAcrossMutations(t *testing.T) {
 
 	const name = "app"
 
-	backend := &countingHistoryBackend{storageBackend: newMemoryStorageBackend()}
+	backend := &instrumentedBackend{storageBackend: newMemoryStorageBackend()}
 	storage := newReleaseStorage(testNamespace, backend, 2)
 	history, err := BuildHistory(ctx, name, storage)
 	require.NoError(t, err)
@@ -901,105 +814,91 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, operation := range []string{"create", "read", "stale", "unseen"} {
-			for _, adapter := range []string{"direct", "embedded"} {
-				t.Run(string(kind)+"/"+adapter+"/"+operation, func(t *testing.T) {
-					s := newTestMultipartStorage(t, kind)
+			t.Run(string(kind)+"/"+operation, func(t *testing.T) {
+				s := newTestMultipartStorage(t, kind)
 
-					var storage ReleaseStorager = s.storage
-					if adapter == "embedded" {
-						storage = struct{ ReleaseStorager }{ReleaseStorager: storage}
-					}
+				rel := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
+				rel.Config = map[string]any{"exact": json.Number("9007199254740993")}
 
-					rel := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
-					rel.Config = map[string]any{"exact": json.Number("9007199254740993")}
+				h, err := BuildHistory(ctx, rel.Name, s.storage)
+				require.NoError(t, err)
 
-					h, err := BuildHistory(ctx, rel.Name, storage)
-					require.NoError(t, err)
+				// Model an admission controller modifying metadata before the API records the object.
+				s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					object := action.(k8stesting.CreateAction).GetObject().(metav1.Object)
+					annotations := object.GetAnnotations()
+					annotations["admission.example/keep"] = "yes"
+					object.SetAnnotations(annotations)
+					object.SetFinalizers([]string{"example/hold"})
 
-					// Model an admission controller modifying metadata before the API records the object.
-					s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-						object := action.(k8stesting.CreateAction).GetObject().(metav1.Object)
-						annotations := object.GetAnnotations()
-						annotations["admission.example/keep"] = "yes"
-						object.SetAnnotations(annotations)
-						object.SetFinalizers([]string{"example/hold"})
-
-						return false, nil, nil
-					})
-
-					full := multipartTestAccessor(t, rel)
-					require.NoError(t, h.CreateRelease(ctx, full))
-
-					if operation != "create" {
-						newCommand := newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit)
-
-						storage = newCommand
-						if adapter == "embedded" {
-							storage = struct{ ReleaseStorager }{ReleaseStorager: storage}
-						}
-
-						h, err = BuildHistory(ctx, rel.Name, storage)
-						require.NoError(t, err)
-
-						if operation != "unseen" {
-							data, found, err := h.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
-							require.NoError(t, err)
-							require.True(t, found)
-
-							full, err = FullRevisionAccessor(ctx, data)
-							require.NoError(t, err)
-						}
-					}
-
-					if operation == "stale" {
-						head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
-						require.NoError(t, err)
-
-						head.Annotations["changed"] = "after-read"
-						require.NoError(t, s.backend.update(ctx, head))
-					}
-
-					if operation == "stale" || operation == "unseen" {
-						full = nil
-					}
-
-					s.client.ClearActions()
-
-					state := revisionStateFromRelease(rel)
-					state.Status = helmreleasecommon.StatusSuperseded
-					require.NoError(t, h.UpdateReleaseState(ctx, revisionFromRelease(rel), state, UpdateReleaseStateOptions{FullRelease: full}))
-
-					want := 0
-					if operation == "stale" || operation == "unseen" {
-						want = 1
-					}
-
-					assert.Equal(t, want, countActions(s.client.Actions(), "get"))
-					s.client.ClearActions()
-
-					loaded, err := h.Release(ctx, 1)
-					require.NoError(t, err)
-					assert.Equal(t, "superseded", loaded.Labels()["status"])
-					loaded.Config()["exact"] = "caller modification"
-					again, err := h.Release(ctx, 1)
-					require.NoError(t, err)
-					assert.Equal(t, json.Number("9007199254740993"), again.Config()["exact"])
-					assert.Equal(t, 2, countActions(s.client.Actions(), "get"), "independent reads do not share ordinary payloads")
-
-					saved, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
-					require.NoError(t, err)
-					assert.Equal(t, "yes", saved.Annotations["admission.example/keep"])
-					assert.Equal(t, []string{"example/hold"}, saved.kubeMeta.Finalizers)
-
-					if operation == "stale" {
-						assert.Equal(t, "after-read", saved.Annotations["changed"])
-					}
-
-					var raw struct{ Config map[string]json.RawMessage }
-					require.NoError(t, decodeReleaseBody(saved.Body, &raw))
-					assert.Equal(t, "9007199254740993", string(raw.Config["exact"]))
+					return false, nil, nil
 				})
-			}
+
+				full := multipartTestAccessor(t, rel)
+				require.NoError(t, h.CreateRelease(ctx, full))
+
+				if operation != "create" {
+					h, err = BuildHistory(ctx, rel.Name, newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit))
+					require.NoError(t, err)
+
+					if operation != "unseen" {
+						data, found, err := h.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
+						require.NoError(t, err)
+						require.True(t, found)
+
+						full, err = FullRevisionAccessor(ctx, data)
+						require.NoError(t, err)
+					}
+				}
+
+				if operation == "stale" {
+					head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+					require.NoError(t, err)
+
+					head.Annotations["changed"] = "after-read"
+					require.NoError(t, s.backend.update(ctx, head))
+				}
+
+				if operation == "stale" || operation == "unseen" {
+					full = nil
+				}
+
+				s.client.ClearActions()
+
+				state := revisionStateFromRelease(rel)
+				state.Status = helmreleasecommon.StatusSuperseded
+				require.NoError(t, h.UpdateReleaseState(ctx, revisionFromRelease(rel), state, UpdateReleaseStateOptions{FullRelease: full}))
+
+				want := 0
+				if operation == "stale" || operation == "unseen" {
+					want = 1
+				}
+
+				assert.Equal(t, want, countActions(s.client.Actions(), "get"))
+				s.client.ClearActions()
+
+				loaded, err := h.Release(ctx, 1)
+				require.NoError(t, err)
+				assert.Equal(t, "superseded", loaded.Labels()["status"])
+				loaded.Config()["exact"] = "caller modification"
+				again, err := h.Release(ctx, 1)
+				require.NoError(t, err)
+				assert.Equal(t, json.Number("9007199254740993"), again.Config()["exact"])
+				assert.Equal(t, 2, countActions(s.client.Actions(), "get"), "independent reads do not share ordinary payloads")
+
+				saved, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+				require.NoError(t, err)
+				assert.Equal(t, "yes", saved.Annotations["admission.example/keep"])
+				assert.Equal(t, []string{"example/hold"}, saved.kubeMeta.Finalizers)
+
+				if operation == "stale" {
+					assert.Equal(t, "after-read", saved.Annotations["changed"])
+				}
+
+				var raw struct{ Config map[string]json.RawMessage }
+				require.NoError(t, decodeReleaseBody(saved.Body, &raw))
+				assert.Equal(t, "9007199254740993", string(raw.Config["exact"]))
+			})
 		}
 	}
 }

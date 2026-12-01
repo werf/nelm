@@ -2,7 +2,6 @@ package action
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/samber/lo"
@@ -14,53 +13,6 @@ import (
 	"github.com/werf/nelm/v2/pkg/release"
 )
 
-var _ release.ReleaseStorager = (*countingStorager)(nil)
-
-type countingStorager struct {
-	release.ReleaseStorager
-
-	gets      []int
-	revisions []release.Revision
-}
-
-func (s *countingStorager) Create(ctx context.Context, rls helmrel.Accessor, opts ...release.ReleaseStorageHistoryOptions) error {
-	return nil
-}
-
-func (s *countingStorager) Delete(ctx context.Context, name string, version int, opts ...release.ReleaseStorageHistoryOptions) error {
-	return nil
-}
-
-func (s *countingStorager) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
-	s.gets = append(s.gets, revision.Version)
-
-	return &release.RevisionData{Revision: revision, Published: true, Loaded: opts, Resources: &release.RevisionResources{}, State: release.RevisionState{Status: helmreleasestatus.Status(revision.Status)}}, nil
-}
-
-func (s *countingStorager) LatestRevisions(ctx context.Context, opts release.LatestRevisionsOptions) ([]release.Revision, error) {
-	return nil, nil
-}
-
-func (s *countingStorager) ListLatestSummaries(ctx context.Context, opts release.ListLatestSummariesOptions) ([]release.RevisionSummary, error) {
-	return nil, nil
-}
-
-func (s *countingStorager) ListRevisionSummaries(ctx context.Context, name string, opts release.ListRevisionSummariesOptions) ([]release.RevisionSummary, error) {
-	return nil, nil
-}
-
-func (s *countingStorager) LoadRevisionSummary(ctx context.Context, revision release.Revision) (*release.ReleaseSummary, error) {
-	return nil, errors.ErrUnsupported
-}
-
-func (s *countingStorager) Revisions(ctx context.Context, name string, opts ...release.ReleaseStorageHistoryOptions) ([]release.Revision, error) {
-	return s.revisions, nil
-}
-
-func (s *countingStorager) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
-	return nil
-}
-
 func TestLoadDeployedAndPendingReleases_FetchesWhatIsNotPreloaded(t *testing.T) {
 	revisions := []release.Revision{
 		newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusDeployed),
@@ -70,8 +22,8 @@ func TestLoadDeployedAndPendingReleases_FetchesWhatIsNotPreloaded(t *testing.T) 
 	prevRelease, err := newTestReleaseAccessorForAction("myrelease", 2, helmreleasestatus.StatusDeployed)
 	require.NoError(t, err)
 
-	storage := &countingStorager{}
-	rels, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, storage, revisions), []helmrel.Accessor{prevRelease}, previousReleaseOptions{})
+	storage := &fakeRevisionLoader{revisions: revisions}
+	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []helmrel.Accessor{prevRelease}, previousReleaseOptions{})
 	require.NoError(t, err)
 
 	require.Len(t, rels, 2)
@@ -87,8 +39,8 @@ func TestLoadDeployedAndPendingReleases_IgnoresNilAndIrrelevantPreloaded(t *test
 	unrelated, err := newTestReleaseAccessorForAction("myrelease", 9, helmreleasestatus.StatusDeployed)
 	require.NoError(t, err)
 
-	storage := &countingStorager{}
-	rels, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, storage, revisions), []helmrel.Accessor{nil, unrelated}, previousReleaseOptions{})
+	storage := &fakeRevisionLoader{revisions: revisions}
+	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []helmrel.Accessor{nil, unrelated}, previousReleaseOptions{})
 	require.NoError(t, err)
 
 	require.Len(t, rels, 1)
@@ -101,16 +53,16 @@ func TestLoadDeployedAndPendingReleases_IgnoresNilAndIrrelevantPreloaded(t *test
 func TestLoadDeployedAndPendingReleases_PreloadingDoesNotChangeTheSet(t *testing.T) {
 	for name, revisions := range loadDeployedAndPendingReleasesTestCases() {
 		t.Run(name, func(t *testing.T) {
-			coldStorage := &countingStorager{}
-			cold, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, coldStorage, revisions), nil, previousReleaseOptions{})
+			coldStorage := &fakeRevisionLoader{revisions: revisions}
+			cold, err := loadDeployedAndPendingReleases(context.Background(), coldStorage, nil, previousReleaseOptions{})
 			require.NoError(t, err)
 
 			lastRevision, _ := lo.Last(revisions)
 			prevRelease, err := newTestReleaseAccessorForAction("myrelease", lastRevision.Version, helmreleasestatus.Status(lastRevision.Status))
 			require.NoError(t, err)
 
-			warmStorage := &countingStorager{}
-			warm, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, warmStorage, revisions), []helmrel.Accessor{prevRelease}, previousReleaseOptions{})
+			warmStorage := &fakeRevisionLoader{revisions: revisions}
+			warm, err := loadDeployedAndPendingReleases(context.Background(), warmStorage, []helmrel.Accessor{prevRelease}, previousReleaseOptions{})
 			require.NoError(t, err)
 
 			assert.Equal(t,
@@ -130,8 +82,8 @@ func TestLoadDeployedAndPendingReleases_ReusesPreloadedBodyInsteadOfFetching(t *
 	prevRelease, err := newTestReleaseAccessorForAction("myrelease", 2, helmreleasestatus.StatusDeployed)
 	require.NoError(t, err)
 
-	storage := &countingStorager{}
-	rels, err := loadDeployedAndPendingReleases(context.Background(), newTestHistory(t, storage, revisions), []helmrel.Accessor{prevRelease}, previousReleaseOptions{})
+	storage := &fakeRevisionLoader{revisions: revisions}
+	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []helmrel.Accessor{prevRelease}, previousReleaseOptions{})
 	require.NoError(t, err)
 
 	require.Len(t, rels, 1)
@@ -172,15 +124,4 @@ func loadDeployedAndPendingReleasesTestCases() map[string][]release.Revision {
 		},
 		"empty history": {},
 	}
-}
-
-func newTestHistory(t *testing.T, storage *countingStorager, revisions []release.Revision) *release.History {
-	t.Helper()
-
-	storage.revisions = revisions
-
-	history, err := release.BuildHistory(context.Background(), "myrelease", storage)
-	require.NoError(t, err)
-
-	return history
 }

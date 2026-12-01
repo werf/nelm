@@ -687,23 +687,49 @@ func testLatestBodySelectors(t *testing.T, create func(*storedObject), list func
 	})
 }
 
-var _ storageBackend = (*countingHistoryBackend)(nil)
+var _ storageBackend = (*instrumentedBackend)(nil)
 
-type countingHistoryBackend struct {
+type instrumentedBackend struct {
 	storageBackend
 
-	lists int
+	deleteErr    error
+	lists        int
+	writeCtxErrs []error
 }
 
-func (b *countingHistoryBackend) listMetadata(ctx context.Context, namespace, name string, withAnnotations bool) ([]*storedObject, error) {
-	b.lists++
+func (b *instrumentedBackend) create(ctx context.Context, obj *storedObject) error {
+	b.writeCtxErrs = append(b.writeCtxErrs, ctx.Err())
 
-	objects, err := b.storageBackend.listMetadata(ctx, namespace, name, withAnnotations)
-	if err != nil {
-		return nil, err
+	return b.storageBackend.create(ctx, obj)
+}
+
+func (b *instrumentedBackend) delete(ctx context.Context, namespace, key string) error {
+	if b.deleteErr != nil {
+		return b.deleteErr
 	}
 
-	return objects, nil
+	return b.storageBackend.delete(ctx, namespace, key)
+}
+
+func (b *instrumentedBackend) listMetadata(ctx context.Context, namespace, name string, withAnnotations bool) ([]*storedObject, error) {
+	b.lists++
+
+	return b.storageBackend.listMetadata(ctx, namespace, name, withAnnotations)
+}
+
+func (b *instrumentedBackend) update(ctx context.Context, obj *storedObject) error {
+	b.writeCtxErrs = append(b.writeCtxErrs, ctx.Err())
+
+	return b.storageBackend.update(ctx, obj)
+}
+
+func newTestHistoryOfRevisions(name string, revisions []Revision) *History {
+	history := &History{releaseName: name, storage: newReleaseStorage(testNamespace, newMemoryStorageBackend(), 0)}
+	history.snapshot.name = name
+	history.snapshot.replaceRevisions(revisions)
+	history.snapshot.loaded = true
+
+	return history
 }
 
 func createTestRevision(ctx context.Context, t *testing.T, storage ReleaseStorager, rel helmrel.Accessor) error {
@@ -816,52 +842,6 @@ func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *releas
 	require.NoError(t, err)
 
 	return storage.updateOrdinaryRelease(ctx, rls, obj, nil, nil)
-}
-
-type storageWithoutContextValues struct{ ReleaseStorager }
-
-func (s storageWithoutContextValues) Revisions(_ context.Context, name string, opts ...ReleaseStorageHistoryOptions) ([]Revision, error) {
-	revisions, err := s.ReleaseStorager.Revisions(context.Background(), name, opts...)
-	if err != nil {
-		return nil, fmt.Errorf("read revisions: %w", err)
-	}
-
-	return revisions, nil
-}
-
-func (s storageWithoutContextValues) CheckMutation(_ context.Context, name string, opts CheckMutationOptions) (CheckMutationResult, error) {
-	result, err := s.ReleaseStorager.CheckMutation(context.Background(), name, opts)
-	if err != nil {
-		return result, fmt.Errorf("check mutation: %w", err)
-	}
-
-	return result, nil
-}
-
-func (s storageWithoutContextValues) Create(_ context.Context, rel helmrel.Accessor, opts ...ReleaseStorageHistoryOptions) error {
-	if err := s.ReleaseStorager.Create(context.Background(), rel, opts...); err != nil {
-		return fmt.Errorf("create release: %w", err)
-	}
-
-	return nil
-}
-
-func (s storageWithoutContextValues) UpdateRevisionState(_ context.Context, revision Revision, state RevisionState, opts UpdateRevisionStateOptions) error {
-	if err := s.ReleaseStorager.UpdateRevisionState(context.Background(), revision, state, opts); err != nil {
-		return fmt.Errorf("update release state: %w", err)
-	}
-
-	return nil
-}
-
-type storageWithCreatePostWriteError struct{ ReleaseStorager }
-
-func (s storageWithCreatePostWriteError) Create(ctx context.Context, rel helmrel.Accessor, opts ...ReleaseStorageHistoryOptions) error {
-	if err := s.ReleaseStorager.Create(ctx, rel, opts...); err != nil {
-		return fmt.Errorf("create release: %w", err)
-	}
-
-	return errors.New("post-write hook failed")
 }
 
 var _ http.RoundTripper = (*multipartCountingTransport)(nil)

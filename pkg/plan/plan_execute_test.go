@@ -49,7 +49,7 @@ func TestV2PlanUpdatesOnlyPersistedState(t *testing.T) {
 	ctx := t.Context()
 	store, err := release.NewReleaseStorage(ctx, "ns", "memory", nil, release.ReleaseStorageOptions{})
 	require.NoError(t, err)
-	history, err := release.BuildHistory(ctx, "app", struct{ release.ReleaseStorager }{ReleaseStorager: store})
+	history, err := release.BuildHistory(ctx, "app", store)
 	require.NoError(t, err)
 
 	persisted := &v1release.Release{Name: "app", Namespace: "ns", Version: 1, Manifest: "persisted manifest", Info: &v1release.Info{Status: status.StatusPendingUpgrade}, Config: map[string]any{"exact": json.Number("9007199254740993")}}

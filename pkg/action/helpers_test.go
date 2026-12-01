@@ -1105,6 +1105,38 @@ func newSecretValuesTypesChart(t *testing.T) string {
 	return path
 }
 
+var _ revisionLoader = (*fakeRevisionLoader)(nil)
+
+type fakeRevisionLoader struct {
+	getErr         error
+	gets           []int
+	prunedSet      map[int]bool
+	revisions      []release.Revision
+	undecodableSet map[int]bool
+}
+
+func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
+	l.gets = append(l.gets, revision.Version)
+
+	if l.prunedSet[revision.Version] {
+		return nil, release.ErrReleaseNotFound
+	}
+
+	if l.undecodableSet[revision.Version] {
+		return nil, fmt.Errorf("%w: rev %d", release.ErrReleaseUndecodable, revision.Version)
+	}
+
+	if l.getErr != nil {
+		return nil, l.getErr
+	}
+
+	return &release.RevisionData{Revision: revision, Published: true, Loaded: opts, Resources: &release.RevisionResources{}, State: release.RevisionState{Status: helmreleasestatus.Status(revision.Status)}}, nil
+}
+
+func (l *fakeRevisionLoader) Revisions() []release.Revision {
+	return l.revisions
+}
+
 func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namespace, name string, version int) (helmrelease.Accessor, error) {
 	data, err := storage.LoadRevision(ctx, release.Revision{Name: name, Namespace: namespace, Version: version}, release.LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
 	if err != nil {

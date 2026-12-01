@@ -332,7 +332,14 @@ func collectPatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles 
 	return patches, nil
 }
 
-func loadDeployedAndPendingReleases(ctx context.Context, history *release.History, preloaded []helmrel.Accessor, opts previousReleaseOptions) ([]helmrel.Accessor, error) {
+var _ revisionLoader = (*release.History)(nil)
+
+type revisionLoader interface {
+	LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error)
+	Revisions() []release.Revision
+}
+
+func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader, preloaded []helmrel.Accessor, opts previousReleaseOptions) ([]helmrel.Accessor, error) {
 	revisions := lo.Filter(history.Revisions(), func(r release.Revision, _ int) bool {
 		status := helmreleasestatus.Status(r.Status)
 
