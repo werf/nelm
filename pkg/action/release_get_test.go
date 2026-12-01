@@ -63,7 +63,7 @@ metadata:
 	})
 	require.NoError(t, err)
 
-	result, err := buildReleaseGetProjectionResult(ctx, newTestReleaseGetData(t, relAccessor), "ns")
+	result, err := buildReleaseGetProjectionResult(ctx, newTestReleaseGetData(t, relAccessor), "ns", true)
 	require.NoError(t, err)
 	require.NotNil(t, result.Release)
 	assert.Equal(t, "v3", result.APIVersion)
@@ -145,7 +145,7 @@ func TestBuildReleaseGetResultDeployedAt(t *testing.T) {
 					accessor, err := helmrelease.NewAccessor(releaseCase.newRelease())
 					require.NoError(t, err)
 					accessor.SetLastDeployed(deployedAt)
-					result, err := buildReleaseGetProjectionResult(ctx, newTestReleaseGetData(t, accessor), "ns")
+					result, err := buildReleaseGetProjectionResult(ctx, newTestReleaseGetData(t, accessor), "ns", true)
 					require.NoError(t, err)
 					require.NotNil(t, result.Release.DeployedAt)
 					assert.Equal(t, deployedAt.String(), result.Release.DeployedAt.Human)
@@ -235,6 +235,17 @@ func TestReleaseGetPrintsExactNumbers(t *testing.T) {
 				"number": json.Number("3"), "string": "3",
 				"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), json.Number("1e3"), json.Number("2E-3")},
 			}, result.Values)
+
+			skipped, err := ReleaseGet(t.Context(), "app", "progress-ns", ReleaseGetOptions{
+				KubeConnectionOptions: api.kubeOpts,
+				OutputNoPrint:         true,
+				ReleaseStorageDriver:  common.ReleaseStorageDriverConfigMaps,
+				Revision:              1,
+				SkipValues:            true,
+				TempDirPath:           directory,
+			})
+			require.NoError(t, err)
+			assert.Empty(t, skipped.Values)
 
 			printed, err := os.ReadFile(output.Name())
 			require.NoError(t, err)

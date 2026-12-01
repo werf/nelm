@@ -156,7 +156,7 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 		}
 	}
 
-	result, err := buildReleaseGetProjectionResult(ctx, projection, releaseNamespace)
+	result, err := buildReleaseGetProjectionResult(ctx, projection, releaseNamespace, !opts.SkipValues)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +245,7 @@ func applyReleaseGetOptionsDefaults(opts ReleaseGetOptions, homeDir string) (Rel
 	return opts, nil
 }
 
-func buildReleaseGetProjectionResult(ctx context.Context, data *release.RevisionData, namespace string) (*ReleaseGetResultV3, error) {
+func buildReleaseGetProjectionResult(ctx context.Context, data *release.RevisionData, namespace string, withValues bool) (*ReleaseGetResultV3, error) {
 	specs, err := revisionDataResourceSpecs(ctx, data, namespace)
 	if err != nil {
 		return nil, err
@@ -257,7 +257,7 @@ func buildReleaseGetProjectionResult(ctx context.Context, data *release.Revision
 	}
 
 	var values map[string]any
-	if data.Loaded.Config && data.Loaded.Defaults {
+	if withValues {
 		values, err = chartcommonutil.CoalesceValues(&chartv2.Chart{Metadata: &chartv2.Metadata{Name: chart.Name}, Values: data.Defaults}, data.Config)
 		if err != nil {
 			return nil, fmt.Errorf("coalesce release values: %w", err)
