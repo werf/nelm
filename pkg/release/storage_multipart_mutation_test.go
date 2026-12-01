@@ -815,6 +815,16 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 		}, func(labels map[string]string) {
 			delete(labels, storageLabelVersion)
 		}},
+		{"ordinary-name-removed", func(t *testing.T) *helmrelease.Release {
+			return newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusSuperseded)
+		}, func(labels map[string]string) {
+			delete(labels, storageLabelName)
+		}},
+		{"ordinary-owner-removed", func(t *testing.T) *helmrelease.Release {
+			return newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+		}, func(labels map[string]string) {
+			delete(labels, storageLabelOwner)
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()

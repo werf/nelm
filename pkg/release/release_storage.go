@@ -578,8 +578,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 			return fmt.Errorf("create release object %q (namespace: %q): %w", obj.Key, namespace, err)
 		}
 
-		if kubeBackend && (obj.Labels[storageLabelOwner] != storageOwner || obj.Labels[storageLabelName] != rls.Name ||
-			obj.Labels[storageLabelVersion] != strconv.Itoa(rls.Version) || obj.Namespace != namespace || obj.Key != storageKey(rls.Name, rls.Version)) {
+		if kubeBackend && !storedOrdinaryHeadMatches(obj, rls, namespace) {
 			return fmt.Errorf("stored object %q does not match created revision %d", obj.Key, rls.Version)
 		}
 
@@ -765,6 +764,10 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 		return fmt.Errorf("update release object %q (namespace: %q): %w", obj.Key, obj.Namespace, err)
 	}
 
+	if _, ok := s.backend.(*kubeStorageBackend); ok && !storedOrdinaryHeadMatches(obj, rls, s.namespace) {
+		return fmt.Errorf("stored object %q does not match updated revision %d", obj.Key, rls.Version)
+	}
+
 	if metadata != nil {
 		metadata.recordRevision(obj, nil)
 
@@ -774,6 +777,13 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 	}
 
 	return nil
+}
+
+// storedOrdinaryHeadMatches tells whether an object returned by the API server, possibly changed by
+// admission, is still listed and parsed as the given revision.
+func storedOrdinaryHeadMatches(obj *storedObject, rls *helmrelease.Release, namespace string) bool {
+	return obj.Labels[storageLabelOwner] == storageOwner && obj.Labels[storageLabelName] == rls.Name &&
+		obj.Labels[storageLabelVersion] == strconv.Itoa(rls.Version) && obj.Namespace == namespace && obj.Key == storageKey(rls.Name, rls.Version)
 }
 
 func ReleaserToV1Release(releaser helmrel.Releaser) (*helmrelease.Release, error) {
