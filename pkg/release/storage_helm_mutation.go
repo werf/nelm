@@ -165,7 +165,7 @@ func (s *releaseStorage) CheckMutation(ctx context.Context, name string, opts Ch
 func (b *kubeStorageBackend) loadRecoverySource(ctx context.Context, source *storedObject) (helmrel.Accessor, error) {
 	obj, err := b.get(ctx, source.Namespace, source.Key)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get rollback source state %q: %w", source.Key, err)
 	}
 
 	if source.UID == "" || obj.UID != source.UID || obj.ResourceVersion != source.ResourceVersion {

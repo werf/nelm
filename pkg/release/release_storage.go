@@ -379,7 +379,7 @@ func (s *releaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 
 	obj, err := s.backend.get(ctx, revision.Namespace, key)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get release object %q (namespace: %q): %w", key, revision.Namespace, err)
 	}
 
 	return decodeStoredSummary(obj)
@@ -430,7 +430,7 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	}
 
 	if rls.Manifest == multipartManifest {
-		return fmt.Errorf("cannot create release %q revision %d from a diagnostic multipart stub", rls.Name, rls.Version)
+		return fmt.Errorf("release %q revision %d is a diagnostic multipart stub, not a release to store", rls.Name, rls.Version)
 	}
 
 	obj, err := newStoredObject(namespace, rls, storageLabelCreatedAt)
@@ -447,7 +447,7 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	if kubeBackend && len(obj.Body) > multipartObjectLimit {
 		write, err = backend.prepareMultipart(rls, obj, nil)
 		if err != nil {
-			return err
+			return fmt.Errorf("split release into multipart objects: %w", err)
 		}
 	}
 
@@ -491,7 +491,7 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		if _, err := backend.getObjectMetadata(ctx, namespace, obj.Key); err == nil {
 			return ErrReleaseExists
 		} else if !errors.Is(err, ErrReleaseNotFound) {
-			return fmt.Errorf("check that release object %q is absent: %w", obj.Key, err)
+			return fmt.Errorf("check that the new revision is absent: %w", err)
 		}
 	}
 
@@ -528,7 +528,7 @@ func (s *releaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	if write != nil {
 		head, err := backend.publishMultipart(ctx, write, true, metadata)
 		if err != nil {
-			return err
+			return fmt.Errorf("publish multipart revision: %w", err)
 		}
 
 		metadata.recordRevision(head, write.object)
@@ -694,7 +694,7 @@ func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 
 			predecessor, err = backend.get(ctx, obj.Namespace, obj.Key)
 			if err != nil {
-				return err
+				return fmt.Errorf("get release object %q (namespace: %q): %w", obj.Key, obj.Namespace, err)
 			}
 		}
 
@@ -704,12 +704,12 @@ func (s *releaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 			SHA256:          fmt.Sprintf("%x", sha256.Sum256(predecessor.Body)),
 		})
 		if err != nil {
-			return err
+			return fmt.Errorf("split release into multipart objects: %w", err)
 		}
 
 		head, err := backend.publishMultipart(ctx, write, false, nil)
 		if err != nil {
-			return err
+			return fmt.Errorf("replace ordinary revision with a multipart one: %w", err)
 		}
 
 		if metadata != nil {

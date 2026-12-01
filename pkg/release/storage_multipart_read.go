@@ -98,7 +98,7 @@ func (s *releaseStorage) loadRevision(ctx context.Context, revision Revision, op
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get release object %q (namespace: %q): %w", key, revision.Namespace, err)
 	}
 
 	if head.deleting {
@@ -122,7 +122,7 @@ func (s *releaseStorage) loadRevision(ctx context.Context, revision Revision, op
 
 		head, err = s.backend.get(ctx, revision.Namespace, key)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("get body of release object %q (namespace: %q): %w", key, revision.Namespace, err)
 		}
 
 		if head.deleting || !cachedObjectMatches(head, expected) {

@@ -19,7 +19,7 @@ import (
 
 type UpdateRevisionStateOptions struct {
 	DeployedAt time.Time
-	// Release supplies the desired lifecycle fields. The persisted snapshot supplies the payload.
+	// Release supplies the desired lifecycle fields. The stored revision supplies the payload.
 	Release helmrel.Accessor
 	// FullRelease is the complete ordinary payload, not a read projection.
 	FullRelease helmrel.Accessor
@@ -86,7 +86,7 @@ func (s *releaseStorage) FinalizeUninstall(ctx context.Context, name string) err
 
 	objects, err := b.multipartMetadata(ctx, namespace, name, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("list multipart objects of release %q: %w", name, err)
 	}
 
 	versions := map[int]bool{}
@@ -149,7 +149,7 @@ func (b *kubeStorageBackend) cleanupRevisionObjects(ctx context.Context, namespa
 
 		objects, err = b.multipartMetadata(ctx, namespace, name, version)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("list multipart objects of revision %d: %w", version, err)
 		}
 	}
 
@@ -300,7 +300,7 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *h
 		if head != nil {
 			current, err := b.get(ctx, obj.Namespace, obj.Key)
 			if err != nil {
-				return err
+				return fmt.Errorf("get multipart state %q: %w", obj.Key, err)
 			}
 
 			if current.UID == "" || current.ResourceVersion == "" || current.UID != obj.UID || current.ResourceVersion != obj.ResourceVersion {
@@ -392,7 +392,7 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		} else {
 			head, err = backend.get(ctx, namespace, key)
 			if err != nil {
-				return err
+				return fmt.Errorf("get release object %q (namespace: %q): %w", key, namespace, err)
 			}
 		}
 
@@ -462,7 +462,7 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	if head == nil {
 		head, err = s.backend.get(ctx, namespace, key)
 		if err != nil {
-			return err
+			return fmt.Errorf("get release object %q (namespace: %q): %w", key, namespace, err)
 		}
 	}
 
@@ -476,7 +476,7 @@ func (s *releaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		if head.Body == nil {
 			head, err = s.backend.get(ctx, namespace, key)
 			if err != nil {
-				return err
+				return fmt.Errorf("get body of release object %q (namespace: %q): %w", key, namespace, err)
 			}
 
 			if head.deleting || head.Labels[multipartStateUIDLabel] != "" {

@@ -71,7 +71,7 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 	}
 
 	if h.mutationErr != nil {
-		return fmt.Errorf("cannot create another revision after a storage error; retry the command: %w", h.mutationErr)
+		return fmt.Errorf("create another revision after a storage error; retry the command: %w", h.mutationErr)
 	}
 
 	now := time.Now()
@@ -90,7 +90,7 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 		}
 
 		if snapshotErr != nil && !errors.Is(createErr, snapshotErr) {
-			createErr = errors.Join(createErr, snapshotErr)
+			createErr = fmt.Errorf("%w; release history: %w", createErr, snapshotErr)
 		}
 
 		return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), createErr)

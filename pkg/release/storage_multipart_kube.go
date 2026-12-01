@@ -104,7 +104,7 @@ func (b *kubeStorageBackend) deleteMultipartObject(ctx context.Context, obj *sto
 func (b *kubeStorageBackend) getObjectMetadata(ctx context.Context, namespace, key string) (*storedObject, error) {
 	object, err := b.metadataClient.Resource(b.gvr()).Namespace(namespace).Get(ctx, key, metav1.GetOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("get storage object metadata: %w", kubeStorageError(err))
+		return nil, fmt.Errorf("get metadata of storage object %q (namespace: %q): %w", key, namespace, kubeStorageError(err))
 	}
 
 	return &storedObject{
