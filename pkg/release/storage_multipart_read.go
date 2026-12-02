@@ -255,33 +255,7 @@ func (b *kubeStorageBackend) loadMultipartGroup(ctx context.Context, obj *stored
 		if err = decodeMultipartGroup(body, descriptor, &archive); err == nil {
 			data.Archive = archive.Chart
 			if len(archive.Resources) != 0 {
-				data.ArchiveResources = make(map[string][]runtime.Object, len(archive.Resources))
-				for kind, objects := range archive.Resources {
-					if objects == nil {
-						data.ArchiveResources[kind] = nil
-						continue
-					}
-
-					data.ArchiveResources[kind] = []runtime.Object{}
-					for index, object := range objects {
-						if bytes.Equal(object, []byte("null")) {
-							data.ArchiveResources[kind] = append(data.ArchiveResources[kind], nil)
-							continue
-						}
-
-						var value unstructured.Unstructured
-						if value.UnmarshalJSON(object) != nil {
-							err = fmt.Errorf("invalid archived resource at index %d", index)
-							break
-						}
-
-						data.ArchiveResources[kind] = append(data.ArchiveResources[kind], &value)
-					}
-
-					if err != nil {
-						break
-					}
-				}
+				data.ArchiveResources, err = decodeArchivedResources(archive.Resources)
 			}
 		}
 	}
@@ -291,6 +265,35 @@ func (b *kubeStorageBackend) loadMultipartGroup(ctx context.Context, obj *stored
 	}
 
 	return nil
+}
+
+func decodeArchivedResources(archived map[string][]json.RawMessage) (map[string][]runtime.Object, error) {
+	resources := make(map[string][]runtime.Object, len(archived))
+	for kind, objects := range archived {
+		if objects == nil {
+			resources[kind] = nil
+			continue
+		}
+
+		decoded := make([]runtime.Object, len(objects))
+		for index, object := range objects {
+			if bytes.Equal(object, []byte("null")) {
+				continue
+			}
+
+			var value unstructured.Unstructured
+			if err := value.UnmarshalJSON(object); err != nil {
+				resources[kind] = decoded[:index]
+				return resources, fmt.Errorf("invalid archived resource at index %d", index)
+			}
+
+			decoded[index] = &value
+		}
+
+		resources[kind] = decoded
+	}
+
+	return resources, nil
 }
 
 func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *storedObject, state *multipartState, name string) ([]byte, error) {

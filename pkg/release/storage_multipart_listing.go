@@ -317,9 +317,8 @@ func (b *kubeStorageBackend) logicalRevisionObjects(ctx context.Context, namespa
 		}
 	}
 
-	result := make([]*storedObject, 0, len(heads)+len(states))
-	for _, head := range heads {
-		key := head.Namespace + "/" + head.Key
+	result := make([]*storedObject, 0, len(heads))
+	for key, head := range heads {
 		if state := states[key]; state != nil && linkedMultipartHead(head, state) {
 			state.head = head
 			result = append(result, state)

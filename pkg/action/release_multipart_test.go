@@ -20,7 +20,11 @@ import (
 
 	"github.com/werf/logboek"
 	"github.com/werf/nelm/v2/pkg/common"
+	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
+	chartv2 "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
+	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	status "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
@@ -165,6 +169,76 @@ func TestMultipartRescueRollbackReadsSourceGroupsOnce(t *testing.T) {
 			assert.Equal(t, exact, restored.Chart.Values["exact"])
 		})
 	}
+}
+
+func TestReleaseInstall_AutoRollbackRestoresPrunedMultipartRevision(t *testing.T) {
+	const name, ns = "progress-release", "progress-ns"
+
+	api := newProgressPhasesAPI(t)
+	manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
+	ctx := newStuckRevisionContext(t)
+
+	kc, err := kube.NewKubeConfig(ctx, kube.KubeConfigOptions{KubeConnectionOptions: api.kubeOpts, KubeContextNamespace: ns})
+	require.NoError(t, err)
+	factory, err := kube.NewClientFactory(ctx, kc)
+	require.NoError(t, err)
+	store, err := release.NewReleaseStorage(ctx, ns, "configmap", factory, release.ReleaseStorageOptions{})
+	require.NoError(t, err)
+
+	archiveFile := make([]byte, 1600000)
+	_, err = rand.NewChaCha8([32]byte{44}).Read(archiveFile)
+	require.NoError(t, err)
+	predecessor, err := helmrel.NewAccessor(&helmrelease.Release{
+		Name:      name,
+		Namespace: ns,
+		Version:   1,
+		Info:      &helmrelease.Info{Status: status.StatusSuperseded},
+		Chart: &chartv2.Chart{
+			Metadata: &chartv2.Metadata{APIVersion: chartv2.APIVersionV2, Name: "progress-chart", Version: "1.0.0"},
+			Files:    []*chartcommon.File{{Name: "archive.bin", Data: archiveFile}},
+		},
+		Config:   map[string]any{"rollback": "predecessor"},
+		Manifest: manifest,
+	})
+	require.NoError(t, err)
+	history, err := release.BuildHistory(ctx, name, store)
+	require.NoError(t, err)
+	require.NoError(t, history.CreateRelease(ctx, predecessor))
+	revisions := history.Revisions()
+	require.Len(t, revisions, 1)
+	require.True(t, revisions[0].Multipart)
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		s.allowApply = true
+		s.failConfigMaps = map[string]bool{"progress-resource": true}
+		s.failedApplyPersists = true
+	})
+
+	chartPath := newProgressPhasesChart(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(chartPath, "templates"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(chartPath, "templates", "cm.yaml"), []byte(strings.Replace(manifest, `"key":"value"`, `"key":"changed"`, 1)), 0o600))
+
+	opts := newStuckRevisionInstallOptions(t, api)
+	opts.Chart = chartPath
+	opts.AutoRollback = true
+	opts.ReleaseHistoryLimit = 1
+
+	_, err = ReleaseInstall(ctx, name, ns, opts)
+	require.ErrorContains(t, err, `server-side apply resource "ConfigMap/progress-resource"`)
+
+	assert.Equal(t, map[int]status.Status{3: status.StatusDeployed}, progressPhaseRevisionStatuses(t, ctx, api))
+	rolledBack, err := getTestRelease(ctx, store, ns, name, 3)
+	require.NoError(t, err)
+	stored, err := release.ReleaserToV1Release(rolledBack.Releaser())
+	require.NoError(t, err)
+	assert.Equal(t, predecessor.Config(), stored.Config)
+	require.Len(t, stored.Chart.Files, 1)
+	assert.Equal(t, "archive.bin", stored.Chart.Files[0].Name)
+	assert.True(t, slices.Equal(archiveFile, stored.Chart.Files[0].Data), "the rollback keeps the predecessor's chart archive")
+	api.state.RTransaction(func(s *progressPhasesAPIState) {
+		assert.NotContains(t, s.configMaps, "nelm.release.v1.progress-release.v1.state")
+		assert.Equal(t, map[string]string{"key": "value"}, s.configMaps["progress-resource"].Data)
+	})
 }
 
 func TestSavedPatchesPreserveScopeOrderAndDisable(t *testing.T) {

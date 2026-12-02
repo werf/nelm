@@ -108,16 +108,7 @@ func (b *kubeStorageBackend) getObjectMetadata(ctx context.Context, namespace, k
 		return nil, fmt.Errorf("get metadata of storage object %q (namespace: %q): %w", key, namespace, kubeStorageError(err))
 	}
 
-	return &storedObject{
-		Namespace:       object.Namespace,
-		Key:             object.Name,
-		deleting:        object.DeletionTimestamp != nil,
-		UID:             string(object.UID),
-		ResourceVersion: object.ResourceVersion,
-		Labels:          object.Labels,
-		Annotations:     object.Annotations,
-		kubeMeta:        &object.ObjectMeta,
-	}, nil
+	return storedObjectFromKubeMeta(&object.ObjectMeta), nil
 }
 
 func (b *kubeStorageBackend) linkedMultipartState(ctx context.Context, head *storedObject, revision Revision) (*storedObject, *multipartState, error) {
@@ -175,10 +166,8 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 		return nil, fmt.Errorf("multipart release namespace %q differs from storage namespace %q", rls.Namespace, ordinary.Namespace)
 	}
 
-	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartGenerationLabel, multipartPhaseLabel} {
-		if _, found := rls.Labels[key]; found {
-			return nil, fmt.Errorf("release label %q conflicts with multipart storage metadata", key)
-		}
+	if err := validateMultipartUserLabels(rls.Labels); err != nil {
+		return nil, err
 	}
 
 	groups, err := splitMultipartRelease(rls)
@@ -239,12 +228,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 		return nil, err
 	}
 
-	stub, err := newMultipartStub(&next, nextObject)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := b.validateMultipartObject(stub); err != nil {
+	if err := b.validateMultipartProjection(&next, nextObject); err != nil {
 		return nil, err
 	}
 
@@ -324,6 +308,10 @@ func (b *kubeStorageBackend) createMultipartStub(ctx context.Context, state *mul
 		return nil, err
 	}
 
+	return b.writeNewMultipartStub(ctx, stub, stateObj)
+}
+
+func (b *kubeStorageBackend) writeNewMultipartStub(ctx context.Context, stub, stateObj *storedObject) (*storedObject, error) {
 	if err := b.writeMultipartObject(ctx, stub, true); err != nil {
 		return nil, err
 	}
@@ -359,16 +347,7 @@ func (b *kubeStorageBackend) syncMultipartStubUsingHead(ctx context.Context, sta
 	}
 
 	if errors.Is(err, ErrReleaseNotFound) {
-		if err := b.writeMultipartObject(ctx, stub, true); err != nil {
-			return nil, err
-		}
-
-		head = stub
-		if !linkedMultipartHead(head, stateObj) {
-			return nil, fmt.Errorf("stored Helm projection %q is not linked to its state", head.Key)
-		}
-
-		return head, nil
+		return b.writeNewMultipartStub(ctx, stub, stateObj)
 	}
 
 	if err != nil {

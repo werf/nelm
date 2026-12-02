@@ -242,16 +242,7 @@ func (b *kubeStorageBackend) listMetadataPages(ctx context.Context, namespace, s
 				return fmt.Errorf("list %s metadata: %w", b.kind, err)
 			}
 
-			if err := fn(&storedObject{
-				deleting:        item.DeletionTimestamp != nil,
-				UID:             string(item.UID),
-				ResourceVersion: item.ResourceVersion,
-				Namespace:       item.Namespace,
-				Key:             item.Name,
-				Labels:          item.Labels,
-				Annotations:     item.Annotations,
-				kubeMeta:        &item.ObjectMeta,
-			}); err != nil {
+			if err := fn(storedObjectFromKubeMeta(&item.ObjectMeta)); err != nil {
 				return err
 			}
 		}
@@ -446,16 +437,7 @@ func storedObjectDataKey(obj *storedObject) string {
 }
 
 func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
-	obj := &storedObject{
-		kubeMeta:        &configMap.ObjectMeta,
-		Namespace:       configMap.Namespace,
-		Key:             configMap.Name,
-		Labels:          configMap.Labels,
-		Annotations:     configMap.Annotations,
-		deleting:        configMap.DeletionTimestamp != nil,
-		UID:             string(configMap.UID),
-		ResourceVersion: configMap.ResourceVersion,
-	}
+	obj := storedObjectFromKubeMeta(&configMap.ObjectMeta)
 	for _, key := range []string{kubeStorageDataKey, multipartStateKey, multipartChunkKey} {
 		if value, found := configMap.Data[key]; found {
 			obj.DataKey, obj.Body = key, []byte(value)
@@ -472,16 +454,7 @@ func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
 }
 
 func storedObjectFromKubeSecret(secret *corev1.Secret) *storedObject {
-	obj := &storedObject{
-		kubeMeta:        &secret.ObjectMeta,
-		Namespace:       secret.Namespace,
-		Key:             secret.Name,
-		Labels:          secret.Labels,
-		Annotations:     secret.Annotations,
-		deleting:        secret.DeletionTimestamp != nil,
-		UID:             string(secret.UID),
-		ResourceVersion: secret.ResourceVersion,
-	}
+	obj := storedObjectFromKubeMeta(&secret.ObjectMeta)
 	for _, key := range []string{kubeStorageDataKey, multipartStateKey, multipartChunkKey} {
 		if value, found := secret.Data[key]; found {
 			obj.DataKey, obj.Body = key, value
@@ -490,6 +463,19 @@ func storedObjectFromKubeSecret(secret *corev1.Secret) *storedObject {
 	}
 
 	return obj
+}
+
+func storedObjectFromKubeMeta(meta *metav1.ObjectMeta) *storedObject {
+	return &storedObject{
+		kubeMeta:        meta,
+		Namespace:       meta.Namespace,
+		Key:             meta.Name,
+		Labels:          meta.Labels,
+		Annotations:     meta.Annotations,
+		deleting:        meta.DeletionTimestamp != nil,
+		UID:             string(meta.UID),
+		ResourceVersion: meta.ResourceVersion,
+	}
 }
 
 func storedObjectMeta(obj *storedObject) metav1.ObjectMeta {

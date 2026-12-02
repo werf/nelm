@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"strconv"
 	"time"
 
@@ -294,7 +293,7 @@ func (b *kubeStorageBackend) multipartMetadata(ctx context.Context, namespace, n
 }
 
 func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *historyMetadata, protected map[int]bool, pinnedUID string, inventory multipartCleanupInventory) error {
-	for _, obj := range slices.Clone(metadata.orphans()) {
+	for _, obj := range metadata.orphans() {
 		if obj.UID == pinnedUID {
 			continue
 		}
@@ -405,9 +404,11 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		entry = nil
 	}
 
+	reuseOrdinaryPayload := kubernetes && update.full != nil && entry != nil && entry.ordinaryObserved && !entry.ordinaryPayloadChanged && !entry.revision.Multipart
+
 	if kubernetes {
 		key := storageKey(revision.Name, revision.Version)
-		if entry != nil && entry.head != nil && (update.full != nil && entry.ordinaryObserved && !entry.ordinaryPayloadChanged && !entry.revision.Multipart || entry.state != nil && entry.state.decoded != nil && entry.state.object.head == entry.head) {
+		if entry != nil && entry.head != nil && (reuseOrdinaryPayload || entry.state != nil && entry.state.decoded != nil && entry.state.object.head == entry.head) {
 			head = entry.head
 		} else {
 			head, err = backend.get(ctx, namespace, key)
@@ -431,10 +432,8 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 				return ErrRevisionUnpublished
 			}
 
-			for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartGenerationLabel, multipartPhaseLabel} {
-				if _, found := update.labels[key]; found {
-					return fmt.Errorf("release label %q conflicts with multipart storage metadata", key)
-				}
+			if err := validateMultipartUserLabels(update.labels); err != nil {
+				return err
 			}
 
 			obj, stored = mutableMultipartState(obj, stored)
@@ -486,7 +485,7 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		}
 	}
 
-	if kubernetes && update.full != nil && entry != nil && entry.ordinaryObserved && !entry.ordinaryPayloadChanged && !entry.revision.Multipart {
+	if reuseOrdinaryPayload {
 		if update.full.Name() != revision.Name || update.full.Namespace() != revision.Namespace || update.full.Version() != revision.Version {
 			return errors.New("full release identity differs from selected revision")
 		}

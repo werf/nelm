@@ -178,8 +178,11 @@ func TestBuildUninstallReleaseInfos_RejectsMissingPublishedData(t *testing.T) {
 	require.Error(t, err)
 	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Revision: revisions[0]})
 	require.Error(t, err)
-	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Published: true, Revision: release.Revision{Version: 1}})
-	require.Error(t, err)
+
+	missing := revisions[0]
+	missing.Version = 1
+	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Published: true, Multipart: true, Revision: missing})
+	require.ErrorContains(t, err, "revision 1 is absent from history")
 }
 
 func TestBuildUninstallReleaseInfos_UsesStateWithoutFullRelease(t *testing.T) {

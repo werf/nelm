@@ -2,7 +2,6 @@ package release
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -236,26 +235,15 @@ func TestMultipartUnfinishedPromotionAllowsOrdinaryUpdate(t *testing.T) {
 	assert.Equal(t, ordinary.Manifest, old.Manifest())
 }
 
-func TestMultipartOversizedStateAndReservedLabelsAreNotPublished(t *testing.T) {
-	for _, oversized := range []bool{false, true} {
-		t.Run(fmt.Sprint(oversized), func(t *testing.T) {
-			ctx := context.Background()
-			s := newTestMultipartStorage(t, kubeStorageKindSecret)
+func TestMultipartOversizedStateIsNotPublished(t *testing.T) {
+	ctx := t.Context()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 
-			rls := multipartTestRelease(t, 1)
-			if oversized {
-				rls.Info.Description = strings.Repeat("x", multipartObjectLimit)
-			} else {
-				rls.Labels = map[string]string{multipartRoleLabel: "user"}
-			}
+	rls := multipartTestRelease(t, 1)
+	rls.Info.Description = strings.Repeat("x", multipartObjectLimit)
 
-			require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-
-			for _, action := range s.client.Actions() {
-				assert.NotEqual(t, "create", action.GetVerb())
-			}
-		})
-	}
+	require.ErrorContains(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)), "exceeding the")
+	assert.Zero(t, countActions(s.client.Actions(), "create"))
 }
 
 func TestMultipartPublicationFailures(t *testing.T) {

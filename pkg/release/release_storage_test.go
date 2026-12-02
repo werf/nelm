@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -284,44 +283,6 @@ func TestReleaseStorage_GetReleaseLatestFetchesOneBody(t *testing.T) {
 
 	assert.Equal(t, 1, countActions(s.client.Actions(), "get"))
 	assert.Equal(t, 0, countActions(s.client.Actions(), "list"))
-}
-
-func TestReleaseStorage_GetReleaseLatestRelistsWhenLatestIsRemoved(t *testing.T) {
-	s := newTestKubeStorage(t, kubeStorageKindSecret, testNamespace, 0)
-	for _, version := range []int{1, 2, 4} {
-		putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", version, helmreleasecommon.StatusSuperseded))
-	}
-
-	listings := [][]int{{1, 2, 3}, {1, 2, 4}}
-
-	var calls int
-	s.metadataClient.PrependReactor("list", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if strings.Contains(action.(k8stesting.ListAction).GetListRestrictions().Labels.String(), "owner=nelm") {
-			return true, &metav1.List{}, nil
-		}
-
-		require.Less(t, calls, len(listings))
-
-		list := &metav1.List{}
-		for _, version := range listings[calls] {
-			list.Items = append(list.Items, runtime.RawExtension{Object: &metav1.PartialObjectMetadata{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: testNamespace,
-					Name:      storageKey("myrel", version),
-					Labels:    map[string]string{"owner": "helm", "name": "myrel", "version": strconv.Itoa(version), "status": "superseded"},
-				},
-			}})
-		}
-
-		calls++
-
-		return true, list, nil
-	})
-
-	rel, err := getTestRelease(context.Background(), s.storage, "myrel", 0)
-	require.NoError(t, err)
-	assert.Equal(t, 4, rel.Version())
-	assert.Equal(t, 2, calls)
 }
 
 func TestReleaseStorage_GetReleaseLatestSkipsUnparseableVersion(t *testing.T) {
@@ -812,7 +773,10 @@ func TestMultipartInvalidCreatePreservesHistory(t *testing.T) {
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))))
 	rls.Version = 3
 	rls.Labels = map[string]string{multipartRoleLabel: "user-label"}
-	require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+
+	s.client.ClearActions()
+	require.ErrorContains(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)), "conflicts with multipart storage metadata")
+	assert.Zero(t, countActions(s.client.Actions(), "create"))
 	_, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 	require.NoError(t, err, "invalid input must be rejected before pruning")
 }

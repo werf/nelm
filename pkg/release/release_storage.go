@@ -652,12 +652,9 @@ func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 		return nil
 	}
 
-	lastDeployed, lastDeployedFound := 0, false
-	for _, revision := range revisions {
-		if !revision.PayloadAbsent && !revision.Deleting && revision.Status == helmreleasecommon.StatusDeployed.String() {
-			lastDeployed, lastDeployedFound = revision.Version, true
-		}
-	}
+	lastDeployed, _, lastDeployedFound := lo.FindLastIndexOf(revisions, func(revision Revision) bool {
+		return !revision.PayloadAbsent && !revision.Deleting && revision.Status == helmreleasecommon.StatusDeployed.String()
+	})
 
 	var toDelete []Revision
 	for _, revision := range revisions {
@@ -665,7 +662,7 @@ func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 			break
 		}
 
-		if protected[revision.Version] || lastDeployedFound && revision.Version == lastDeployed {
+		if protected[revision.Version] || lastDeployedFound && revision.Version == lastDeployed.Version {
 			continue
 		}
 

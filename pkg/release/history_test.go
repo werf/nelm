@@ -800,7 +800,6 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 				h, err := BuildHistory(ctx, rel.Name, s.storage)
 				require.NoError(t, err)
 
-				// Model an admission controller modifying metadata before the API records the object.
 				s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 					object := action.(k8stesting.CreateAction).GetObject().(metav1.Object)
 					annotations := object.GetAnnotations()

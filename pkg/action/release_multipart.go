@@ -21,7 +21,10 @@ type installPredecessorOptions struct {
 }
 
 func loadInstallPredecessors(ctx context.Context, history *release.History, opts installPredecessorOptions) (helmrel.Accessor, helmrel.Accessor, error) {
-	revisions := history.Revisions()
+	var revisions []release.Revision
+	if opts.artifact || opts.autoRollback {
+		revisions = history.Revisions()
+	}
 
 	groups := release.LoadRevisionOptions{Resources: opts.needDeployed, CompareDeployed: opts.compareConfig}
 	if opts.artifact {
@@ -34,7 +37,6 @@ func loadInstallPredecessors(ctx context.Context, history *release.History, opts
 	}
 
 	if opts.autoRollback {
-		// Pruning can remove the rollback source before the install fails.
 		versions := lo.Map(release.DeployedRevisions(revisions), func(revision release.Revision, _ int) int {
 			return revision.Version
 		})
@@ -55,8 +57,12 @@ func loadInstallPredecessors(ctx context.Context, history *release.History, opts
 		return nil, nil, fmt.Errorf("assemble latest release: %w", err)
 	}
 
+	if !opts.needDeployed && !opts.autoRollback {
+		return last, nil, nil
+	}
+
 	deployed, hasDeployed := lo.Last(release.DeployedRevisions(history.Revisions()))
-	if (!opts.needDeployed && !opts.autoRollback) || !hasDeployed {
+	if !hasDeployed {
 		return last, nil, nil
 	}
 

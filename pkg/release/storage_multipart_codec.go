@@ -381,9 +381,18 @@ func multipartUserLabels(labels map[string]string) map[string]string {
 	delete(result, multipartGroupLabel)
 	delete(result, multipartGenerationLabel)
 	delete(result, multipartPhaseLabel)
-	delete(result, multipartStateUIDLabel)
 
 	return result
+}
+
+func validateMultipartUserLabels(labels map[string]string) error {
+	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartGenerationLabel, multipartPhaseLabel} {
+		if _, found := labels[key]; found {
+			return fmt.Errorf("release label %q conflicts with multipart storage metadata", key)
+		}
+	}
+
+	return nil
 }
 
 func releaseFromRevisionState(state RevisionState) *helmrelease.Info {

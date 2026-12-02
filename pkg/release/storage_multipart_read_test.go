@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,33 +24,63 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
-func TestLoadLatestRevisionSkipsRevisionPrunedDuringRead(t *testing.T) {
+func TestLoadLatestRevisionRelistsAfterPruning(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			ctx := t.Context()
-			s := newTestMultipartStorage(t, kind)
+		for _, tc := range []struct {
+			name        string
+			newRevision bool
+			want        int
+		}{
+			{name: "previous revision", want: 1},
+			{name: "new revision", newRevision: true, want: 3},
+		} {
+			t.Run(string(kind)+"/"+tc.name, func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
 
-			const name = "app"
-			for version := 1; version <= 2; version++ {
-				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, version, helmreleasecommon.StatusSuperseded)))
-			}
+				const name = "app"
+				for version := 1; version <= 2; version++ {
+					require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, version, helmreleasecommon.StatusSuperseded)))
+				}
 
-			pruned := false
-			s.client.PrependReactor("get", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-				if key := action.(k8stesting.GetAction).GetName(); !pruned && key == storageKey(name, 2) {
+				pruned := false
+
+				s.metadataClient.ClearActions()
+				s.client.PrependReactor("get", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					key := action.(k8stesting.GetAction).GetName()
+					if pruned || key != storageKey(name, 2) {
+						return false, nil, nil
+					}
+
 					pruned = true
 
 					require.NoError(t, s.client.Tracker().Delete(s.backend.gvr(), testNamespace, key))
-				}
 
-				return false, nil, nil
+					if tc.newRevision {
+						obj := newTestStoredObject(t, newTestReleaseWithStatus(name, 3, helmreleasecommon.StatusSuperseded))
+
+						var replacement runtime.Object = newKubeConfigMap(obj)
+						if kind == kubeStorageKindSecret {
+							replacement = newKubeSecret(obj)
+						}
+
+						require.NoError(t, s.client.Tracker().Create(s.backend.gvr(), replacement, testNamespace))
+					}
+
+					return false, nil, nil
+				})
+
+				data, err := s.storage.LoadRevision(ctx, Revision{Name: name, Namespace: testNamespace}, LoadRevisionOptions{Resources: true})
+				require.NoError(t, err)
+				require.True(t, pruned)
+				assert.Equal(t, tc.want, data.Revision.Version)
+				assert.Equal(t, 2, lo.CountBy(s.metadataClient.Actions(), func(action k8stesting.Action) bool {
+					list, ok := action.(k8stesting.ListAction)
+
+					return ok && strings.Contains(list.GetListRestrictions().Labels.String(), "owner=helm")
+				}))
 			})
-
-			data, err := s.storage.LoadRevision(ctx, Revision{Name: name, Namespace: testNamespace}, LoadRevisionOptions{Resources: true})
-			require.NoError(t, err)
-			require.True(t, pruned)
-			assert.Equal(t, 1, data.Revision.Version)
-		})
+		}
 	}
 }
 
