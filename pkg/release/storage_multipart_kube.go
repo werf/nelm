@@ -358,7 +358,7 @@ func (b *kubeStorageBackend) syncMultipartStubUsingHead(ctx context.Context, sta
 		return nil, fmt.Errorf("conflicting real Helm release at %q; preserving both sources", head.Key)
 	}
 
-	if bytes.Equal(head.Body, stub.Body) && reflect.DeepEqual(head.Labels, stub.Labels) && reflect.DeepEqual(head.Annotations, stub.Annotations) {
+	if sameMultipartContent(head, stub) {
 		return head, nil
 	}
 
@@ -416,13 +416,17 @@ func (b *kubeStorageBackend) writeMultipartObject(ctx context.Context, obj *stor
 	}
 
 	observed, err := b.get(ctx, obj.Namespace, obj.Key)
-	if err == nil && (creating || observed.UID == uid) && bytes.Equal(observed.Body, obj.Body) && reflect.DeepEqual(observed.Labels, obj.Labels) && reflect.DeepEqual(observed.Annotations, obj.Annotations) && observed.UID != "" && observed.ResourceVersion != "" && (creating || observed.ResourceVersion != rv) {
+	if err == nil && (creating || observed.UID == uid) && sameMultipartContent(observed, obj) && observed.UID != "" && observed.ResourceVersion != "" && (creating || observed.ResourceVersion != rv) {
 		obj.kubeMeta, obj.UID, obj.ResourceVersion = observed.kubeMeta, observed.UID, observed.ResourceVersion
 
 		return nil
 	}
 
 	return fmt.Errorf("write %q has an unconfirmed outcome; data retained: %w", obj.Key, writeErr)
+}
+
+func sameMultipartContent(a, b *storedObject) bool {
+	return bytes.Equal(a.Body, b.Body) && reflect.DeepEqual(a.Labels, b.Labels) && reflect.DeepEqual(a.Annotations, b.Annotations)
 }
 
 func multipartMatchesPredecessor(obj *storedObject, predecessor *multipartPredecessor) bool {

@@ -399,11 +399,12 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		return errors.New("release name differs from history")
 	}
 
-	entry := metadata.entry(revision.Version)
-	if metadata != nil && metadata.readErr != nil {
-		entry = nil
+	snapshot := metadata
+	if snapshot != nil && snapshot.readErr != nil {
+		snapshot = nil
 	}
 
+	entry := snapshot.entry(revision.Version)
 	reuseOrdinaryPayload := kubernetes && update.full != nil && entry != nil && entry.ordinaryObserved && !entry.ordinaryPayloadChanged && !entry.revision.Multipart
 
 	if kubernetes {
@@ -415,11 +416,6 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 			if err != nil {
 				return fmt.Errorf("get release object %q (namespace: %q): %w", key, namespace, err)
 			}
-		}
-
-		var snapshot *historyMetadata
-		if metadata != nil && metadata.readErr == nil {
-			snapshot = metadata
 		}
 
 		obj, stored, err := backend.loadHistoryState(ctx, head, revision, snapshot)
@@ -490,7 +486,24 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 			return errors.New("full release identity differs from selected revision")
 		}
 
-		rls, err = ReleaserToV1Release(update.full.Releaser())
+		full, err := ReleaserToV1Release(update.full.Releaser())
+		if err != nil {
+			return fmt.Errorf("convert supplied release for state update: %w", err)
+		}
+
+		if full.Info == nil {
+			return errors.New("full release info is required for state update")
+		}
+
+		copied, info := *full, *full.Info
+		copied.Info = &info
+
+		copied.Labels = maps.Clone(head.Labels)
+		if head.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+			info.Annotations = maps.Clone(head.Annotations)
+		}
+
+		rls = &copied
 	} else {
 		if head.Body == nil {
 			head, err = s.backend.get(ctx, namespace, key)
@@ -504,23 +517,9 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		}
 
 		rls, err = decodeStoredObject(head)
-	}
-
-	if err != nil {
-		return err
-	}
-
-	if rls.Info == nil {
-		return errors.New("full release info is required for state update")
-	}
-
-	copied, info := *rls, *rls.Info
-	copied.Info = &info
-	rls = &copied
-
-	rls.Labels = maps.Clone(head.Labels)
-	if head.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-		rls.Info.Annotations = maps.Clone(head.Annotations)
+		if err != nil {
+			return fmt.Errorf("decode stored release for state update: %w", err)
+		}
 	}
 
 	if rls.Manifest == multipartManifest {
