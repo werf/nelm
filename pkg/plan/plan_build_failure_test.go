@@ -222,12 +222,9 @@ func TestUninstallFailurePlanUsesStateWithoutReleaseBody(t *testing.T) {
 	require.NotPanics(t, func() { failure, err = BuildFailurePlan(uninstall, nil, infos, BuildFailurePlanOptions{}) })
 	require.NoError(t, err)
 
-	var updates []*Operation
-	for _, op := range failure.Operations() {
-		if op.Type == OperationTypeUpdateRelease {
-			updates = append(updates, op)
-		}
-	}
+	updates := lo.Filter(failure.Operations(), func(op *Operation, _ int) bool {
+		return op.Type == OperationTypeUpdateRelease
+	})
 
 	require.Len(t, updates, 1)
 	config := updates[0].Config.(*OperationConfigUpdateRelease)

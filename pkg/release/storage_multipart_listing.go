@@ -507,7 +507,7 @@ func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {
 			index, err := strconv.Atoi(obj.Key[indexStart+6:])
 			state := &multipartState{Name: name, Revision: version}
 
-			validGroup := group == "resources" || group == "config" || group == "defaults" || group == "archive"
+			validGroup := lo.Contains(multipartGroups, group)
 			if err == nil && index >= 0 && validGroup && len(validation.IsDNS1123Label(generation)) == 0 && obj.Key == multipartPartName(state, group, generation, index) {
 				return revision, false, nil
 			}

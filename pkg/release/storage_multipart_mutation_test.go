@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -305,12 +306,13 @@ func TestMultipartOrphanCleanup(t *testing.T) {
 				s.client.ClearActions()
 				require.NoError(t, createTestRevision(ctx, t, s.storage, next))
 
-				var deletes []string
-				for _, a := range s.client.Actions() {
-					if a.GetVerb() == "delete" {
-						deletes = append(deletes, a.(k8stesting.DeleteAction).GetName())
+				deletes := lo.FilterMap(s.client.Actions(), func(action k8stesting.Action, _ int) (string, bool) {
+					if action.GetVerb() != "delete" {
+						return "", false
 					}
-				}
+
+					return action.(k8stesting.DeleteAction).GetName(), true
+				})
 
 				require.Greater(t, len(deletes), 1)
 				assert.Equal(t, state.Key, deletes[len(deletes)-1])

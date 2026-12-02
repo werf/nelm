@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/samber/lo"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
@@ -48,10 +49,8 @@ func (m *historyMetadata) require(name string) error {
 }
 
 func (m *historyMetadata) snapshotError() error {
-	for _, entry := range m.entries {
-		if entry.revisionErr != nil {
-			return entry.revisionErr
-		}
+	if entry, found := lo.Find(m.entries, func(entry *historyEntry) bool { return entry.revisionErr != nil }); found {
+		return entry.revisionErr
 	}
 
 	return m.readErr

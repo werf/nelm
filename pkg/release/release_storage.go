@@ -501,10 +501,8 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	}
 
 	revisions := metadata.revisions()
-	for _, revision := range revisions {
-		if revision.Deleting {
-			return deletingRevisionError(revision)
-		}
+	if revision, found := lo.Find(revisions, func(revision Revision) bool { return revision.Deleting }); found {
+		return deletingRevisionError(revision)
 	}
 
 	rescueUID := metadata.rescueUID()

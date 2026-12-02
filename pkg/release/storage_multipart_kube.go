@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -202,12 +203,14 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 		}
 
 		next.Groups[name] = descriptor
-		for index := 0; index < descriptor.PartCount; index++ {
+
+		index := 0
+		for chunk := range slices.Chunk(body, multipartObjectLimit) {
 			part := &storedObject{
 				Namespace: ordinary.Namespace,
 				Key:       multipartPartName(&next, name, descriptor.Generation, index),
 				DataKey:   multipartChunkKey,
-				Body:      body[index*multipartObjectLimit : min((index+1)*multipartObjectLimit, len(body))],
+				Body:      chunk,
 				Binary:    true,
 				Labels: map[string]string{
 					storageLabelOwner:        multipartOwner,
@@ -223,6 +226,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 			}
 
 			parts = append(parts, part)
+			index++
 		}
 	}
 

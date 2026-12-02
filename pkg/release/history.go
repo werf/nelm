@@ -129,9 +129,7 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 // LoadLastRevision skips unpublished attempts, retaining their occupied numbers in
 // Revisions. A false result means no revision has published data; corruption is an error.
 func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions) (*RevisionData, bool, error) {
-	revisions := h.Revisions()
-	for i := len(revisions) - 1; i >= 0; i-- {
-		revision := revisions[i]
+	for _, revision := range slices.Backward(h.Revisions()) {
 		if revision.Deleting {
 			return nil, false, deletingRevisionError(revision)
 		}
@@ -221,12 +219,11 @@ func (h *History) RollbackRevision(ctx context.Context, version int) (Revision, 
 
 	deployed := DeployedRevisions(revisions)
 
-	last, found := lo.Last(revisions)
-	if found {
-		for i := len(deployed) - 1; i >= 0; i-- {
-			if deployed[i].Version != last.Version {
-				return deployed[i], nil
-			}
+	if last, found := lo.Last(revisions); found {
+		if previous, _, found := lo.FindLastIndexOf(deployed, func(revision Revision) bool {
+			return revision.Version != last.Version
+		}); found {
+			return previous, nil
 		}
 	}
 

@@ -171,10 +171,9 @@ func TestReleaseStorage_CreatePrunesAfterHeadClassification(t *testing.T) {
 	assert.Equal(t, 2, countActions(actions, "delete"))
 	assert.Equal(t, 1, countActions(actions, "create"))
 
-	var names []string
-	for _, secret := range listTestKubeSecrets(t, s, testNamespace) {
-		names = append(names, secret.Name)
-	}
+	names := lo.Map(listTestKubeSecrets(t, s, testNamespace), func(secret corev1.Secret, _ int) string {
+		return secret.Name
+	})
 
 	assert.ElementsMatch(t, []string{"sh.helm.release.v1.myrel.v3", "sh.helm.release.v1.myrel.v4", "sh.helm.release.v1.myrel.v5"}, names,
 		"an undecodable revision is pruned like any other")

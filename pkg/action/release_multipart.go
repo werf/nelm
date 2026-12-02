@@ -25,19 +25,20 @@ func loadInstallPredecessors(ctx context.Context, history *release.History, opts
 
 	groups := release.LoadRevisionOptions{Resources: opts.needDeployed, CompareDeployed: opts.compareConfig}
 	if opts.artifact {
-		for _, r := range revisions {
-			status := helmstatus.Status(r.Status)
-			if status == helmstatus.StatusDeployed || status.IsPending() {
-				groups.FullForVersions = append(groups.FullForVersions, r.Version)
-			}
-		}
+		versions := lo.FilterMap(revisions, func(revision release.Revision, _ int) (int, bool) {
+			status := helmstatus.Status(revision.Status)
+
+			return revision.Version, status == helmstatus.StatusDeployed || status.IsPending()
+		})
+		groups.FullForVersions = append(groups.FullForVersions, versions...)
 	}
 
 	if opts.autoRollback {
 		// Pruning can remove the rollback source before the install fails.
-		for _, r := range release.DeployedRevisions(revisions) {
-			groups.FullForVersions = append(groups.FullForVersions, r.Version)
-		}
+		versions := lo.Map(release.DeployedRevisions(revisions), func(revision release.Revision, _ int) int {
+			return revision.Version
+		})
+		groups.FullForVersions = append(groups.FullForVersions, versions...)
 	}
 
 	data, found, err := history.LoadLastRevision(ctx, groups)

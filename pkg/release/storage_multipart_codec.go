@@ -14,9 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	chartv2 "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
@@ -406,14 +408,10 @@ func revisionResourcesFromRelease(rls *helmrelease.Release) *RevisionResources {
 		return resources
 	}
 
-	for _, file := range rls.Chart.Files {
-		if file == nil || file.Name != "patches.yaml" {
-			continue
-		}
-
+	if file, found := lo.Find(rls.Chart.Files, func(file *chartcommon.File) bool {
+		return file != nil && file.Name == "patches.yaml"
+	}); found {
 		resources.Patches = []RevisionPatchFile{{ChartScope: rls.Chart.Name(), Data: file.Data}}
-
-		break
 	}
 
 	return resources

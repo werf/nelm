@@ -899,10 +899,15 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		if opts.AutoRollback && prevDeployedRelease != nil {
 			preloaded := []helmrel.Accessor{prevDeployedRelease, prevRelease}
-			for _, info := range relInfos {
-				if !usePlan && info.Release != nil && info.Release.Accessor.Version() != newRevision {
-					preloaded = append(preloaded, info.Release.Accessor)
-				}
+			if !usePlan {
+				previous := lo.FilterMap(relInfos, func(info *plan.ReleaseInfo, _ int) (helmrel.Accessor, bool) {
+					if info.Release == nil {
+						return nil, false
+					}
+
+					return info.Release.Accessor, info.Release.Accessor.Version() != newRevision
+				})
+				preloaded = append(preloaded, previous...)
 			}
 
 			runRollbackPlanResult, nonCritErrs, critErrs := runRollbackPlan(failureCtx, releaseName, releaseNamespace, newRelease, prevDeployedRelease, taskStore, logStore, informerFactory, history, clientFactory, runRollbackPlanOptions{

@@ -530,12 +530,11 @@ func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*sto
 		return objects[i].Key < objects[j].Key
 	})
 
-	var items []metav1.PartialObjectMetadata
-	for _, obj := range objects {
-		items = append(items, metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
+	items := lo.Map(objects, func(obj *storedObject, _ int) metav1.PartialObjectMetadata {
+		return metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
 			Name: obj.Key, Namespace: obj.Namespace, UID: types.UID(obj.UID), ResourceVersion: obj.ResourceVersion, Labels: maps.Clone(obj.Labels), Annotations: maps.Clone(obj.Annotations),
-		}})
-	}
+		}}
+	})
 
 	middle := len(items) / 2
 	metadataClient := &pagedMetadataClient{ResourceInterface: s.metadataClient.Resource(s.backend.gvr()).Namespace(testNamespace), pages: map[string]*metav1.PartialObjectMetadataList{

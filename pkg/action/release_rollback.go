@@ -225,11 +225,10 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		groups.FullForVersions = []int{target.Version}
 		if opts.Revision == 0 {
 			// A copied Helm guard can look successful until LoadLastRevision inspects it.
-			for _, r := range release.DeployedRevisions(revisions) {
-				if r.Version < target.Version {
-					groups.FullForVersions = append(groups.FullForVersions, r.Version)
-				}
-			}
+			versions := lo.FilterMap(release.DeployedRevisions(revisions), func(revision release.Revision, _ int) (int, bool) {
+				return revision.Version, revision.Version < target.Version
+			})
+			groups.FullForVersions = append(groups.FullForVersions, versions...)
 		}
 	}
 
