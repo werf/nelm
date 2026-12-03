@@ -11,11 +11,68 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
+
+func TestDeleteMultipartObjectChecksMetadataOnlyAfterTimeout(t *testing.T) {
+	const key = "multipart-state"
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			timeout := apierrors.NewTimeoutError("delete response lost", 1)
+			resource := schema.GroupResource{Resource: string(kind) + "s"}
+			serverTimeout := apierrors.NewServerTimeout(resource, "delete", 1)
+
+			for _, test := range []struct {
+				name         string
+				deleteErr    error
+				removed      bool
+				getErr       error
+				wantGetCount int
+			}{
+				{name: "not found", deleteErr: apierrors.NewNotFound(resource, key), removed: true},
+				{name: "deleted after timeout", deleteErr: timeout, removed: true, wantGetCount: 1},
+				{name: "still present after timeout", deleteErr: timeout, wantGetCount: 1},
+				{name: "deleted after server timeout", deleteErr: serverTimeout, removed: true, wantGetCount: 1},
+				{name: "metadata read failed after timeout", deleteErr: serverTimeout, getErr: assert.AnError, wantGetCount: 1},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					ctx := t.Context()
+					s := newTestMultipartStorage(t, kind)
+					obj := &storedObject{Namespace: testNamespace, Key: key}
+					require.NoError(t, s.backend.create(ctx, obj))
+
+					s.client.PrependReactor("delete", s.backend.gvr().Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+						if test.removed {
+							require.NoError(t, s.client.Tracker().Delete(s.backend.gvr(), testNamespace, key))
+						}
+
+						return true, nil, test.deleteErr
+					})
+
+					if test.getErr != nil {
+						s.metadataClient.PrependReactor("get", s.backend.gvr().Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+							return true, nil, test.getErr
+						})
+					}
+
+					err := s.backend.deleteMultipartObject(ctx, obj)
+					if test.removed {
+						require.NoError(t, err)
+					} else {
+						require.ErrorIs(t, err, errUnconfirmedHistoryMutation)
+						require.ErrorIs(t, err, test.deleteErr)
+					}
+
+					assert.Equal(t, test.wantGetCount, countActions(s.metadataClient.Actions(), "get"))
+				})
+			}
+		})
+	}
+}
 
 func TestMultipartRevisionKeepsOneGenerationPerGroup(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {

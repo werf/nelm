@@ -472,7 +472,7 @@ func TestMultipartUnpublishedAttemptRejectsUpdates(t *testing.T) {
 	}
 }
 
-func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
+func TestMultipartDeleteContinuesWhenFinalizerDelaysRemoval(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, target := range []string{"head", "part", "state"} {
@@ -531,29 +531,27 @@ func TestMultipartDeleteRetainsStateUntilObjectsDisappear(t *testing.T) {
 				_, err = h.CheckMutation(ctx, CheckMutationOptions{})
 				require.NoError(t, err)
 
-				revision := h.Revisions()[0]
-				deleteErr := h.DeleteRelease(ctx, rls.Name, 1)
-				_, remaining, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
+				s.metadataClient.ClearActions()
+				require.NoError(t, h.DeleteRelease(ctx, rls.Name, 1))
+				assert.Zero(t, countActions(s.metadataClient.Actions(), "get"))
+				assert.Empty(t, h.Revisions())
+
+				retained, err := s.backend.getObjectMetadata(ctx, testNamespace, targetName)
 				require.NoError(t, err)
-				assert.False(t, remaining.Deleting)
+				assert.True(t, retained.deleting)
 
-				_, headErr := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rls.Name, 1))
+				objects, err := s.backend.multipartMetadata(ctx, testNamespace, rls.Name, 1)
+				require.NoError(t, err)
+
 				if target == "head" {
-					require.NoError(t, headErr)
-
-					_, err := getTestRelease(ctx, s.storage, rls.Name, 1)
-					require.ErrorIs(t, err, ErrRevisionDeleting)
-					_, err = h.LoadRevision(ctx, revision, LoadRevisionOptions{})
-					require.ErrorIs(t, err, ErrRevisionDeleting)
+					assert.Empty(t, objects)
 				} else {
-					require.ErrorIs(t, headErr, ErrReleaseNotFound)
-					s.metadataClient.ClearActions()
-					assert.Empty(t, h.Revisions())
-					assert.Empty(t, s.metadataClient.Actions())
-				}
+					require.Len(t, objects, 1)
+					assert.Equal(t, targetName, objects[0].Key)
 
-				require.ErrorIs(t, deleteErr, ErrRevisionDeleting)
-				require.ErrorContains(t, deleteErr, targetName)
+					_, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rls.Name, 1))
+					require.ErrorIs(t, err, ErrReleaseNotFound)
+				}
 			})
 		}
 	}

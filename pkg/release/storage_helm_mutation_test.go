@@ -217,6 +217,7 @@ func TestHelmPendingRollbackCleanup(t *testing.T) {
 				h, err := BuildHistory(ctx, rls.Name, s.storage)
 				require.NoError(t, err)
 				s.client.ClearActions()
+				s.metadataClient.ClearActions()
 
 				_, err = h.CheckMutation(ctx, CheckMutationOptions{ReadOnly: true})
 				require.NoError(t, err)
@@ -225,6 +226,7 @@ func TestHelmPendingRollbackCleanup(t *testing.T) {
 
 				_, err = h.CheckMutation(ctx, CheckMutationOptions{})
 				require.NoError(t, err)
+				assert.Empty(t, s.metadataClient.Actions())
 				require.Len(t, s.client.Actions(), 1)
 				deletion, ok := s.client.Actions()[0].(k8stesting.DeleteAction)
 				require.True(t, ok)
@@ -240,6 +242,37 @@ func TestHelmPendingRollbackCleanup(t *testing.T) {
 				assert.Equal(t, rls.Config, got.Config())
 			})
 		}
+	}
+}
+
+func TestHelmPendingRollbackCleanupRejectsUpdatedTail(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			rls := multipartTestRelease(t, 1)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+
+			tail := newTestStoredObject(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusPendingRollback))
+			tail.Annotations = nil
+			require.NoError(t, s.backend.create(ctx, tail))
+			h, err := BuildHistory(ctx, rls.Name, s.storage)
+			require.NoError(t, err)
+
+			tail.Labels[storageLabelStatus] = helmreleasecommon.StatusFailed.String()
+			require.NoError(t, s.backend.update(ctx, tail))
+			s.metadataClient.ClearActions()
+
+			_, err = h.CheckMutation(ctx, CheckMutationOptions{})
+			require.True(t, apierrors.IsConflict(err), "%v", err)
+			assert.Empty(t, s.metadataClient.Actions())
+
+			observed, err := s.backend.getObjectMetadata(ctx, testNamespace, tail.Key)
+			require.NoError(t, err)
+			assert.Equal(t, tail.UID, observed.UID)
+			assert.Equal(t, tail.ResourceVersion, observed.ResourceVersion)
+			assert.Equal(t, helmreleasecommon.StatusFailed.String(), observed.Labels[storageLabelStatus])
+		})
 	}
 }
 

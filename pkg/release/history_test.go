@@ -994,9 +994,21 @@ func TestHistoryDoesNotReuseHeadAfterDeletionReadbackError(t *testing.T) {
 	_, err = history.LoadRevision(ctx, revision, LoadRevisionOptions{})
 	require.NoError(t, err)
 
+	headKey := storageKey(rel.Name, 1)
+	deleteErr := fmt.Errorf("delete Helm head: %w", apierrors.NewTimeoutError("delete response lost", 1))
+	s.client.PrependReactor("delete", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.(k8stesting.DeleteAction).GetName() != headKey {
+			return false, nil, nil
+		}
+
+		require.NoError(t, s.client.Tracker().Delete(s.backend.gvr(), testNamespace, headKey))
+
+		return true, nil, deleteErr
+	})
+
 	failed := false
 	s.metadataClient.PrependReactor("get", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if !failed && action.(k8stesting.GetAction).GetName() == storageKey(rel.Name, 1) {
+		if !failed && action.(k8stesting.GetAction).GetName() == headKey {
 			failed = true
 			return true, nil, apierrors.NewTooManyRequests("retry metadata read", 1)
 		}
@@ -1005,7 +1017,8 @@ func TestHistoryDoesNotReuseHeadAfterDeletionReadbackError(t *testing.T) {
 	})
 
 	err = history.DeleteRelease(ctx, rel.Name, 1)
-	require.ErrorContains(t, err, "confirm deletion")
+	require.ErrorIs(t, err, errUnconfirmedHistoryMutation)
+	require.ErrorIs(t, err, deleteErr)
 	require.True(t, failed)
 
 	_, err = history.LoadRevision(ctx, revision, LoadRevisionOptions{})

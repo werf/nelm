@@ -73,29 +73,14 @@ func (b *kubeStorageBackend) deleteMultipartObject(ctx context.Context, obj *sto
 		panic(fmt.Sprintf("unexpected kube storage kind %q", b.kind))
 	}
 
-	if apierrors.IsNotFound(err) {
+	if err == nil || apierrors.IsNotFound(err) {
 		return nil
 	}
 
-	if err == nil || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) {
+	if apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) {
 		_, readErr := b.getObjectMetadata(ctx, obj.Namespace, obj.Key)
 		if errors.Is(readErr, ErrReleaseNotFound) {
 			return nil
-		}
-
-		if err == nil {
-			if readErr != nil {
-				return fmt.Errorf("%w: confirm deletion of storage object %q; remaining data retained: %w", errUnconfirmedHistoryMutation, obj.Key, readErr)
-			}
-
-			version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
-			if err != nil {
-				return fmt.Errorf("%w: identify retained object %q: %w", errUnconfirmedHistoryMutation, obj.Key, err)
-			}
-
-			revision := Revision{Name: obj.Labels[storageLabelName], Namespace: obj.Namespace, Version: version, deletingObject: obj.Key}
-
-			return fmt.Errorf("%w: %w; inspect its finalizers", errUnconfirmedHistoryMutation, deletingRevisionError(revision))
 		}
 	}
 
