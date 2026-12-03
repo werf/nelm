@@ -879,6 +879,47 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 	}
 }
 
+func TestOrdinaryHistoryStateUpdateRejectsStaleFullRelease(t *testing.T) {
+	payload := multipartTestRelease(t, 1).Config["large"].(string)
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, tc := range []struct {
+			name        string
+			description string
+		}{
+			{name: "ordinary"},
+			{name: "promote", description: payload[900000:1150000]},
+		} {
+			t.Run(string(kind)+"/"+tc.name, func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				rel := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+				rel.Config = map[string]any{"large": payload[:900000]}
+				full := multipartTestAccessor(t, rel)
+				history, err := BuildHistory(ctx, rel.Name, s.storage)
+				require.NoError(t, err)
+				require.NoError(t, history.CreateRelease(ctx, full))
+
+				head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+				require.NoError(t, err)
+
+				head.Labels["team"] = "blue"
+				head.Annotations["changed"] = "after-read"
+				require.NoError(t, s.backend.update(ctx, head))
+
+				state := RevisionState{Status: helmreleasecommon.StatusSuperseded, Description: tc.description}
+				err = history.UpdateReleaseState(ctx, revisionFromRelease(rel), state, UpdateReleaseStateOptions{FullRelease: full})
+				assert.True(t, apierrors.IsConflict(err), "%v", err)
+
+				current, err := s.backend.get(ctx, testNamespace, head.Key)
+				require.NoError(t, err)
+				assert.Equal(t, "deployed", current.Labels[storageLabelStatus])
+				assert.Equal(t, "blue", current.Labels["team"])
+				assert.Equal(t, "after-read", current.Annotations["changed"])
+			})
+		}
+	}
+}
+
 func TestHistoryReadsMultipartStateOncePerUpgrade(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {

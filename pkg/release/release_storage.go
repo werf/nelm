@@ -13,6 +13,7 @@ import (
 	"strconv"
 
 	"github.com/samber/lo"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/werf/nelm/v2/pkg/common"
@@ -718,15 +719,21 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 	}
 
 	if backend, ok := s.backend.(*kubeStorageBackend); ok && len(obj.Body) > multipartObjectLimit {
-		if predecessor != nil {
+		if predecessor != nil && len(predecessor.Body) > 0 {
 			obj.Annotations = maps.Clone(rls.Info.Annotations)
 		} else {
-			var err error
-
-			predecessor, err = backend.get(ctx, obj.Namespace, obj.Key)
+			current, err := backend.get(ctx, obj.Namespace, obj.Key)
 			if err != nil {
 				return fmt.Errorf("get release object %q (namespace: %q): %w", obj.Key, obj.Namespace, err)
 			}
+
+			if predecessor != nil && !sameHistoryObject(predecessor, current) {
+				err := apierrors.NewConflict(backend.gvr().GroupResource(), obj.Key, errors.New("release changed since the revision was read"))
+
+				return fmt.Errorf("replace ordinary revision with a multipart one: %w", err)
+			}
+
+			predecessor = current
 		}
 
 		write, err := backend.prepareMultipart(rls, obj, &multipartPredecessor{
