@@ -322,7 +322,7 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *h
 				return fmt.Errorf("get multipart state %q: %w", obj.Key, err)
 			}
 
-			if current.UID == "" || current.ResourceVersion == "" || current.UID != obj.UID || current.ResourceVersion != obj.ResourceVersion {
+			if current.UID == "" || current.ResourceVersion == "" || !sameHistoryObject(current, obj) {
 				return fmt.Errorf("multipart state %q changed during cleanup", obj.Key)
 			}
 

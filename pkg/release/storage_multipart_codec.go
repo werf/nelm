@@ -158,7 +158,17 @@ func decodeMultipartState(obj *storedObject) (*multipartState, error) {
 		return nil, fmt.Errorf("%w: decode multipart state %q: %w", ErrReleaseUndecodable, obj.Key, err)
 	}
 
-	if state.FormatVersion != "v1" || state.Name == "" || state.Namespace != obj.Namespace || state.Revision <= 0 || obj.Key != multipartStateName(state.Name, state.Revision) || obj.Labels[storageLabelOwner] != multipartOwner || obj.Labels[multipartRoleLabel] != "state" || obj.Labels[storageLabelName] != state.Name || obj.Labels[storageLabelVersion] != fmt.Sprint(state.Revision) || obj.Labels[storageLabelStatus] != state.Info.Status.String() || obj.Labels[multipartPhaseLabel] != state.Phase {
+	labels := obj.Labels
+	if state.FormatVersion != "v1" ||
+		state.Namespace != obj.Namespace ||
+		state.Revision <= 0 ||
+		obj.Key != multipartStateName(state.Name, state.Revision) ||
+		labels[storageLabelOwner] != multipartOwner ||
+		labels[multipartRoleLabel] != "state" ||
+		labels[storageLabelName] != state.Name ||
+		labels[storageLabelVersion] != fmt.Sprint(state.Revision) ||
+		labels[storageLabelStatus] != state.Info.Status.String() ||
+		labels[multipartPhaseLabel] != state.Phase {
 		return nil, fmt.Errorf("%w: invalid identity or format of multipart state %q", ErrReleaseUndecodable, obj.Key)
 	}
 
@@ -176,7 +186,9 @@ func decodeMultipartState(obj *storedObject) (*multipartState, error) {
 			group := state.Groups[name]
 
 			digest, err := hex.DecodeString(group.SHA256)
-			if err != nil || len(digest) != sha256.Size || group.PartCount < 1 || group.CompressedSize < 1 || group.PartCount > group.CompressedSize || len(validation.IsDNS1123Label(group.Generation)) != 0 {
+			if err != nil || len(digest) != sha256.Size ||
+				group.PartCount < 1 || group.PartCount > group.CompressedSize ||
+				len(validation.IsDNS1123Label(group.Generation)) != 0 {
 				return nil, fmt.Errorf("%w: invalid group %q in multipart state %q", ErrReleaseUndecodable, name, obj.Key)
 			}
 		}

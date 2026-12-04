@@ -395,7 +395,10 @@ func (b *kubeStorageBackend) writeMultipartObject(ctx context.Context, obj *stor
 	}
 
 	observed, err := b.get(ctx, obj.Namespace, obj.Key)
-	if err == nil && (creating || observed.UID == uid) && sameMultipartContent(observed, obj) && observed.UID != "" && observed.ResourceVersion != "" && (creating || observed.ResourceVersion != rv) {
+	if err == nil &&
+		observed.UID != "" && observed.ResourceVersion != "" &&
+		(creating || observed.UID == uid && observed.ResourceVersion != rv) &&
+		sameMultipartContent(observed, obj) {
 		obj.kubeMeta, obj.UID, obj.ResourceVersion = observed.kubeMeta, observed.UID, observed.ResourceVersion
 
 		return nil

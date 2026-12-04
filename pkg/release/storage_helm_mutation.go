@@ -75,13 +75,17 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 
 		status := heads[version].Labels[storageLabelStatus]
 
-		head := heads[version-1]
-		if head == nil || sources[version-2] == nil {
+		head, source := heads[version-1], sources[version-2]
+		if head == nil || source == nil {
 			continue
 		}
 
-		superseded := head.Labels[storageLabelStatus] == helmreleasecommon.StatusSuperseded.String() && status == helmreleasecommon.StatusFailed.String()
-		if !superseded && (!pendingAfterMultipart(version-1) || (status != helmreleasecommon.StatusDeployed.String() && status != helmreleasecommon.StatusFailed.String())) {
+		headStatus := head.Labels[storageLabelStatus]
+		superseded := headStatus == helmreleasecommon.StatusSuperseded.String() && status == helmreleasecommon.StatusFailed.String()
+		pending := headStatus == helmreleasecommon.StatusPendingRollback.String() &&
+			(status == helmreleasecommon.StatusDeployed.String() || status == helmreleasecommon.StatusFailed.String())
+
+		if !superseded && !pending {
 			continue
 		}
 
@@ -90,7 +94,7 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", version-1, err)
 		}
 
-		if body.UID != head.UID || body.ResourceVersion != head.ResourceVersion {
+		if !sameHistoryObject(body, head) {
 			return result, fmt.Errorf("helm rollback revision %d changed since the history was read; retry the command", version-1)
 		}
 
@@ -135,12 +139,12 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 			return result, fmt.Errorf("release %q has an interrupted Helm rollback followed by revision %d; use Nelm to roll back explicitly to revision %d", name, version, version-2)
 		}
 
-		result.recoverySource, err = b.loadRecoverySource(ctx, sources[version-2])
+		result.recoverySource, err = b.loadRecoverySource(ctx, source)
 		if err != nil {
 			return result, fmt.Errorf("load multipart rollback source revision %d: %w", version-2, err)
 		}
 
-		result.rescueState = sources[version-2]
+		result.rescueState = source
 
 		return result, nil
 	}
@@ -167,7 +171,7 @@ func (b *kubeStorageBackend) loadRecoverySource(ctx context.Context, source *sto
 		return nil, fmt.Errorf("get rollback source state %q: %w", source.Key, err)
 	}
 
-	if source.UID == "" || obj.UID != source.UID || obj.ResourceVersion != source.ResourceVersion {
+	if source.UID == "" || !sameHistoryObject(obj, source) {
 		return nil, fmt.Errorf("multipart rollback source %q changed since the history was read", source.Key)
 	}
 

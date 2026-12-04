@@ -89,7 +89,8 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	if kubernetes && revision.Multipart {
 		if snapshot != nil && snapshot.mutationChecked {
 			entry := snapshot.entry(revision.Version)
-			if entry != nil && entry.visible && !entry.ignored && entry.head != nil && entry.state != nil && entry.state.object.head == entry.head && !entry.state.unresolvedHead {
+			if entry != nil && entry.visible && !entry.ignored &&
+				entry.head != nil && entry.state != nil && entry.state.object.head == entry.head {
 				head = entry.head
 			}
 		}
@@ -180,9 +181,10 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 		}
 	}
 
-	if snapshot != nil && snapshot.entry(revision.Version) != nil {
+	if entry := snapshot.entry(revision.Version); entry != nil {
 		snapshot.recordRevision(head, nil)
-		snapshot.entry(revision.Version).ordinaryObserved = true
+
+		entry.ordinaryObserved = true
 	}
 
 	return data, nil
@@ -322,7 +324,16 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *stored
 			return nil, fmt.Errorf("read part %q: %w", key, err)
 		}
 
-		if part.Namespace != namespace || part.Key != key || part.DataKey != multipartChunkKey || part.Labels[storageLabelOwner] != multipartOwner || part.Labels[storageLabelName] != state.Name || part.Labels[storageLabelVersion] != fmt.Sprint(state.Revision) || part.Labels[multipartRoleLabel] != "part" || part.Labels[multipartGroupLabel] != name || part.Labels[multipartGenerationLabel] != descriptor.Generation {
+		labels := part.Labels
+		if part.Namespace != namespace ||
+			part.Key != key ||
+			part.DataKey != multipartChunkKey ||
+			labels[storageLabelOwner] != multipartOwner ||
+			labels[storageLabelName] != state.Name ||
+			labels[storageLabelVersion] != fmt.Sprint(state.Revision) ||
+			labels[multipartRoleLabel] != "part" ||
+			labels[multipartGroupLabel] != name ||
+			labels[multipartGenerationLabel] != descriptor.Generation {
 			return nil, fmt.Errorf("%w: part %q has invalid ownership or identity", ErrReleaseUndecodable, key)
 		}
 

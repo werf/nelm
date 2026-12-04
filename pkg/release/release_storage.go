@@ -644,10 +644,6 @@ func (s *ReleaseStorage) readableRevisions(ctx context.Context, namespace, name 
 }
 
 func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, protected map[int]bool, inventory multipartCleanupInventory) error {
-	if maximum < 0 {
-		return nil
-	}
-
 	if len(revisions) <= maximum {
 		return nil
 	}

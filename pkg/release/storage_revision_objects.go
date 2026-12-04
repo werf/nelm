@@ -30,7 +30,9 @@ func copyMultipartChartSummary(summary *ReleaseSummaryChart) *ReleaseSummaryChar
 
 func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedObject, revision Revision, snapshot *historyMetadata) (*storedObject, *multipartState, error) {
 	entry := snapshot.entry(revision.Version)
-	if snapshot != nil && !snapshot.readOnly && entry != nil && entry.state != nil && !entry.state.unresolvedHead && !head.deleting && cachedObjectMatches(head, entry.head) && entry.state.object.head == entry.head && entry.state.decoded != nil {
+	if entry != nil && !snapshot.readOnly && entry.state != nil &&
+		!head.deleting && cachedObjectMatches(head, entry.head) &&
+		entry.state.object.head == entry.head && entry.state.decoded != nil {
 		return entry.state.object, entry.state.decoded, nil
 	}
 

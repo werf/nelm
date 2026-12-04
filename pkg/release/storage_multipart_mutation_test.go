@@ -851,7 +851,9 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 
 				history, err := BuildHistory(ctx, rel.Name, s.storage)
 				require.NoError(t, err)
-				require.Len(t, history.Revisions(), 1)
+
+				before := history.Revisions()
+				require.Len(t, before, 1)
 
 				s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
 					metadata, err := apimeta.Accessor(a.(k8stesting.UpdateAction).GetObject())
@@ -861,9 +863,15 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 					return false, nil, nil
 				})
 
-				err = history.UpdateReleaseState(ctx, history.Revisions()[0], RevisionState{Status: helmreleasecommon.StatusSuperseded}, UpdateReleaseStateOptions{})
-				require.Error(t, err)
-				assert.NotEqual(t, []Revision{{Name: rel.Name, Namespace: testNamespace, Version: 1, Status: "superseded"}}, history.Revisions())
+				err = history.UpdateReleaseState(ctx, before[0], RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{})
+
+				if before[0].Multipart {
+					require.ErrorContains(t, err, "invalid multipart state phase")
+					assert.Empty(t, history.Revisions())
+				} else {
+					require.ErrorContains(t, err, "does not match updated revision")
+					assert.Equal(t, before, history.Revisions())
+				}
 			})
 		}
 	}
