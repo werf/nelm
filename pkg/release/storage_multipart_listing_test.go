@@ -94,7 +94,7 @@ func TestKubeLatestSummariesRejectMismatchedStateUID(t *testing.T) {
 	}
 }
 
-func TestKubeLatestSummariesPreserveListErrors(t *testing.T) {
+func TestKubeSummaryListingsPreserveListErrors(t *testing.T) {
 	ctx := t.Context()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, owner := range []string{storageOwner, multipartOwner} {
@@ -102,7 +102,7 @@ func TestKubeLatestSummariesPreserveListErrors(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 				cause := apierrors.NewForbidden(s.backend.gvr().GroupResource(), "", errors.New("access denied"))
 				s.client.PrependReactor("list", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-					if action.(k8stesting.ListAction).GetListRestrictions().Labels.Matches(labels.Set{storageLabelOwner: owner}) {
+					if action.(k8stesting.ListAction).GetListRestrictions().Labels.Matches(labels.Set{storageLabelOwner: owner, storageLabelName: "app"}) {
 						return true, nil, fmt.Errorf("list test storage objects: %w", cause)
 					}
 
@@ -110,6 +110,8 @@ func TestKubeLatestSummariesPreserveListErrors(t *testing.T) {
 				})
 
 				_, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
+				require.ErrorIs(t, err, cause)
+				_, err = s.storage.ListRevisionSummaries(ctx, "app", ListRevisionSummariesOptions{})
 				require.ErrorIs(t, err, cause)
 			})
 		}
@@ -416,6 +418,51 @@ func TestMultipartLinkRequiresSameIdentity(t *testing.T) {
 	}
 }
 
+func TestMultipartHistoryListsSelectedStates(t *testing.T) {
+	ctx := t.Context()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			for version := 1; version <= 3; version++ {
+				rls := multipartTestRelease(t, version)
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+			}
+
+			for _, limit := range []int{0, 2} {
+				s.client.ClearActions()
+				s.metadataClient.ClearActions()
+
+				summaries, err := s.storage.ListRevisionSummaries(ctx, "multipart", ListRevisionSummariesOptions{Limit: limit})
+				require.NoError(t, err)
+
+				if limit == 0 {
+					assert.Equal(t, []int{1, 2, 3}, summaryVersions(t, summaries))
+					assert.Empty(t, s.metadataClient.Actions())
+					require.Len(t, s.client.Actions(), 2)
+				} else {
+					assert.Equal(t, []int{2, 3}, summaryVersions(t, summaries))
+					assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"))
+					require.Len(t, s.client.Actions(), 1)
+				}
+
+				for _, action := range s.client.Actions() {
+					list, ok := action.(k8stesting.ListAction)
+					require.True(t, ok)
+
+					selector := list.GetListRestrictions().Labels
+					labelsFor := labels.Set{storageLabelOwner: multipartOwner, storageLabelName: "multipart", storageLabelVersion: "1", multipartRoleLabel: "part"}
+					assert.False(t, selector.Matches(labelsFor))
+
+					if limit > 0 {
+						labelsFor[multipartRoleLabel] = "state"
+						assert.False(t, selector.Matches(labelsFor))
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestMultipartSummaryAPIErrors(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
@@ -437,11 +484,6 @@ func TestMultipartSummaryAPIErrors(t *testing.T) {
 
 					return false, nil, nil
 				})
-
-				if key == multipartStateName(rls.Name, 1) {
-					_, err := s.storage.ListRevisionSummaries(ctx, rls.Name, ListRevisionSummariesOptions{})
-					require.ErrorIs(t, err, context.Canceled)
-				}
 
 				selected := revisionFromRelease(rls)
 				selected.Multipart = true
@@ -476,14 +518,13 @@ func TestMultipartAuthoritativeSelectorAndSummary(t *testing.T) {
 	require.Len(t, latest, 1)
 	assert.Equal(t, 1, latest[0].Version)
 
-	summaries, err := s.storage.ListRevisionSummaries(ctx, rls.Name, ListRevisionSummariesOptions{})
-	require.NoError(t, err)
-	require.Len(t, summaries, 2)
-
-	for _, action := range s.client.Actions() {
-		if action.GetVerb() == "get" {
-			assert.NotContains(t, action.(k8stesting.GetAction).GetName(), ".part-")
-		}
+	for _, limit := range []int{0, 2} {
+		s.client.ClearActions()
+		summaries, err := s.storage.ListRevisionSummaries(ctx, rls.Name, ListRevisionSummariesOptions{Limit: limit})
+		require.NoError(t, err)
+		assert.Equal(t, []int{1, 2}, summaryVersions(t, summaries))
+		assert.Equal(t, 2, countActions(s.client.Actions(), "list"))
+		assert.Zero(t, countActions(s.client.Actions(), "get"))
 	}
 }
 

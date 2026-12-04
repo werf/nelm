@@ -204,7 +204,7 @@ func (b *kubeStorageBackend) listBodies(ctx context.Context, namespace, selector
 }
 
 func (b *kubeStorageBackend) listMetadata(ctx context.Context, namespace, releaseName string, withAnnotations bool) ([]*storedObject, error) {
-	selector, err := kubeStorageSelector(releaseName, nil)
+	selector, err := kubeStorageSelector(storageOwner, releaseName, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +260,7 @@ func (b *kubeStorageBackend) listMetadataPages(ctx context.Context, namespace, s
 }
 
 func (b *kubeStorageBackend) listWithBodies(ctx context.Context, namespace, releaseName string, versions []int, fn func(obj *storedObject) error) error {
-	selector, err := kubeStorageSelector(releaseName, versions)
+	selector, err := kubeStorageSelector(storageOwner, releaseName, versions)
 	if err != nil {
 		return err
 	}
@@ -403,8 +403,11 @@ func kubeStorageError(err error) error {
 	return err
 }
 
-func kubeStorageSelector(releaseName string, versions []int) (string, error) {
-	set := labels.Set{storageLabelOwner: storageOwner}
+func kubeStorageSelector(owner, releaseName string, versions []int) (string, error) {
+	set := labels.Set{storageLabelOwner: owner}
+	if owner == multipartOwner {
+		set[multipartRoleLabel] = "state"
+	}
 
 	if releaseName != "" {
 		if errs := validation.IsValidLabelValue(releaseName); len(errs) != 0 {

@@ -273,10 +273,6 @@ func (s *ReleaseStorage) ListLatestSummaries(ctx context.Context, opts ListLates
 }
 
 func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error) {
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		return s.kubeRevisionSummaries(ctx, backend, name, opts)
-	}
-
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return nil, err
@@ -284,6 +280,10 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 
 	if name == "" {
 		return nil, errors.New("release name is required")
+	}
+
+	if backend, ok := s.backend.(*kubeStorageBackend); ok {
+		return backend.listRevisionSummaries(ctx, namespace, name, opts)
 	}
 
 	var versions []int

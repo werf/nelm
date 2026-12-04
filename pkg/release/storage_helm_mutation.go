@@ -103,7 +103,7 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", version-1, err)
 		}
 
-		if diagnostic.Manifest == multipartManifest {
+		if diagnostic.MultipartManifest {
 			continue
 		}
 

@@ -5,7 +5,9 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,6 +86,24 @@ func TestDecodeStoredObject_TakesNamespaceFromObjectWhenBodyHasNone(t *testing.T
 
 	decoded.Labels["owner"] = "changed"
 	assert.Equal(t, "helm", obj.Labels["owner"], "the decoded release must not share labels with the stored object")
+}
+
+func TestMultipartManifestMarker(t *testing.T) {
+	var escaped strings.Builder
+	escaped.WriteByte('"')
+
+	for _, char := range multipartManifest {
+		fmt.Fprintf(&escaped, `\u%04x`, char)
+	}
+
+	escaped.WriteByte('"')
+
+	var marker multipartManifestMarker
+	require.NoError(t, json.Unmarshal([]byte(escaped.String()), &marker))
+	assert.True(t, bool(marker))
+	require.NoError(t, json.Unmarshal([]byte(`"`+strings.Repeat("x", 4096)+`"`), &marker))
+	assert.False(t, bool(marker))
+	require.Error(t, json.Unmarshal([]byte(`{}`), &marker))
 }
 
 func TestDecodeStoredSummary_MatchesFullDecode(t *testing.T) {

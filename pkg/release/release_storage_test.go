@@ -405,43 +405,15 @@ func TestReleaseStorage_LatestRevisionsSkipsObjectsThatAreNotRevisions(t *testin
 func TestReleaseStorage_ListRevisionSummariesPaginates(t *testing.T) {
 	s := newTestKubeStorage(t, kubeStorageKindSecret, testNamespace, 0)
 
-	pages := []struct {
-		next    string
-		version int
-	}{
-		{next: "page-1", version: 1},
-		{version: 2},
-	}
-	pageByContinue := map[string]int{"": 0, "page-1": 1}
+	first := newTestStoredObject(t, newTestReleaseWithStatus("myrel", 1, helmreleasecommon.StatusSuperseded))
+	second := newTestStoredObject(t, newTestReleaseWithStatus("myrel", 2, helmreleasecommon.StatusDeployed))
+	paginateTestKubeBodies(t, s, []*storedObject{first}, []*storedObject{second})
 
-	for _, page := range pages {
-		putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", page.version, helmreleasecommon.StatusSuperseded))
-	}
-
-	var calls int
-	s.client.PrependReactor("list", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		calls++
-		require.LessOrEqual(t, calls, len(pages))
-
-		opts := action.(k8stesting.ListActionImpl).GetListOptions()
-		assert.Equal(t, int64(kubeStoragePageSize), opts.Limit)
-
-		page, found := pageByContinue[opts.Continue]
-		require.True(t, found, "unexpected continue token %q", opts.Continue)
-
-		obj := newTestStoredObject(t, newTestReleaseWithStatus("myrel", pages[page].version, helmreleasecommon.StatusSuperseded))
-
-		list := &corev1.SecretList{Items: []corev1.Secret{*newKubeSecret(obj)}}
-		list.Continue = pages[page].next
-
-		return true, list, nil
-	})
-
-	summaries, err := s.storage.ListRevisionSummaries(context.Background(), "myrel", ListRevisionSummariesOptions{})
+	summaries, err := s.storage.ListRevisionSummaries(t.Context(), "myrel", ListRevisionSummariesOptions{})
 	require.NoError(t, err)
-
 	assert.Equal(t, []int{1, 2}, summaryVersions(t, summaries))
-	assert.Equal(t, 2, calls)
+	assert.Len(t, s.client.Actions(), 4)
+	assert.Empty(t, s.metadataClient.Actions())
 }
 
 func TestReleaseStorage_ListRevisionSummariesReportsUndecodableRevision(t *testing.T) {
@@ -459,7 +431,7 @@ func TestReleaseStorage_ListRevisionSummariesReportsUndecodableRevision(t *testi
 	require.ErrorIs(t, summaries[1].DecodeErr, ErrReleaseUndecodable)
 	assert.Nil(t, summaries[1].Summary)
 	assert.Equal(t, "deployed", summaries[1].Revision.Status)
-	assert.Equal(t, 1, countActions(s.client.Actions(), "list"))
+	assert.Equal(t, 2, countActions(s.client.Actions(), "list"))
 }
 
 func TestReleaseStorage_ListRevisionSummariesSortsByVersion(t *testing.T) {

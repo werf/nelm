@@ -20,92 +20,6 @@ import (
 
 var multipartObjectKeyPattern = regexp.MustCompile(`^nelm\.release\.v1\..+\.v[1-9][0-9]*\.(state|(resources|config|defaults|archive)\.[a-z0-9-]+\.part-(0|[1-9][0-9]*))$`)
 
-func (s *ReleaseStorage) kubeRevisionSummaries(ctx context.Context, b *kubeStorageBackend, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error) {
-	namespace, err := s.requireNamespace()
-	if err != nil {
-		return nil, err
-	}
-
-	if name == "" {
-		return nil, errors.New("release name is required")
-	}
-
-	objects, _, err := b.logicalRevisionObjects(ctx, namespace, name, "")
-	if err != nil {
-		return nil, err
-	}
-
-	byVersion := make(map[int]*storedObject, len(objects))
-	for _, obj := range objects {
-		revision, ok, err := logicalObjectRevision(obj)
-		if err != nil {
-			log.Default.Error(ctx, "Skipped storage object: %s", err)
-			continue
-		}
-
-		if ok {
-			byVersion[revision.Version] = obj
-		}
-	}
-
-	selected := slices.Sorted(maps.Keys(byVersion))
-	if opts.Limit > 0 && len(selected) > opts.Limit {
-		selected = selected[len(selected)-opts.Limit:]
-	}
-
-	var (
-		result           []RevisionSummary
-		ordinaryVersions []int
-	)
-
-	ordinary := map[string]*storedObject{}
-	for _, v := range selected {
-		obj := byVersion[v]
-		if obj.Labels[storageLabelOwner] == storageOwner && !obj.deleting {
-			ordinary[obj.Key] = obj
-
-			ordinaryVersions = append(ordinaryVersions, v)
-
-			continue
-		}
-
-		summary, err := b.summarizeLogicalObject(ctx, obj, nil)
-		if err != nil {
-			return nil, err
-		}
-
-		result = append(result, summary)
-	}
-
-	if len(ordinaryVersions) > 0 {
-		if opts.Limit <= 0 && len(ordinaryVersions) == len(byVersion) {
-			ordinaryVersions = nil
-		}
-
-		if err := b.listWithBodies(ctx, namespace, name, ordinaryVersions, func(body *storedObject) error {
-			obj := ordinary[body.Key]
-			if obj == nil {
-				return nil
-			}
-
-			summary, err := b.summarizeLogicalObject(ctx, obj, body)
-			if err != nil {
-				return err
-			}
-
-			result = append(result, summary)
-
-			return nil
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	sort.Slice(result, func(i, j int) bool { return result[i].Revision.Version < result[j].Revision.Version })
-
-	return result, nil
-}
-
 func (s *ReleaseStorage) kubeRevisions(ctx context.Context, b *kubeStorageBackend, namespace, name string, withAnnotations, strict bool) ([]Revision, error) {
 	objects, _, err := b.logicalRevisionObjects(ctx, namespace, name, "")
 	if err != nil {
@@ -261,36 +175,19 @@ func (b *kubeStorageBackend) listLatestSummaries(ctx context.Context, namespace 
 		}
 	}
 
-	if err := b.listSummaryCandidates(ctx, namespace, selector.String(), func(obj *storedObject) error {
-		revision, ok, err := logicalObjectRevision(obj)
-		if err != nil {
-			if obj.Labels[storageLabelOwner] == multipartOwner {
-				return err
-			}
-
-			log.Default.Error(ctx, "Skipped storage object: %s", err)
-
-			return nil
-		}
-
-		if !ok {
-			return nil
-		}
-
+	if err := b.listSummaryCandidates(ctx, namespace, "", selector.String(), func(revision Revision, obj *storedObject) {
 		id := revision.Namespace + "/" + revision.Name
 		if candidate != nil && id != candidateID {
 			summarize()
 		}
 
 		if current, found := latest[id]; found && revision.Version <= current.Revision.Version {
-			return nil
+			return
 		}
 
 		if candidate == nil || revision.Version > candidateRevision.Version {
 			candidate, candidateRevision, candidateID = obj, revision, id
 		}
-
-		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -313,17 +210,140 @@ func (b *kubeStorageBackend) listLatestSummaries(ctx context.Context, namespace 
 	return result, nil
 }
 
-func (b *kubeStorageBackend) listSummaryCandidates(ctx context.Context, namespace, filter string, visit func(*storedObject) error) error {
-	helmSelector, nelmSelector := "owner=helm", "owner=nelm,"+multipartRoleLabel+"!=part"
-	if filter != "" {
-		helmSelector += "," + filter
-		nelmSelector += "," + filter
+func (b *kubeStorageBackend) listLimitedRevisionSummaries(ctx context.Context, namespace, name string, limit int) ([]RevisionSummary, error) {
+	objects, _, err := b.logicalRevisionObjects(ctx, namespace, name, "")
+	if err != nil {
+		return nil, err
+	}
+
+	byVersion := make(map[int]*storedObject, len(objects))
+	for _, obj := range objects {
+		revision, ok, err := logicalObjectRevision(obj)
+		if err != nil {
+			log.Default.Error(ctx, "Skipped storage object: %s", err)
+			continue
+		}
+
+		if ok {
+			byVersion[revision.Version] = obj
+		}
+	}
+
+	versions := slices.Sorted(maps.Keys(byVersion))
+	if len(versions) > limit {
+		versions = versions[len(versions)-limit:]
+	}
+
+	var result []RevisionSummary
+
+	selected := make(map[string]*storedObject, len(versions))
+	versionsByOwner := map[string][]int{}
+
+	for _, version := range versions {
+		obj := byVersion[version]
+		if obj.deleting || (obj.head != nil && obj.head.deleting) {
+			summary, err := b.summarizeLogicalObject(ctx, obj, nil)
+			if err != nil {
+				return nil, err
+			}
+
+			result = append(result, summary)
+
+			continue
+		}
+
+		selected[obj.Key] = obj
+		owner := obj.Labels[storageLabelOwner]
+		versionsByOwner[owner] = append(versionsByOwner[owner], version)
+	}
+
+	for owner, versions := range versionsByOwner {
+		selector, err := kubeStorageSelector(owner, name, versions)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := b.listBodies(ctx, namespace, selector, func(body *storedObject) error {
+			obj := selected[body.Key]
+			if obj == nil {
+				return nil
+			}
+
+			summary, err := b.summarizeLogicalObject(ctx, obj, body)
+			if err != nil {
+				return err
+			}
+
+			result = append(result, summary)
+
+			delete(selected, body.Key)
+
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, obj := range selected {
+		if obj.Labels[storageLabelOwner] == multipartOwner {
+			return nil, fmt.Errorf("read multipart state %q: %w", obj.Key, ErrReleaseNotFound)
+		}
+	}
+
+	return result, nil
+}
+
+func (b *kubeStorageBackend) listRevisionSummaries(ctx context.Context, namespace, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error) {
+	var result []RevisionSummary
+	if opts.Limit > 0 {
+		summaries, err := b.listLimitedRevisionSummaries(ctx, namespace, name, opts.Limit)
+		if err != nil {
+			return nil, err
+		}
+
+		result = summaries
+	} else if err := b.listSummaryCandidates(ctx, namespace, name, "", func(revision Revision, obj *storedObject) {
+		summary := summarizeRevisionBody(revision, obj)
+		warnCopiedMultipartStub(ctx, summary.Revision)
+		result = append(result, summary)
+	}); err != nil {
+		return nil, err
+	}
+
+	sort.Slice(result, func(i, j int) bool { return result[i].Revision.Version < result[j].Revision.Version })
+
+	return result, nil
+}
+
+func (b *kubeStorageBackend) listSummaryCandidates(ctx context.Context, namespace, name, filter string, visit func(Revision, *storedObject)) error {
+	helmSelector, nelmSelector, err := multipartListSelectors(name, filter)
+	if err != nil {
+		return err
+	}
+
+	emit := func(obj *storedObject) error {
+		revision, ok, err := logicalObjectRevision(obj)
+		if err != nil {
+			if obj.Labels[storageLabelOwner] == multipartOwner {
+				return err
+			}
+
+			log.Default.Error(ctx, "Skipped storage object: %s", err)
+
+			return nil
+		}
+
+		if ok {
+			visit(revision, obj)
+		}
+
+		return nil
 	}
 
 	heads := map[string]*storedObject{}
 	if err := b.listBodies(ctx, namespace, helmSelector, func(head *storedObject) error {
 		if head.Labels[multipartStateUIDLabel] == "" {
-			return visit(head)
+			return emit(head)
 		}
 
 		heads[head.Namespace+"/"+head.Key] = head
@@ -346,7 +366,7 @@ func (b *kubeStorageBackend) listSummaryCandidates(ctx context.Context, namespac
 			delete(heads, key)
 
 			if !linkedMultipartHead(head, state) {
-				return visit(head)
+				return emit(head)
 			}
 		} else {
 			if filter == "" {
@@ -363,7 +383,7 @@ func (b *kubeStorageBackend) listSummaryCandidates(ctx context.Context, namespac
 
 		state.head = head
 
-		return visit(state)
+		return emit(state)
 	}); err != nil {
 		return err
 	}
@@ -381,7 +401,7 @@ func (b *kubeStorageBackend) listSummaryCandidates(ctx context.Context, namespac
 			}
 		}
 
-		if err := visit(head); err != nil {
+		if err := emit(head); err != nil {
 			return err
 		}
 	}
@@ -390,24 +410,15 @@ func (b *kubeStorageBackend) listSummaryCandidates(ctx context.Context, namespac
 }
 
 func (b *kubeStorageBackend) logicalRevisionObjects(ctx context.Context, namespace, name, filter string) ([]*storedObject, []*storedObject, error) {
-	if name != "" {
-		if problems := validation.IsValidLabelValue(name); len(problems) > 0 {
-			return nil, nil, fmt.Errorf("invalid release name %q: %v", name, problems)
-		}
+	helmSelector, nelmSelector, err := multipartListSelectors(name, filter)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	states := map[string]*storedObject{}
 	heads := map[string]*storedObject{}
 
-	for _, selector := range []string{"owner=helm", "owner=nelm," + multipartRoleLabel + "!=part"} {
-		if name != "" {
-			selector += ",name=" + name
-		}
-
-		if filter != "" {
-			selector += "," + filter
-		}
-
+	for _, selector := range []string{helmSelector, nelmSelector} {
 		if err := b.listMetadataPages(ctx, namespace, selector, func(obj *storedObject) error {
 			if obj.Labels[storageLabelOwner] == storageOwner {
 				heads[obj.Namespace+"/"+obj.Key] = obj
@@ -606,6 +617,25 @@ func linkedMultipartHead(head, state *storedObject) bool {
 	return state.UID != "" && head.Labels[multipartStateUIDLabel] == state.UID && head.Namespace == state.Namespace &&
 		head.Labels[storageLabelOwner] == storageOwner && head.Labels[storageLabelName] == name && head.Labels[storageLabelVersion] == version &&
 		head.Key == "sh.helm.release.v1."+name+".v"+version
+}
+
+func multipartListSelectors(name, filter string) (string, string, error) {
+	helmSelector, nelmSelector := "owner=helm", "owner=nelm,"+multipartRoleLabel+"!=part"
+	if name != "" {
+		if problems := validation.IsValidLabelValue(name); len(problems) > 0 {
+			return "", "", fmt.Errorf("invalid release name %q: %v", name, problems)
+		}
+
+		helmSelector += ",name=" + name
+		nelmSelector += ",name=" + name
+	}
+
+	if filter != "" {
+		helmSelector += "," + filter
+		nelmSelector += "," + filter
+	}
+
+	return helmSelector, nelmSelector, nil
 }
 
 func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {

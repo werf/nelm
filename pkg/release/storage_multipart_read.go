@@ -18,11 +18,11 @@ import (
 )
 
 type helmHeadDiagnostic struct {
-	Name      string `json:"name"`
-	Namespace string `json:"namespace"`
-	Version   int    `json:"version"`
-	Manifest  string `json:"manifest"`
-	Info      *struct {
+	Name              string                  `json:"name"`
+	Namespace         string                  `json:"namespace"`
+	Version           int                     `json:"version"`
+	MultipartManifest multipartManifestMarker `json:"manifest"`
+	Info              *struct {
 		Annotations      map[string]string `json:"annotations"`
 		LastDeployed     json.RawMessage   `json:"last_deployed"`
 		Description      string            `json:"description"`
@@ -35,6 +35,30 @@ type helmHeadDiagnostic struct {
 			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
 	} `json:"chart"`
+}
+
+type multipartManifestMarker bool
+
+func (m *multipartManifestMarker) UnmarshalJSON(data []byte) error {
+	// Each ASCII character of the marker can occupy up to six bytes as a JSON Unicode escape.
+	if len(data) > 2+6*len(multipartManifest) && data[0] == '"' {
+		*m = false
+
+		return nil
+	}
+
+	if bytes.Equal(data, []byte("null")) {
+		return nil
+	}
+
+	var manifest string
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return fmt.Errorf("decode release manifest: %w", err)
+	}
+
+	*m = multipartManifestMarker(manifest == multipartManifest)
+
+	return nil
 }
 
 func (s *ReleaseStorage) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
@@ -378,7 +402,7 @@ func FullRevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Acce
 }
 
 func classifyMultipartHead(diagnostic *helmHeadDiagnostic, obj *storedObject, revision Revision) (Revision, error) {
-	if diagnostic.Manifest != multipartManifest {
+	if !diagnostic.MultipartManifest {
 		return revision, nil
 	}
 
