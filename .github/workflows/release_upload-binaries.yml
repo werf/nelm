@@ -1,0 +1,49 @@
+name: release:upload-binaries
+on:
+  workflow_run:
+    workflows: ["release:trdl-release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: 'Space-separated versions, e.g. "2.3.0 2.4.0". Defaults to all releases'
+        required: false
+        default: ""
+
+concurrency:
+  group: ${{ github.workflow }}
+  queue: max
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  upload:
+    name: Upload signed binaries from the TUF repository to GitHub releases
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Upload binaries
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSIONS: ${{ inputs.versions || github.event.workflow_run.head_branch }}
+        run: |
+          if [[ -z $VERSIONS ]]; then
+            VERSIONS="$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '[.[].tagName] | join(" ")')"
+          fi
+          read -ra versions <<< "$VERSIONS"
+          ./scripts/upload-release-binaries.sh "${versions[@]}"
+
+  notify:
+    if: always()
+    needs: upload
+    uses: werf/common-ci/.github/workflows/notification.yml@main
+    secrets:
+      loopNotificationGroup: ${{ vars.LOOP_NOTIFICATION_GROUP }}
+      webhook: ${{ secrets.LOOP_NOTIFICATION_WEBHOOK }}
+      notificationChannel: ${{ vars.LOOP_NOTIFICATION_CHANNEL }}

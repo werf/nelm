@@ -70,7 +70,7 @@ jobs:
           ## Install binaries directly (no autoupdates)
 
 
-          Download \`nelm\` binaries from here:
+          Download \`nelm\` binaries from the assets of this release (\`nelm-<os>-<arch>\` and its PGP signature \`nelm-<os>-<arch>.sig\`, \`nelm-windows-amd64.exe\` for Windows) or from here:
           * [Linux amd64](https://tuf.nelm.sh/targets/releases/$VERSION/linux-amd64/bin/nelm) ([PGP signature](https://tuf.nelm.sh/targets/signatures/$VERSION/linux-amd64/bin/nelm.sig))
           * [Linux arm64](https://tuf.nelm.sh/targets/releases/$VERSION/linux-arm64/bin/nelm) ([PGP signature](https://tuf.nelm.sh/targets/signatures/$VERSION/linux-arm64/bin/nelm.sig))
           * [macOS amd64](https://tuf.nelm.sh/targets/releases/$VERSION/darwin-amd64/bin/nelm) ([PGP signature](https://tuf.nelm.sh/targets/signatures/$VERSION/darwin-amd64/bin/nelm.sig))
