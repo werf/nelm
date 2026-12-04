@@ -133,12 +133,6 @@ func (b *kubeStorageBackend) linkedMultipartState(ctx context.Context, head *sto
 		return nil, nil, err
 	}
 
-	if state.Deleting {
-		revision.deletingObject = obj.Key
-
-		return nil, nil, deletingRevisionError(revision)
-	}
-
 	return obj, state, nil
 }
 
@@ -313,7 +307,7 @@ func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multi
 }
 
 func (b *kubeStorageBackend) syncMultipartStubUsingHead(ctx context.Context, state *multipartState, stateObj, expectedHead *storedObject) (*storedObject, error) {
-	if state.Deleting {
+	if stateObj.deleting {
 		return nil, deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Multipart: true})
 	}
 
@@ -415,7 +409,7 @@ func sameMultipartContent(a, b *storedObject) bool {
 }
 
 func multipartMatchesPredecessor(obj *storedObject, predecessor *multipartPredecessor) bool {
-	return predecessor != nil && obj.UID == predecessor.UID && obj.ResourceVersion == predecessor.ResourceVersion && fmt.Sprintf("%x", sha256.Sum256(obj.Body)) == predecessor.SHA256
+	return predecessor != nil && obj.UID != "" && obj.ResourceVersion != "" && obj.UID == predecessor.UID && obj.ResourceVersion == predecessor.ResourceVersion
 }
 
 func multipartStateObject(state *multipartState, base *storedObject) (*storedObject, error) {
@@ -430,7 +424,7 @@ func multipartStateObject(state *multipartState, base *storedObject) (*storedObj
 	delete(obj.Labels, multipartStateUIDLabel)
 	obj.Labels[storageLabelOwner] = multipartOwner
 	obj.Labels[multipartRoleLabel] = "state"
-	obj.Labels[multipartPhaseLabel] = state.phaseLabel()
+	obj.Labels[multipartPhaseLabel] = state.Phase
 	obj.Labels[storageLabelStatus] = state.Info.Status.String()
 
 	return &obj, nil

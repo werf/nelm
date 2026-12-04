@@ -3,7 +3,6 @@ package release
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -739,7 +738,6 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 		write, err := backend.prepareMultipart(rls, obj, &multipartPredecessor{
 			UID:             predecessor.UID,
 			ResourceVersion: predecessor.ResourceVersion,
-			SHA256:          fmt.Sprintf("%x", sha256.Sum256(predecessor.Body)),
 		})
 		if err != nil {
 			return err

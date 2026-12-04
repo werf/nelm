@@ -166,19 +166,23 @@ func TestHistoryLastRevisionSeparatesNumberAndPayload(t *testing.T) {
 
 func TestHistoryLastRevisionValidatesUnpublishedState(t *testing.T) {
 	ctx := context.Background()
-	s := newTestMultipartStorage(t, kubeStorageKindSecret)
-	rls := multipartTestRelease(t, 2)
-	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 1, helmreleasecommon.StatusDeployed))))
-	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-	obj, _, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 2})
-	require.NoError(t, err)
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := multipartTestRelease(t, 2)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 1, helmreleasecommon.StatusDeployed))))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+			obj, _, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 2})
+			require.NoError(t, err)
 
-	obj.Labels[multipartPhaseLabel] = multipartPhaseAborted
-	require.NoError(t, s.backend.update(ctx, obj))
-	history, err := BuildHistory(ctx, rls.Name, s.storage)
-	require.NoError(t, err)
-	_, _, err = history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
-	require.ErrorIs(t, err, ErrReleaseUndecodable)
+			obj.Labels[multipartPhaseLabel] = multipartPhasePreparing
+			require.NoError(t, s.backend.update(ctx, obj))
+			history, err := BuildHistory(ctx, rls.Name, s.storage)
+			require.NoError(t, err)
+			_, _, err = history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
+			require.ErrorIs(t, err, ErrReleaseUndecodable)
+		})
+	}
 }
 
 func TestHistoryLastRevisionWithoutPublishedData(t *testing.T) {

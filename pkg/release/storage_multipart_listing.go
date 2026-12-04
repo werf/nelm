@@ -368,12 +368,6 @@ func (b *kubeStorageBackend) summarizeLogicalObject(ctx context.Context, selecte
 			return RevisionSummary{Revision: revision, DecodeErr: err}, nil
 		}
 
-		if state.Deleting {
-			revision.Deleting = true
-
-			return RevisionSummary{Revision: revision, DecodeErr: deletingRevisionError(revision)}, nil
-		}
-
 		revision.StoragePhase, revision.PayloadAbsent = state.Phase, state.Phase != multipartPhasePublished
 
 		return RevisionSummary{
@@ -417,10 +411,6 @@ func objectRevisions(ctx context.Context, objects []*storedObject, withAnnotatio
 
 		if !ok {
 			continue
-		}
-
-		if strict && revision.StoragePhase == multipartPhaseDeleting {
-			return nil, deletingRevisionError(revision)
 		}
 
 		if !withAnnotations {
@@ -488,11 +478,11 @@ func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {
 	}
 	if obj.Labels[multipartRoleLabel] == "state" && obj.Key == multipartStateName(name, version) {
 		phase := obj.Labels[multipartPhaseLabel]
-		if phase != multipartPhasePreparing && phase != multipartPhasePublished && phase != multipartPhaseAborted && phase != multipartPhaseDeleting {
+		if phase != multipartPhasePreparing && phase != multipartPhasePublished {
 			return Revision{}, false, fmt.Errorf("invalid multipart state phase on %q", obj.Key)
 		}
 
-		revision.Deleting = obj.deleting || phase == multipartPhaseDeleting
+		revision.Deleting = obj.deleting
 		revision.StoragePhase, revision.PayloadAbsent = phase, phase != multipartPhasePublished
 
 		return revision, true, nil

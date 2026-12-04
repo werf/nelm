@@ -333,7 +333,7 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *h
 				return fmt.Errorf("read predecessor of multipart state %q: %w", obj.Key, err)
 			}
 
-			if pred := index.Predecessor; pred != nil && head.UID != "" && head.ResourceVersion != "" && pred.UID == head.UID && pred.ResourceVersion == head.ResourceVersion {
+			if multipartMatchesPredecessor(head, index.Predecessor) {
 				protected[revision.Version] = true
 				continue
 			}

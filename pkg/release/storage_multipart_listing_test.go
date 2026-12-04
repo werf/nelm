@@ -306,12 +306,11 @@ func TestDeletingRevisionOnlyAffectsSelectedResults(t *testing.T) {
 			other := newTestReleaseWithStatus("healthy", 1, helmreleasecommon.StatusDeployed)
 			other.Labels = map[string]string{"team": "red"}
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, other)))
-			obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
+			obj, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
 			require.NoError(t, err)
 
-			state.Deleting = true
-			_, err = s.backend.changeMultipartState(ctx, obj, state)
-			require.NoError(t, err)
+			obj.kubeMeta.DeletionTimestamp = lo.ToPtr(metav1.Now())
+			require.NoError(t, s.backend.update(ctx, obj))
 			latest, err := getTestRelease(ctx, s.storage, rls.Name, 0)
 			require.NoError(t, err)
 			assert.Equal(t, 2, latest.Version())

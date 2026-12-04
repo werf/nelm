@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -150,12 +151,11 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 			rls := multipartTestRelease(t, 1)
 			rev := revisionFromRelease(rls)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			obj, state, err := s.backend.readMultipartState(ctx, rev)
+			obj, _, err := s.backend.readMultipartState(ctx, rev)
 			require.NoError(t, err)
 
-			state.Deleting = true
-			_, err = s.backend.changeMultipartState(ctx, obj, state)
-			require.NoError(t, err)
+			obj.kubeMeta.DeletionTimestamp = lo.ToPtr(metav1.Now())
+			require.NoError(t, s.backend.update(ctx, obj))
 			_, err = s.storage.LoadRevisionSummary(ctx, rev)
 			require.ErrorIs(t, err, ErrRevisionDeleting)
 			require.ErrorContains(t, err, testNamespace+"/"+rls.Name+" revision 1")
@@ -168,10 +168,12 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 			require.ErrorIs(t, err, ErrRevisionDeleting)
 			require.ErrorContains(t, err, testNamespace+"/"+rls.Name+" revision 1")
 			require.ErrorContains(t, err, obj.Key)
-			_, err = s.storage.Revisions(ctx, rls.Name)
-			require.ErrorIs(t, err, ErrRevisionDeleting)
-			require.ErrorContains(t, err, testNamespace+"/"+rls.Name+" revision 1")
-			require.ErrorContains(t, err, obj.Key)
+			revisions, err := s.storage.Revisions(ctx, rls.Name)
+			require.NoError(t, err)
+			require.Len(t, revisions, 1)
+			assert.True(t, revisions[0].Deleting)
+			assert.Equal(t, multipartPhasePublished, revisions[0].StoragePhase)
+			assert.False(t, revisions[0].PayloadAbsent)
 
 			revs, err := s.storage.LatestRevisions(ctx, LatestRevisionsOptions{})
 			require.NoError(t, err)

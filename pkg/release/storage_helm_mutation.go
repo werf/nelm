@@ -176,7 +176,7 @@ func (b *kubeStorageBackend) loadRecoverySource(ctx context.Context, source *sto
 		return nil, err
 	}
 
-	if state.Deleting {
+	if obj.deleting {
 		return nil, deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Multipart: true})
 	}
 

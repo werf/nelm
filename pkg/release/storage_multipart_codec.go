@@ -33,8 +33,6 @@ const (
 	multipartObjectLimit      = 1 << 20
 	multipartOriginAnnotation = "werf.io/nelm-release-origin"
 	multipartOwner            = "nelm"
-	multipartPhaseAborted     = "aborted"
-	multipartPhaseDeleting    = "deleting"
 	multipartPhaseLabel       = "werf.io/nelm-storage-phase"
 	multipartPhasePreparing   = "preparing"
 	multipartPhasePublished   = "published"
@@ -105,7 +103,6 @@ type multipartState struct {
 	Info          RevisionState             `json:"info"`
 	ChartSummary  *ReleaseSummaryChart      `json:"chartSummary"`
 	Phase         string                    `json:"phase"`
-	Deleting      bool                      `json:"deleting"`
 	WriteFence    string                    `json:"writeFence"`
 	Groups        map[string]multipartGroup `json:"groups,omitempty"`
 	Predecessor   *multipartPredecessor     `json:"predecessor,omitempty"`
@@ -132,18 +129,9 @@ func newMultipartState(rls *helmrelease.Release) *multipartState {
 	return state
 }
 
-func (s *multipartState) phaseLabel() string {
-	if s.Deleting {
-		return multipartPhaseDeleting
-	}
-
-	return s.Phase
-}
-
 type multipartPredecessor struct {
 	UID             string `json:"uid"`
 	ResourceVersion string `json:"resourceVersion"`
-	SHA256          string `json:"sha256"`
 }
 
 type multipartGroup struct {
@@ -170,13 +158,13 @@ func decodeMultipartState(obj *storedObject) (*multipartState, error) {
 		return nil, fmt.Errorf("%w: decode multipart state %q: %w", ErrReleaseUndecodable, obj.Key, err)
 	}
 
-	if state.FormatVersion != "v1" || state.Name == "" || state.Namespace != obj.Namespace || state.Revision <= 0 || obj.Key != multipartStateName(state.Name, state.Revision) || obj.Labels[storageLabelOwner] != multipartOwner || obj.Labels[multipartRoleLabel] != "state" || obj.Labels[storageLabelName] != state.Name || obj.Labels[storageLabelVersion] != fmt.Sprint(state.Revision) || obj.Labels[storageLabelStatus] != state.Info.Status.String() || obj.Labels[multipartPhaseLabel] != state.phaseLabel() {
+	if state.FormatVersion != "v1" || state.Name == "" || state.Namespace != obj.Namespace || state.Revision <= 0 || obj.Key != multipartStateName(state.Name, state.Revision) || obj.Labels[storageLabelOwner] != multipartOwner || obj.Labels[multipartRoleLabel] != "state" || obj.Labels[storageLabelName] != state.Name || obj.Labels[storageLabelVersion] != fmt.Sprint(state.Revision) || obj.Labels[storageLabelStatus] != state.Info.Status.String() || obj.Labels[multipartPhaseLabel] != state.Phase {
 		return nil, fmt.Errorf("%w: invalid identity or format of multipart state %q", ErrReleaseUndecodable, obj.Key)
 	}
 
 	switch state.Phase {
-	case multipartPhasePreparing, multipartPhaseAborted:
-		if len(state.Groups) != 0 || (state.Phase == multipartPhaseAborted && state.Info.Status != helmreleasecommon.StatusFailed) {
+	case multipartPhasePreparing:
+		if len(state.Groups) != 0 {
 			return nil, fmt.Errorf("%w: invalid unpublished multipart state %q", ErrReleaseUndecodable, obj.Key)
 		}
 	case multipartPhasePublished:

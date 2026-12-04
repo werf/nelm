@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -331,22 +332,25 @@ func TestMultipartOrphanCleanup(t *testing.T) {
 
 func TestMultipartLabelsCannotResurrectDeletingHead(t *testing.T) {
 	ctx := context.Background()
-	s := newTestMultipartStorage(t, kubeStorageKindSecret)
-	rls := multipartTestRelease(t, 1)
-	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-	revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
-	obj, state, err := s.backend.readMultipartState(ctx, revision)
-	require.NoError(t, err)
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := multipartTestRelease(t, 1)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+			obj, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
+			require.NoError(t, err)
 
-	state.Deleting = true
-	_, err = s.backend.changeMultipartState(ctx, obj, state)
-	require.NoError(t, err)
-	require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(rls.Name, 1)))
-	s.client.ClearActions()
-	require.ErrorIs(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"user": "new"}), ErrReleaseNotFound)
+			obj.kubeMeta.DeletionTimestamp = lo.ToPtr(metav1.Now())
+			require.NoError(t, s.backend.update(ctx, obj))
+			s.client.ClearActions()
+			require.ErrorIs(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"user": "new"}), ErrRevisionDeleting)
+			require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(rls.Name, 1)))
+			require.ErrorIs(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"user": "new"}), ErrReleaseNotFound)
 
-	for _, action := range s.client.Actions() {
-		assert.NotContains(t, []string{"create", "update"}, action.GetVerb())
+			for _, action := range s.client.Actions() {
+				assert.NotContains(t, []string{"create", "update"}, action.GetVerb())
+			}
+		})
 	}
 }
 
@@ -631,6 +635,9 @@ func TestOrdinaryStateUpdatePromotesWithoutReclassifying(t *testing.T) {
 			require.NoError(t, err)
 			require.Less(t, len(ordinary.Body), multipartObjectLimit)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+			head, err := s.backend.get(ctx, testNamespace, ordinary.Key)
+			require.NoError(t, err)
+
 			rls.Info.Description = payload[900000:1150000]
 			grown, err := newStoredObject(testNamespace, rls, storageLabelModifiedAt)
 			require.NoError(t, err)
@@ -648,6 +655,15 @@ func TestOrdinaryStateUpdatePromotesWithoutReclassifying(t *testing.T) {
 			}
 
 			assert.Zero(t, stateReads)
+
+			state, _, err := s.backend.readMultipartState(ctx, revision)
+			require.NoError(t, err)
+
+			var index struct {
+				Predecessor map[string]string `json:"predecessor"`
+			}
+			require.NoError(t, json.Unmarshal(state.Body, &index))
+			assert.Equal(t, map[string]string{"uid": head.UID, "resourceVersion": head.ResourceVersion}, index.Predecessor)
 
 			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Config: true})
 			require.NoError(t, err)
@@ -807,7 +823,7 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 		}},
 		{"multipart-phase-deleting", func(t *testing.T) *helmrelease.Release { return multipartTestRelease(t, 1) }, func(labels map[string]string) {
 			if labels[multipartRoleLabel] == "state" {
-				labels[multipartPhaseLabel] = multipartPhaseDeleting
+				labels[multipartPhaseLabel] = "deleting"
 			}
 		}},
 		{"ordinary-version-removed", func(t *testing.T) *helmrelease.Release {
@@ -826,27 +842,29 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 			delete(labels, storageLabelOwner)
 		}},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			ctx := t.Context()
-			s := newTestMultipartStorage(t, kubeStorageKindSecret)
-			rel := test.release(t)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+		for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+			t.Run(string(kind)+"/"+test.name, func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				rel := test.release(t)
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
-			history, err := BuildHistory(ctx, rel.Name, s.storage)
-			require.NoError(t, err)
-			require.Len(t, history.Revisions(), 1)
-
-			s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
-				metadata, err := apimeta.Accessor(a.(k8stesting.UpdateAction).GetObject())
+				history, err := BuildHistory(ctx, rel.Name, s.storage)
 				require.NoError(t, err)
-				test.admit(metadata.GetLabels())
+				require.Len(t, history.Revisions(), 1)
 
-				return false, nil, nil
+				s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+					metadata, err := apimeta.Accessor(a.(k8stesting.UpdateAction).GetObject())
+					require.NoError(t, err)
+					test.admit(metadata.GetLabels())
+
+					return false, nil, nil
+				})
+
+				err = history.UpdateReleaseState(ctx, history.Revisions()[0], RevisionState{Status: helmreleasecommon.StatusSuperseded}, UpdateReleaseStateOptions{})
+				require.Error(t, err)
+				assert.NotEqual(t, []Revision{{Name: rel.Name, Namespace: testNamespace, Version: 1, Status: "superseded"}}, history.Revisions())
 			})
-
-			err = history.UpdateReleaseState(ctx, history.Revisions()[0], RevisionState{Status: helmreleasecommon.StatusSuperseded}, UpdateReleaseStateOptions{})
-			require.Error(t, err)
-			assert.NotEqual(t, []Revision{{Name: rel.Name, Namespace: testNamespace, Version: 1, Status: "superseded"}}, history.Revisions())
-		})
+		}
 	}
 }
