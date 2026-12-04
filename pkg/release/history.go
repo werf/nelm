@@ -126,15 +126,14 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	return nil
 }
 
-// LoadLastRevision skips unpublished attempts, retaining their occupied numbers in
-// Revisions. A false result means no revision has published data; corruption is an error.
+// LoadLastRevision skips Helm revisions that copied a multipart stub without its payload.
+// Their numbers remain occupied in Revisions.
 func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions) (*RevisionData, bool, error) {
 	for _, revision := range slices.Backward(h.Revisions()) {
 		if revision.Deleting {
 			return nil, false, deletingRevisionError(revision)
 		}
 
-		// Phase labels cannot prove that an unpublished state is intact or not deleting.
 		if !revision.PayloadAbsent || revision.Multipart {
 			data, err := h.LoadRevision(ctx, revision, opts)
 			if err == nil && data.Published {

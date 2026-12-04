@@ -14,7 +14,6 @@ import (
 type Revision struct {
 	HeadStatus    string `json:"-"`
 	Multipart     bool   `json:"multipart,omitempty"`
-	StoragePhase  string `json:"storagePhase,omitempty"`
 	PayloadAbsent bool   `json:"payloadAbsent,omitempty"`
 	Deleting      bool   `json:"deleting,omitempty"`
 	// Annotations is nil when they must be read from the body.

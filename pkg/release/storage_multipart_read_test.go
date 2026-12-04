@@ -172,7 +172,6 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, revisions, 1)
 			assert.True(t, revisions[0].Deleting)
-			assert.Equal(t, multipartPhasePublished, revisions[0].StoragePhase)
 			assert.False(t, revisions[0].PayloadAbsent)
 
 			revs, err := s.storage.LatestRevisions(ctx, LatestRevisionsOptions{})

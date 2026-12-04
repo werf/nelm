@@ -210,36 +210,6 @@ func TestReservationAdmissionMetadataSurvivesPublication(t *testing.T) {
 	}
 }
 
-func TestMultipartCreateWritesFinalHeadOnce(t *testing.T) {
-	ctx := context.Background()
-	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
-	rls := multipartTestRelease(t, 1)
-	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-
-	assert.Zero(t, countActions(s.client.Actions(), "get"), "publication must create the head without probing again")
-
-	created := 0
-	for _, action := range s.client.Actions() {
-		if action.GetVerb() != "create" && action.GetVerb() != "update" {
-			continue
-		}
-
-		obj := multipartActionObject(t, kubeStorageKindConfigMap, action)
-		if obj.Key != storageKey(rls.Name, rls.Version) {
-			continue
-		}
-
-		assert.Equal(t, "create", action.GetVerb())
-
-		created++
-		stored, err := decodeStoredObject(obj)
-		require.NoError(t, err)
-		assert.Equal(t, multipartManifest, stored.Manifest)
-	}
-
-	assert.Equal(t, 1, created)
-}
-
 func TestMultipartPreparingPromotionKeepsPredecessorMetadata(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
@@ -277,7 +247,7 @@ func TestMultipartUnfinishedPromotionAllowsOrdinaryUpdate(t *testing.T) {
 	ordinary := newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusDeployed)
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
 	s.client.PrependReactor("update", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		if multipartActionObject(t, kubeStorageKindSecret, action).DataKey == multipartStateKey {
+		if multipartActionObject(t, kubeStorageKindSecret, action).Key == storageKey(ordinary.Name, 1) {
 			return true, nil, apierrors.NewTimeoutError("publication outcome unknown", 1)
 		}
 
@@ -318,15 +288,15 @@ func TestMultipartPublicationFailures(t *testing.T) {
 
 					object := multipartActionObject(t, kind, action)
 
-					match := failure == "reservation" && action.GetVerb() == "create" && object.DataKey == multipartStateKey
+					match := failure == "reservation" && action.GetVerb() == "create" && object.DataKey == kubeStorageDataKey
 					if failure == "part" && object.DataKey == multipartChunkKey {
 						partWrites++
 						match = partWrites > 1
 					}
 
-					match = match || failure == "publication" && action.GetVerb() == "update" && object.DataKey == multipartStateKey
+					match = match || failure == "publication" && action.GetVerb() == "create" && object.DataKey == multipartStateKey
 
-					match = match || failure == "stub" && action.GetVerb() == "create" && object.DataKey == kubeStorageDataKey
+					match = match || failure == "stub" && action.GetVerb() == "update" && object.DataKey == kubeStorageDataKey
 					if match {
 						return true, nil, apierrors.NewTimeoutError("injected lost response", 1)
 					}
@@ -335,6 +305,8 @@ func TestMultipartPublicationFailures(t *testing.T) {
 				})
 				err := createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls))
 				require.Error(t, err)
+
+				s.client.ReactionChain = s.client.ReactionChain[1:]
 
 				revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
 
@@ -351,22 +323,187 @@ func TestMultipartPublicationFailures(t *testing.T) {
 					return
 				}
 
-				require.NoError(t, stateErr)
-
-				if failure == "publication" || failure == "part" {
-					assert.Equal(t, multipartPhasePreparing, state.Phase)
-					assert.Empty(t, state.Groups)
-
-					parts, err := s.backend.snapshotMultipartParts(ctx, testNamespace, state.Name, state.Revision, nil, nil)
-					require.NoError(t, err)
-					assert.NotEmpty(t, parts, "unconfirmed publication retains all disputed data")
+				if failure == "stub" {
+					require.NoError(t, stateErr)
+					require.NotEmpty(t, state.Groups)
 				} else {
-					assert.Equal(t, multipartPhasePublished, state.Phase)
-
-					_, err := getTestRelease(ctx, s.storage, rls.Name, 1)
-					require.ErrorIs(t, err, ErrReleaseNotFound)
+					require.ErrorIs(t, stateErr, ErrReleaseNotFound)
 				}
+
+				_, err = getTestRelease(ctx, s.storage, rls.Name, 1)
+				require.ErrorIs(t, err, ErrReleaseNotFound)
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+				got, err := getTestRelease(ctx, s.storage, rls.Name, 1)
+				require.NoError(t, err)
+				assert.Equal(t, rls.Config, got.Config())
 			})
 		}
+	}
+}
+
+func TestMultipartCreateCommitsPreparedHead(t *testing.T) {
+	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
+	rel := multipartTestRelease(t, 1)
+	require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, rel)))
+
+	var verbs []string
+	for _, action := range s.client.Actions() {
+		if action.GetVerb() != "create" && action.GetVerb() != "update" {
+			continue
+		}
+
+		obj := multipartActionObject(t, kubeStorageKindConfigMap, action)
+		if obj.Key != storageKey(rel.Name, 1) {
+			continue
+		}
+
+		stored, err := decodeStoredObject(obj)
+		require.NoError(t, err)
+		assert.Equal(t, multipartManifest, stored.Manifest)
+
+		if action.GetVerb() == "create" {
+			assert.True(t, stored.Info.Status.IsPending())
+			assert.Empty(t, obj.Labels[multipartStateUIDLabel])
+		} else {
+			assert.NotEmpty(t, obj.UID)
+			assert.NotEmpty(t, obj.ResourceVersion)
+			assert.NotEmpty(t, obj.Labels[multipartStateUIDLabel])
+		}
+
+		verbs = append(verbs, action.GetVerb())
+	}
+
+	assert.Equal(t, []string{"create", "update"}, verbs)
+}
+
+func TestMultipartDelayedPlaceholder(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+
+			var delayed *storedObject
+			s.client.PrependReactor("create", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				delayed = multipartActionObject(t, kind, a)
+
+				return true, nil, apierrors.NewTimeoutError("placeholder pending", 1)
+			})
+			require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+			s.client.ReactionChain = s.client.ReactionChain[1:]
+			require.NoError(t, s.storage.FinalizeUninstall(ctx, rel.Name))
+			require.NoError(t, s.backend.create(ctx, delayed))
+			h, err := BuildHistory(ctx, rel.Name, s.storage)
+			require.NoError(t, err)
+			require.Empty(t, h.Revisions())
+			_, err = h.CheckMutation(ctx, CheckMutationOptions{})
+			require.NoError(t, err)
+			require.NoError(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)))
+			got, err := getTestRelease(ctx, s.storage, rel.Name, 1)
+			require.NoError(t, err)
+			require.Equal(t, rel.Config, got.Config())
+		})
+	}
+}
+
+func TestMultipartDelayedPublicationAfterCleanup(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+
+			var delayed *storedObject
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				obj := multipartActionObject(t, kind, a)
+				if obj.Key == storageKey(rel.Name, 1) {
+					delayed = obj
+
+					return true, nil, apierrors.NewTimeoutError("commit pending", 1)
+				}
+
+				return false, nil, nil
+			})
+			require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+			require.NotNil(t, delayed)
+
+			s.client.ReactionChain = s.client.ReactionChain[1:]
+			require.NoError(t, s.storage.FinalizeUninstall(ctx, rel.Name))
+			require.Error(t, s.backend.update(ctx, delayed))
+			_, err := getTestRelease(ctx, s.storage, rel.Name, 1)
+			require.ErrorIs(t, err, ErrReleaseNotFound)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+			require.True(t, apierrors.IsConflict(s.backend.update(ctx, delayed)))
+		})
+	}
+}
+
+func TestMultipartPromotionRetryAfterPartFailure(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			payload := rel.Config["large"].(string)
+			rel.Config["large"] = payload[:900000]
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+			state := revisionStateFromRelease(rel)
+			state.Description = payload[900000:1150000]
+			count := 0
+			s.client.PrependReactor("create", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				if multipartActionObject(t, kind, a).DataKey == multipartChunkKey {
+					count++
+					if count == 2 {
+						return true, nil, assert.AnError
+					}
+				}
+
+				return false, nil, nil
+			})
+			require.Error(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state, updateRevisionStateOptions{}))
+			s.client.ReactionChain = s.client.ReactionChain[1:]
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state, updateRevisionStateOptions{}))
+			got, err := getTestRelease(ctx, s.storage, rel.Name, 1)
+			require.NoError(t, err)
+			assert.Equal(t, rel.Config, got.Config())
+			obj, published, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
+			require.NoError(t, err)
+			assert.Equal(t, state.Description, published.Info.Description)
+
+			parts, err := s.backend.snapshotMultipartParts(ctx, rel.Namespace, rel.Name, rel.Version, obj, nil)
+			require.NoError(t, err)
+
+			for _, part := range parts {
+				assert.Equal(t, published.Groups[part.Labels[multipartGroupLabel]].Generation, part.Labels[multipartGenerationLabel])
+			}
+		})
+	}
+}
+
+func TestMultipartPromotionRetryFencesPreviousCommit(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			ordinary := newTestReleaseWithStatus(rel.Name, 1, helmreleasecommon.StatusDeployed)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
+
+			var delayed *storedObject
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				delayed = multipartActionObject(t, kind, a)
+				return true, nil, apierrors.NewTimeoutError("promotion pending", 1)
+			})
+			require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, rel))
+			require.NotNil(t, delayed)
+
+			s.client.ReactionChain = s.client.ReactionChain[1:]
+			rel.Config["attempt"] = "retry"
+			require.NoError(t, writeTestOrdinaryRelease(ctx, t, s.storage, rel))
+			require.True(t, apierrors.IsConflict(s.backend.update(ctx, delayed)))
+			got, err := getTestRelease(ctx, s.storage, rel.Name, 1)
+			require.NoError(t, err)
+			require.Equal(t, "retry", got.Config()["attempt"])
+		})
 	}
 }

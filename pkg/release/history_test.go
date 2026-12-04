@@ -164,27 +164,6 @@ func TestHistoryLastRevisionSeparatesNumberAndPayload(t *testing.T) {
 	}
 }
 
-func TestHistoryLastRevisionValidatesUnpublishedState(t *testing.T) {
-	ctx := context.Background()
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			s := newTestMultipartStorage(t, kind)
-			rls := multipartTestRelease(t, 2)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 1, helmreleasecommon.StatusDeployed))))
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			obj, _, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 2})
-			require.NoError(t, err)
-
-			obj.Labels[multipartPhaseLabel] = multipartPhasePreparing
-			require.NoError(t, s.backend.update(ctx, obj))
-			history, err := BuildHistory(ctx, rls.Name, s.storage)
-			require.NoError(t, err)
-			_, _, err = history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
-			require.ErrorIs(t, err, ErrReleaseUndecodable)
-		})
-	}
-}
-
 func TestHistoryLastRevisionWithoutPublishedData(t *testing.T) {
 	ctx := context.Background()
 	for _, revisions := range [][]Revision{nil, {{Name: "app", Namespace: testNamespace, Version: 1, Status: "pending-install", PayloadAbsent: true}}} {
@@ -445,14 +424,14 @@ func TestHistoryStopsCreateAfterUnconfirmedMultipartHead(t *testing.T) {
 
 			h, err := BuildHistory(ctx, rel.Name, s.storage)
 			require.NoError(t, err)
-			s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 				if multipartActionObject(t, kind, action).Key == storageKey(rel.Name, 1) {
 					return true, nil, apierrors.NewTimeoutError("head creation not confirmed", 1)
 				}
 
 				return false, nil, nil
 			})
-			require.ErrorContains(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)), "Helm projection is incomplete")
+			require.ErrorContains(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)), "finalize multipart release")
 			assert.Empty(t, h.Revisions())
 			s.client.ClearActions()
 			s.metadataClient.ClearActions()
@@ -515,7 +494,7 @@ func TestHistoryRecordsPartialMultipartCreateAfterPruning(t *testing.T) {
 				require.NoError(t, err)
 
 				reactors := slices.Clone(s.client.ReactionChain)
-				s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+				s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 					if multipartActionObject(t, kind, action).Key != storageKey(rel.Name, 2) {
 						return false, nil, nil
 					}
@@ -542,14 +521,13 @@ func TestHistoryRecordsPartialMultipartCreateAfterPruning(t *testing.T) {
 				require.NotNil(t, entry)
 				require.NotNil(t, entry.state)
 				require.NotNil(t, entry.state.decoded)
-				assert.Equal(t, multipartPhasePublished, entry.state.decoded.Phase)
 
 				if committed {
 					require.NoError(t, err)
 					require.Len(t, history.Revisions(), 1)
 					assert.False(t, entry.state.unresolvedHead)
 				} else {
-					require.ErrorContains(t, err, "Helm projection is incomplete")
+					require.ErrorContains(t, err, "finalize multipart release")
 					assert.Empty(t, history.Revisions())
 					assert.True(t, entry.state.unresolvedHead)
 					assert.Empty(t, history.snapshot.orphans())
@@ -622,8 +600,8 @@ func TestHistoryRejectsMultipartProjectionWithoutStateLink(t *testing.T) {
 	h, err := BuildHistory(ctx, rel.Name, s.storage)
 	require.NoError(t, err)
 
-	s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-		obj, err := apimeta.Accessor(action.(k8stesting.CreateAction).GetObject())
+	s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		obj, err := apimeta.Accessor(action.(k8stesting.UpdateAction).GetObject())
 		require.NoError(t, err)
 
 		if obj.GetName() == storageKey(rel.Name, 1) {
@@ -995,7 +973,16 @@ func TestMultipartUpgradeOnlyReadsPredecessorData(t *testing.T) {
 			require.NoError(t, history.UpdateReleaseState(ctx, history.Revisions()[1], RevisionState{Status: helmreleasecommon.StatusDeployed}, UpdateReleaseStateOptions{}))
 
 			assert.Zero(t, countActions(s.metadataClient.Actions(), "get"))
-			assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"), "history heads and states")
+
+			var selectors []string
+			for _, a := range s.metadataClient.Actions() {
+				if listed, ok := a.(k8stesting.ListAction); ok && a.GetVerb() == "list" {
+					selectors = append(selectors, listed.GetListRestrictions().Labels.String())
+				}
+			}
+
+			require.Len(t, selectors, 3)
+			assert.Equal(t, "name=multipart,owner=nelm,version=2", selectors[2])
 			assert.Equal(t, 3, countActions(s.client.Actions(), "get"), "first read of state, resources and config")
 		})
 	}
@@ -1055,6 +1042,7 @@ func TestHistoryDoesNotReuseHeadAfterDeletionReadbackError(t *testing.T) {
 	s.metadataClient.PrependReactor("get", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 		if !failed && action.(k8stesting.GetAction).GetName() == headKey {
 			failed = true
+
 			return true, nil, apierrors.NewTooManyRequests("retry metadata read", 1)
 		}
 

@@ -42,8 +42,24 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 			continue
 		}
 
+		head, _ := metadata.revisionObjects(obj.Namespace, r.Version)
+		if multipartPlaceholderAttempt(head) != "" {
+			continue
+		}
+
 		latest = max(latest, r.Version)
-		if r.Multipart && r.StoragePhase == multipartPhasePublished && !r.Deleting && r.Status == helmreleasecommon.StatusDeployed.String() {
+		if r.Multipart && !r.Deleting && r.Status == helmreleasecommon.StatusDeployed.String() {
+			if obj.head == nil && head != nil {
+				_, index, err := b.readSnapshotState(ctx, obj)
+				if err != nil {
+					return result, err
+				}
+
+				if index.Predecessor != nil && index.Predecessor.UID == head.UID {
+					continue
+				}
+			}
+
 			sources[r.Version] = obj
 		}
 
@@ -62,10 +78,8 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 		}
 	}
 
-	pendingAfterMultipart := func(version int) bool {
-		head := heads[version]
-
-		return head != nil && head.Labels[storageLabelStatus] == helmreleasecommon.StatusPendingRollback.String() && sources[version-1] != nil
+	if len(sources) == 0 {
+		return result, nil
 	}
 
 	for _, version := range slices.Backward(slices.Sorted(maps.Keys(heads))) {
@@ -75,8 +89,17 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 
 		status := heads[version].Labels[storageLabelStatus]
 
-		head, source := heads[version-1], sources[version-2]
-		if head == nil || source == nil {
+		if status != helmreleasecommon.StatusDeployed.String() && status != helmreleasecommon.StatusFailed.String() {
+			continue
+		}
+
+		rollbackVersion, err := b.previousHelmRevision(ctx, metadata, version)
+		if err != nil {
+			return result, err
+		}
+
+		head := heads[rollbackVersion]
+		if head == nil {
 			continue
 		}
 
@@ -89,18 +112,28 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 			continue
 		}
 
+		sourceVersion, err := b.previousHelmRevision(ctx, metadata, rollbackVersion)
+		if err != nil {
+			return result, err
+		}
+
+		source := sources[sourceVersion]
+		if source == nil {
+			continue
+		}
+
 		body, err := b.get(ctx, head.Namespace, head.Key)
 		if err != nil {
-			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", version-1, err)
+			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", rollbackVersion, err)
 		}
 
 		if !sameHistoryObject(body, head) {
-			return result, fmt.Errorf("helm rollback revision %d changed since the history was read; retry the command", version-1)
+			return result, fmt.Errorf("helm rollback revision %d changed since the history was read; retry the command", rollbackVersion)
 		}
 
 		var diagnostic helmHeadDiagnostic
 		if err := decodeReleaseBody(body.Body, &diagnostic); err != nil {
-			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", version-1, err)
+			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", rollbackVersion, err)
 		}
 
 		if diagnostic.MultipartManifest {
@@ -130,18 +163,18 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 				target = k
 			}
 
-			if target < 1 || target >= version-2 {
+			if target < 1 || target >= sourceVersion {
 				continue
 			}
 		}
 
-		if opts.RollbackRevision != version-2 {
-			return result, fmt.Errorf("release %q has an interrupted Helm rollback followed by revision %d; use Nelm to roll back explicitly to revision %d", name, version, version-2)
+		if opts.RollbackRevision != sourceVersion {
+			return result, fmt.Errorf("release %q has an interrupted Helm rollback followed by revision %d; use Nelm to roll back explicitly to revision %d", name, version, sourceVersion)
 		}
 
 		result.recoverySource, err = b.loadRecoverySource(ctx, source)
 		if err != nil {
-			return result, fmt.Errorf("load multipart rollback source revision %d: %w", version-2, err)
+			return result, fmt.Errorf("load multipart rollback source revision %d: %w", sourceVersion, err)
 		}
 
 		result.rescueState = source
@@ -149,9 +182,18 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 		return result, nil
 	}
 
-	if pendingAfterMultipart(latest) {
+	if head := heads[latest]; head != nil && head.Labels[storageLabelStatus] == helmreleasecommon.StatusPendingRollback.String() {
+		previous, err := b.previousHelmRevision(ctx, metadata, latest)
+		if err != nil {
+			return result, err
+		}
+
+		if sources[previous] == nil {
+			return result, nil
+		}
+
 		if !opts.ReadOnly {
-			if err := b.deleteMultipartObject(ctx, heads[latest]); err != nil {
+			if err := b.deleteMultipartObject(ctx, head); err != nil {
 				return result, fmt.Errorf("remove interrupted Helm rollback revision %d: %w", latest, err)
 			}
 
@@ -165,19 +207,25 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 	return result, nil
 }
 
+func (b *kubeStorageBackend) previousHelmRevision(ctx context.Context, metadata *historyMetadata, version int) (int, error) {
+	for previous := version - 1; previous > 0; previous-- {
+		entry := metadata.entry(previous)
+		if entry == nil || multipartPlaceholderAttempt(entry.head) == "" {
+			return previous, nil
+		}
+
+		if _, err := b.readMultipartPlaceholder(ctx, entry.head); err != nil {
+			return 0, fmt.Errorf("verify skipped placeholder at revision %d: %w", previous, err)
+		}
+	}
+
+	return 0, nil
+}
+
 func (b *kubeStorageBackend) loadRecoverySource(ctx context.Context, source *storedObject) (helmrel.Accessor, error) {
-	obj, err := b.get(ctx, source.Namespace, source.Key)
+	obj, state, err := b.readSnapshotState(ctx, source)
 	if err != nil {
 		return nil, fmt.Errorf("get rollback source state %q: %w", source.Key, err)
-	}
-
-	if source.UID == "" || !sameHistoryObject(obj, source) {
-		return nil, fmt.Errorf("multipart rollback source %q changed since the history was read", source.Key)
-	}
-
-	state, err := decodeMultipartState(obj)
-	if err != nil {
-		return nil, err
 	}
 
 	if obj.deleting {

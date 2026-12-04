@@ -138,9 +138,15 @@ func (m *historyMetadata) objects() []*storedObject {
 func (m *historyMetadata) orphans() []*storedObject {
 	var orphans []*storedObject
 	for _, entry := range m.entries {
-		if entry.state != nil && entry.state.object.head == nil && !entry.state.unresolvedHead {
-			orphans = append(orphans, entry.state.object)
+		if entry.state == nil || entry.state.object.head != nil || entry.state.unresolvedHead {
+			continue
 		}
+
+		if attempt := multipartPlaceholderAttempt(entry.head); attempt != "" && attempt == entry.state.object.Labels[multipartGenerationLabel] {
+			continue
+		}
+
+		orphans = append(orphans, entry.state.object)
 	}
 
 	return orphans
@@ -154,14 +160,14 @@ func (m *historyMetadata) pinRescue(source *storedObject) {
 	}
 }
 
-func (m *historyMetadata) rescueUID() string {
+func (m *historyMetadata) rescueRevision() (int, string) {
 	for _, entry := range m.entries {
 		if entry.state != nil && entry.state.pinnedForRescue {
-			return entry.state.object.UID
+			return entry.version, entry.state.object.UID
 		}
 	}
 
-	return ""
+	return 0, ""
 }
 
 func (m *historyMetadata) revisionObjects(namespace string, version int) (*storedObject, *storedObject) {

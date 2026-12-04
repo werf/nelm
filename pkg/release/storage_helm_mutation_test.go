@@ -135,16 +135,15 @@ func TestPreparingMultipartCannotAuthorizeTailCleanup(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-			obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
-			require.NoError(t, err)
 
-			state.Phase, state.Groups = multipartPhasePreparing, nil
-			_, err = s.backend.changeMultipartState(ctx, obj, state)
-			require.NoError(t, err)
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, assert.AnError
+			})
+			require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+			s.client.ReactionChain = s.client.ReactionChain[1:]
 			putTestCopiedMultipartHead(t, s, rel.Name, 1, 2)
 			s.client.ClearActions()
-			result, err := checkTestMutation(ctx, t, s.storage, rel.Name, CheckMutationOptions{})
+			result, err := checkTestMutation(ctx, t, s.storage, rel.Name, CheckMutationOptions{ReadOnly: true})
 			require.NoError(t, err)
 			assert.Zero(t, result.ignoredRevision)
 			assert.Empty(t, s.client.Actions())
@@ -406,5 +405,93 @@ func TestCheckMutationKeepsPendingRollbackWrittenByNelm(t *testing.T) {
 			assert.Len(t, h.Revisions(), 2)
 			assert.Zero(t, countActions(s.client.Actions(), "delete"))
 		})
+	}
+}
+
+func TestHelmRollbackAfterMultipartPlaceholder(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, scenario := range []string{"single rollback", "second rollback", "missing revision", "ordinary head with placeholder label"} {
+			t.Run(string(kind)+"/"+scenario, func(t *testing.T) {
+				var output bytes.Buffer
+
+				ctx := logboek.NewContext(t.Context(), logboek.NewLogger(&output, &output))
+				s := newTestMultipartStorage(t, kind)
+				source := multipartTestRelease(t, 2)
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, source)))
+
+				switch scenario {
+				case "single rollback", "second rollback":
+					s.client.PrependReactor("update", s.backend.gvr().Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+						return true, nil, apierrors.NewTimeoutError("commit pending", 1)
+					})
+					require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 3))))
+					s.client.ReactionChain = s.client.ReactionChain[1:]
+				case "ordinary head with placeholder label":
+					head := newTestStoredObject(t, newTestReleaseWithStatus(source.Name, 3, helmreleasecommon.StatusDeployed))
+					head.Labels[multipartPlaceholderLabel] = "3.unrelated"
+					require.NoError(t, s.backend.create(ctx, head))
+				}
+
+				tail := newTestStoredObject(t, newTestReleaseWithStatus(source.Name, 4, helmreleasecommon.StatusPendingRollback))
+				tail.Annotations = nil
+				require.NoError(t, s.backend.create(ctx, tail))
+
+				if scenario == "second rollback" {
+					next := newTestStoredObject(t, newTestReleaseWithStatus(source.Name, 5, helmreleasecommon.StatusDeployed))
+					next.Annotations = nil
+					require.NoError(t, s.backend.create(ctx, next))
+				}
+
+				h, err := BuildHistory(ctx, source.Name, s.storage)
+				require.NoError(t, err)
+
+				_, err = h.CheckMutation(ctx, CheckMutationOptions{ReadOnly: true})
+				switch scenario {
+				case "missing revision":
+					require.NoError(t, err)
+					_, err = h.CheckMutation(ctx, CheckMutationOptions{})
+					require.NoError(t, err)
+					_, err = s.backend.get(ctx, source.Namespace, tail.Key)
+					require.NoError(t, err)
+				case "ordinary head with placeholder label":
+					require.ErrorContains(t, err, "invalid multipart placeholder")
+					_, err = h.CheckMutation(ctx, CheckMutationOptions{})
+					require.ErrorContains(t, err, "invalid multipart placeholder")
+					_, err = s.backend.get(ctx, source.Namespace, tail.Key)
+					require.NoError(t, err)
+				case "single rollback":
+					require.NoError(t, err)
+					_, err = s.backend.get(ctx, source.Namespace, tail.Key)
+					require.NoError(t, err)
+					_, err = h.CheckMutation(ctx, CheckMutationOptions{})
+					require.NoError(t, err)
+					last, found, err := h.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
+					require.NoError(t, err)
+					require.True(t, found)
+					assert.Equal(t, 2, last.Revision.Version)
+					assert.Equal(t, source.Manifest, last.Resources.Manifest)
+					_, err = s.backend.get(ctx, source.Namespace, tail.Key)
+					require.ErrorIs(t, err, ErrReleaseNotFound)
+					_, err = s.backend.get(ctx, source.Namespace, storageKey(source.Name, 3))
+					require.NoError(t, err)
+					require.NoError(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, source.Name, 3, helmreleasecommon.StatusDeployed)))
+					objects, err := s.backend.multipartMetadata(ctx, source.Namespace, source.Name, 3)
+					require.NoError(t, err)
+					require.Empty(t, objects)
+				case "second rollback":
+					require.ErrorContains(t, err, "explicitly to revision 2")
+					_, err = h.CheckMutation(ctx, CheckMutationOptions{})
+					require.ErrorContains(t, err, "explicitly to revision 2")
+					recovered, err := h.CheckMutation(ctx, CheckMutationOptions{RollbackRevision: 2})
+					require.NoError(t, err)
+					require.Equal(t, source.Config, recovered.Config())
+					require.NoError(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, source.Name, 6, helmreleasecommon.StatusPendingRollback)))
+					_, err = s.backend.get(ctx, source.Namespace, storageKey(source.Name, 3))
+					require.NoError(t, err)
+					_, _, err = s.backend.readMultipartState(ctx, Revision{Name: source.Name, Namespace: source.Namespace, Version: 3})
+					require.NoError(t, err)
+				}
+			})
+		}
 	}
 }

@@ -3,6 +3,7 @@ package release
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -70,6 +71,16 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 			oversized := *exact
 			oversized.Key, oversized.UID, oversized.ResourceVersion, oversized.Body = "oversized", "", "", make([]byte, multipartObjectLimit+1)
 			require.Error(t, backend.create(ctx, &oversized), "the real API must reject data exceeding 1 MiB")
+
+			t.Run("retry promotion after quota", func(t *testing.T) {
+				testMultipartQuotaRetry(t, backend, namespace.Name)
+			})
+
+			for _, order := range []string{"commit-first", "during-cleanup", "after-cleanup"} {
+				t.Run(order, func(t *testing.T) {
+					testMultipartCommitOrder(t, config, kubeconfig, namespace.Name, backend, order)
+				})
+			}
 
 			for _, corpus := range []string{"config", "resources", "archive"} {
 				for sample := range 5 {
@@ -174,14 +185,8 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 						head, err := backend.get(ctx, namespace.Name, storageKey(rls.Name, 1))
 						require.NoError(t, err)
 						require.NoError(t, backend.deleteMultipartObject(ctx, head))
-						requests.Store(0)
-
-						start = time.Now()
-
-						_, err = backend.syncMultipartStub(ctx, stored, obj)
-						require.NoError(t, err)
-
-						measurement.RepairDuration, measurement.RepairRequests = time.Since(start), requests.Load()
+						_, err = backend.syncMultipartStub(ctx, stored, obj, historyObjectMetadata(head))
+						require.True(t, apierrors.IsConflict(err) || errors.Is(err, ErrReleaseNotFound), "%v", err)
 
 						stale := *obj
 

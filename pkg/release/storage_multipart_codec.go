@@ -26,6 +26,7 @@ import (
 
 const (
 	multipartChunkKey         = "chunk"
+	multipartFenceAnnotation  = "werf.io/nelm-storage-fence"
 	multipartGenerationLabel  = "werf.io/nelm-storage-generation"
 	multipartGroupLabel       = "werf.io/nelm-storage-group"
 	multipartManifest         = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`
@@ -33,9 +34,7 @@ const (
 	multipartObjectLimit      = 1 << 20
 	multipartOriginAnnotation = "werf.io/nelm-release-origin"
 	multipartOwner            = "nelm"
-	multipartPhaseLabel       = "werf.io/nelm-storage-phase"
-	multipartPhasePreparing   = "preparing"
-	multipartPhasePublished   = "published"
+	multipartPlaceholderLabel = "werf.io/nelm-storage-placeholder"
 	multipartRoleLabel        = "werf.io/nelm-storage-role"
 	multipartStateKey         = "state.json"
 	multipartStateUIDLabel    = "werf.io/nelm-storage-state-uid"
@@ -102,7 +101,6 @@ type multipartState struct {
 	Revision      int                       `json:"revision"`
 	Info          RevisionState             `json:"info"`
 	ChartSummary  *ReleaseSummaryChart      `json:"chartSummary"`
-	Phase         string                    `json:"phase"`
 	WriteFence    string                    `json:"writeFence"`
 	Groups        map[string]multipartGroup `json:"groups,omitempty"`
 	Predecessor   *multipartPredecessor     `json:"predecessor,omitempty"`
@@ -114,7 +112,6 @@ func newMultipartState(rls *helmrelease.Release) *multipartState {
 		Info:          revisionStateFromRelease(rls),
 		Name:          rls.Name,
 		Namespace:     rls.Namespace,
-		Phase:         multipartPhasePreparing,
 		Revision:      rls.Version,
 		WriteFence:    multipartToken(),
 	}
@@ -150,6 +147,7 @@ type multipartOrigin struct {
 	Name      string `json:"name"`
 	Namespace string `json:"namespace"`
 	Revision  int    `json:"revision"`
+	Attempt   string `json:"attempt,omitempty"`
 }
 
 func decodeMultipartState(obj *storedObject) (*multipartState, error) {
@@ -167,33 +165,23 @@ func decodeMultipartState(obj *storedObject) (*multipartState, error) {
 		labels[multipartRoleLabel] != "state" ||
 		labels[storageLabelName] != state.Name ||
 		labels[storageLabelVersion] != fmt.Sprint(state.Revision) ||
-		labels[storageLabelStatus] != state.Info.Status.String() ||
-		labels[multipartPhaseLabel] != state.Phase {
+		labels[storageLabelStatus] != state.Info.Status.String() {
 		return nil, fmt.Errorf("%w: invalid identity or format of multipart state %q", ErrReleaseUndecodable, obj.Key)
 	}
 
-	switch state.Phase {
-	case multipartPhasePreparing:
-		if len(state.Groups) != 0 {
-			return nil, fmt.Errorf("%w: invalid unpublished multipart state %q", ErrReleaseUndecodable, obj.Key)
-		}
-	case multipartPhasePublished:
-		if len(state.Groups) != len(multipartGroups) {
-			return nil, fmt.Errorf("%w: incomplete group index in multipart state %q", ErrReleaseUndecodable, obj.Key)
-		}
+	if len(state.Groups) != len(multipartGroups) {
+		return nil, fmt.Errorf("%w: incomplete group index in multipart state %q", ErrReleaseUndecodable, obj.Key)
+	}
 
-		for _, name := range multipartGroups {
-			group := state.Groups[name]
+	for _, name := range multipartGroups {
+		group := state.Groups[name]
 
-			digest, err := hex.DecodeString(group.SHA256)
-			if err != nil || len(digest) != sha256.Size ||
-				group.PartCount < 1 || group.PartCount > group.CompressedSize ||
-				len(validation.IsDNS1123Label(group.Generation)) != 0 {
-				return nil, fmt.Errorf("%w: invalid group %q in multipart state %q", ErrReleaseUndecodable, name, obj.Key)
-			}
+		digest, err := hex.DecodeString(group.SHA256)
+		if err != nil || len(digest) != sha256.Size ||
+			group.PartCount < 1 || group.PartCount > group.CompressedSize ||
+			len(validation.IsDNS1123Label(group.Generation)) != 0 {
+			return nil, fmt.Errorf("%w: invalid group %q in multipart state %q", ErrReleaseUndecodable, name, obj.Key)
 		}
-	default:
-		return nil, fmt.Errorf("%w: unknown publication phase %q in multipart state %q", ErrReleaseUndecodable, state.Phase, obj.Key)
 	}
 
 	return &state, nil
@@ -211,8 +199,8 @@ func multipartStubOrigin(rls *helmrelease.Release) (multipartOrigin, error) {
 	return decodeMultipartOrigin(rls.Chart.Metadata.Annotations)
 }
 
-func newMultipartStub(state *multipartState, obj *storedObject) (*storedObject, error) {
-	origin, err := json.Marshal(multipartOrigin{Name: state.Name, Namespace: state.Namespace, Revision: state.Revision})
+func newMultipartStub(state *multipartState, obj *storedObject, attempt string) (*storedObject, error) {
+	origin, err := json.Marshal(multipartOrigin{Attempt: attempt, Name: state.Name, Namespace: state.Namespace, Revision: state.Revision})
 	if err != nil {
 		return nil, fmt.Errorf("encode multipart origin: %w", err)
 	}
@@ -223,6 +211,13 @@ func newMultipartStub(state *multipartState, obj *storedObject) (*storedObject, 
 	}
 
 	info := releaseFromRevisionState(state.Info)
+	if attempt != "" && !info.Status.IsPending() {
+		info.Status = helmreleasecommon.StatusPendingUpgrade
+		if state.Revision == 1 {
+			info.Status = helmreleasecommon.StatusPendingInstall
+		}
+	}
+
 	info.Description = multipartMessage
 	info.Notes = multipartMessage
 	info.Annotations = maps.Clone(obj.Annotations)
@@ -250,7 +245,11 @@ func newMultipartStub(state *multipartState, obj *storedObject) (*storedObject, 
 		}
 	}
 
-	stub.Labels[multipartStateUIDLabel] = obj.UID
+	if attempt != "" {
+		stub.Labels[multipartPlaceholderLabel] = fmt.Sprintf("%d.%s", state.Revision, attempt)
+	} else {
+		stub.Labels[multipartStateUIDLabel] = obj.UID
+	}
 
 	return stub, nil
 }
@@ -380,13 +379,13 @@ func multipartUserLabels(labels map[string]string) map[string]string {
 	delete(result, multipartRoleLabel)
 	delete(result, multipartGroupLabel)
 	delete(result, multipartGenerationLabel)
-	delete(result, multipartPhaseLabel)
+	delete(result, multipartPlaceholderLabel)
 
 	return result
 }
 
 func validateMultipartUserLabels(labels map[string]string) error {
-	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartGenerationLabel, multipartPhaseLabel} {
+	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartGenerationLabel, multipartPlaceholderLabel} {
 		if _, found := labels[key]; found {
 			return fmt.Errorf("release label %q conflicts with multipart storage metadata", key)
 		}

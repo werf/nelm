@@ -133,8 +133,13 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 		return nil, err
 	}
 
+	if multipartPlaceholderAttempt(head) != "" {
+		return nil, ErrReleaseNotFound
+	}
+
 	if head.deleting {
 		revision.deletingObject = head.Key
+
 		return nil, deletingRevisionError(revision)
 	}
 
@@ -177,6 +182,10 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 			return nil, fmt.Errorf("%w: revision %d of release %q is a copied Helm multipart stub without its own payload", ErrRevisionUnpublished, revision.Version, revision.Name)
 		}
 
+		if origin.Attempt != "" {
+			return nil, ErrReleaseNotFound
+		}
+
 		return nil, fmt.Errorf("%w: revision %d of release %q has a multipart stub but its state is unavailable; retry reading and check the storage objects", ErrReleaseUndecodable, revision.Version, revision.Name)
 	}
 
@@ -215,10 +224,6 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 }
 
 func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
-	if state.Phase != multipartPhasePublished && (opts.Resources || opts.Config || opts.Defaults || opts.Archive) {
-		return nil, fmt.Errorf("%w: release %q revision %d (%s)", ErrRevisionUnpublished, state.Name, state.Revision, state.Phase)
-	}
-
 	data := &RevisionData{
 		Revision: Revision{
 			Multipart:   true,
@@ -233,7 +238,7 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 		Labels:    multipartUserLabels(obj.Labels),
 		Loaded:    opts,
 		Multipart: true,
-		Published: state.Phase == multipartPhasePublished,
+		Published: true,
 	}
 	for _, name := range multipartGroups {
 		wanted := map[string]bool{
@@ -310,6 +315,7 @@ func decodeArchivedResources(archived map[string][]json.RawMessage) (map[string]
 			var value unstructured.Unstructured
 			if err := value.UnmarshalJSON(object); err != nil {
 				resources[kind] = decoded[:index]
+
 				return resources, fmt.Errorf("invalid archived resource at index %d", index)
 			}
 
@@ -420,6 +426,10 @@ func classifyMultipartHead(diagnostic *helmHeadDiagnostic, obj *storedObject, re
 	}
 
 	if origin.Name == revision.Name && origin.Namespace == revision.Namespace && origin.Revision == revision.Version {
+		if origin.Attempt != "" {
+			return revision, ErrReleaseNotFound
+		}
+
 		return revision, fmt.Errorf("%w: multipart release %q revision %d has unavailable state; retry reading and check storage objects", ErrReleaseUndecodable, revision.Name, revision.Version)
 	}
 

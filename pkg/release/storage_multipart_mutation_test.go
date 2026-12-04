@@ -52,7 +52,7 @@ func TestDelayedPromotionCleanup(t *testing.T) {
 
 				rel.Labels, rel.Info.Annotations = nil, nil
 				rel.Config = multipartTestRelease(t, 1).Config
-				require.ErrorContains(t, writeTestOrdinaryRelease(ctx, t, s.storage, rel), "projection is incomplete")
+				require.ErrorContains(t, writeTestOrdinaryRelease(ctx, t, s.storage, rel), "finalize multipart release")
 				require.NotNil(t, delayed)
 				require.NotContains(t, delayed.Labels, "retired")
 				require.NotContains(t, delayed.Annotations, "audit.example/retired")
@@ -71,40 +71,10 @@ func TestDelayedPromotionCleanup(t *testing.T) {
 				s.metadataClient.ClearActions()
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmreleasecommon.StatusDeployed))))
 
-				stateReads := 0
-				for _, a := range s.client.Actions() {
-					if a.GetVerb() == "get" {
-						require.Equal(t, multipartStateName(rel.Name, 1), a.(k8stesting.GetAction).GetName())
-
-						stateReads++
-					}
-				}
-
-				headReads := 0
-				for _, a := range s.metadataClient.Actions() {
-					if a.GetVerb() == "get" && a.(k8stesting.GetAction).GetName() == headKey {
-						headReads++
-					}
-				}
-
-				require.Equal(t, 1, headReads, "orphan cleanup checks the predecessor after a delayed promotion")
-
-				if outcome == "missing" {
-					require.Zero(t, stateReads)
-				} else {
-					require.Equal(t, 1, stateReads)
-				}
-
-				if outcome == "delayed" {
-					require.NoError(t, s.backend.update(ctx, delayed))
-					got, err := getTestRelease(ctx, s.storage, rel.Name, 1)
-					require.NoError(t, err)
-					require.Equal(t, rel.Config, got.Config())
-				} else {
-					objects, err := s.backend.multipartMetadata(ctx, testNamespace, rel.Name, 1)
-					require.NoError(t, err)
-					require.Empty(t, objects)
-				}
+				require.Error(t, s.backend.update(ctx, delayed), "cleanup must fence the delayed publication")
+				objects, err := s.backend.multipartMetadata(ctx, testNamespace, rel.Name, 1)
+				require.NoError(t, err)
+				require.Empty(t, objects)
 			})
 		}
 	}
@@ -258,7 +228,7 @@ func TestMultipartUninstallFinalizesHeadlessObjects(t *testing.T) {
 			require.NoError(t, s.storage.FinalizeUninstall(ctx, "multipart"))
 			assert.Zero(t, countActions(s.client.Actions(), "get"))
 			assert.Zero(t, countActions(s.client.Actions(), "list"))
-			assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "list"), "the objects of all revisions are listed once")
+			assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"), "one list for placeholders and one for all states and parts")
 			objects, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 0)
 			require.NoError(t, err)
 			assert.Empty(t, objects)
@@ -816,29 +786,19 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 		release func(t *testing.T) *helmrelease.Release
 		admit   func(labels map[string]string)
 	}{
-		{"multipart-phase-removed", func(t *testing.T) *helmrelease.Release { return multipartTestRelease(t, 1) }, func(labels map[string]string) {
-			if labels[multipartRoleLabel] == "state" {
-				delete(labels, multipartPhaseLabel)
-			}
-		}},
-		{"multipart-phase-deleting", func(t *testing.T) *helmrelease.Release { return multipartTestRelease(t, 1) }, func(labels map[string]string) {
-			if labels[multipartRoleLabel] == "state" {
-				labels[multipartPhaseLabel] = "deleting"
-			}
-		}},
-		{"ordinary-version-removed", func(t *testing.T) *helmrelease.Release {
+		{name: "ordinary-version-removed", release: func(t *testing.T) *helmrelease.Release {
 			return newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
-		}, func(labels map[string]string) {
+		}, admit: func(labels map[string]string) {
 			delete(labels, storageLabelVersion)
 		}},
-		{"ordinary-name-removed", func(t *testing.T) *helmrelease.Release {
+		{name: "ordinary-name-removed", release: func(t *testing.T) *helmrelease.Release {
 			return newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusSuperseded)
-		}, func(labels map[string]string) {
+		}, admit: func(labels map[string]string) {
 			delete(labels, storageLabelName)
 		}},
-		{"ordinary-owner-removed", func(t *testing.T) *helmrelease.Release {
+		{name: "ordinary-owner-removed", release: func(t *testing.T) *helmrelease.Release {
 			return newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
-		}, func(labels map[string]string) {
+		}, admit: func(labels map[string]string) {
 			delete(labels, storageLabelOwner)
 		}},
 	} {
@@ -865,13 +825,8 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 
 				err = history.UpdateReleaseState(ctx, before[0], RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{})
 
-				if before[0].Multipart {
-					require.ErrorContains(t, err, "invalid multipart state phase")
-					assert.Empty(t, history.Revisions())
-				} else {
-					require.ErrorContains(t, err, "does not match updated revision")
-					assert.Equal(t, before, history.Revisions())
-				}
+				require.ErrorContains(t, err, "does not match updated revision")
+				assert.Equal(t, before, history.Revisions())
 			})
 		}
 	}

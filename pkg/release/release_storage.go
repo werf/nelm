@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"sort"
 	"strconv"
 
@@ -32,11 +31,12 @@ const (
 var (
 	_ ReleaseStorager = (*ReleaseStorage)(nil)
 
-	ErrRevisionUnpublished        = errors.New("release: payload was not published")
-	ErrRevisionDeleting           = errors.New("release: revision is being deleted")
-	ErrReleaseExists              = errors.New("release: already exists")
-	ErrReleaseNotFound            = errors.New("release: not found")
-	ErrReleaseUndecodable         = errors.New("release: stored body cannot be decoded")
+	ErrRevisionUnpublished = errors.New("release: payload was not published")
+	ErrRevisionDeleting    = errors.New("release: revision is being deleted")
+	ErrReleaseExists       = errors.New("release: already exists")
+	ErrReleaseNotFound     = errors.New("release: not found")
+	ErrReleaseUndecodable  = errors.New("release: stored body cannot be decoded")
+
 	errUnconfirmedHistoryMutation = errors.New("release mutation was not fully confirmed")
 )
 
@@ -358,6 +358,10 @@ func (s *ReleaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 			return nil, fmt.Errorf("read release %s/%s revision %d head %q: %w", revision.Namespace, revision.Name, revision.Version, key, err)
 		}
 
+		if multipartPlaceholderAttempt(obj) != "" {
+			return nil, ErrReleaseNotFound
+		}
+
 		stateObj, state, err := backend.linkedMultipartState(ctx, obj, revision)
 		if err != nil {
 			return nil, err
@@ -421,6 +425,7 @@ func (s *ReleaseStorage) removeRevision(ctx context.Context, name string, versio
 
 	if err := s.deleteRevision(ctx, name, version, metadata, nil); err != nil {
 		metadata.recordUnconfirmedMutation(err)
+
 		return err
 	}
 
@@ -496,8 +501,23 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		return err
 	}
 
-	if entry := metadata.entry(rls.Version); entry != nil && entry.visible {
+	entry := metadata.entry(rls.Version)
+	if entry != nil && entry.visible {
 		return ErrReleaseExists
+	}
+
+	if kubeBackend && entry != nil {
+		if attempt := multipartPlaceholderAttempt(entry.head); attempt != "" {
+			if err := backend.discardMultipartPlaceholder(ctx, entry.head); err != nil {
+				return err
+			}
+
+			metadata.deleteRevision(entry.version)
+
+			if entry.state != nil && entry.state.object.Labels[multipartGenerationLabel] != attempt {
+				metadata.recordState(entry.state.object, nil, false)
+			}
+		}
 	}
 
 	revisions := metadata.revisions()
@@ -505,19 +525,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		return deletingRevisionError(revision)
 	}
 
-	rescueUID := metadata.rescueUID()
-
-	pinnedVersion := 0
-
-	protected := map[int]bool{}
-	if rescueUID != "" {
-		for _, obj := range slices.Concat(metadata.objects(), metadata.orphans()) {
-			if obj.UID == rescueUID && obj.Labels[storageLabelOwner] == multipartOwner {
-				pinnedVersion = lo.Must(strconv.Atoi(obj.Labels[storageLabelVersion]))
-				protected[pinnedVersion] = true
-			}
-		}
-	}
+	pinnedVersion, rescueUID := metadata.rescueRevision()
 
 	pruning := s.historyLimit > 0 && len(revisions) >= s.historyLimit
 
@@ -539,14 +547,14 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	}
 
 	if hasOrphans {
-		if err := backend.removeOrphanStates(ctx, metadata, protected, rescueUID, inventory); err != nil {
+		if err := backend.removeOrphanStates(ctx, metadata, rescueUID, inventory); err != nil {
 			return fmt.Errorf("remove orphan multipart states: %w", err)
 		}
 	}
 
 	prune := func(inventory multipartCleanupInventory) error {
 		if s.historyLimit > 0 {
-			if err := s.removeOldestRevisions(ctx, s.historyLimit-1, metadata, revisions, protected, inventory); err != nil {
+			if err := s.removeOldestRevisions(ctx, s.historyLimit-1, metadata, revisions, pinnedVersion, inventory); err != nil {
 				return fmt.Errorf("remove oldest revisions of release %q: %w", rls.Name, err)
 			}
 		}
@@ -561,7 +569,11 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 
 	submitted := obj.Body
 	if write != nil {
-		head, err := backend.publishMultipart(ctx, write, true, metadata)
+		if _, err := backend.discardStagedRevision(ctx, namespace, rls.Name, rls.Version, nil, metadata, inventory); err != nil {
+			return err
+		}
+
+		head, err := backend.publishMultipart(ctx, write, nil, metadata)
 		if err != nil {
 			return fmt.Errorf("publish multipart revision: %w", err)
 		}
@@ -643,7 +655,7 @@ func (s *ReleaseStorage) readableRevisions(ctx context.Context, namespace, name 
 	return revisions, nil
 }
 
-func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, protected map[int]bool, inventory multipartCleanupInventory) error {
+func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, pinnedVersion int, inventory multipartCleanupInventory) error {
 	if len(revisions) <= maximum {
 		return nil
 	}
@@ -658,7 +670,7 @@ func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 			break
 		}
 
-		if protected[revision.Version] || lastDeployedFound && revision.Version == lastDeployed.Version {
+		if revision.Version == pinnedVersion || lastDeployedFound && revision.Version == lastDeployed.Version {
 			continue
 		}
 
@@ -739,7 +751,21 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 			return err
 		}
 
-		head, err := backend.publishMultipart(ctx, write, false, nil)
+		predecessor, err = backend.discardStagedRevision(ctx, obj.Namespace, rls.Name, rls.Version, predecessor, metadata, nil)
+		if err != nil {
+			return err
+		}
+
+		if write.state.Predecessor.ResourceVersion != predecessor.ResourceVersion {
+			write.state.Predecessor.ResourceVersion = predecessor.ResourceVersion
+
+			write.object, err = multipartStateObject(write.state, write.object)
+			if err != nil {
+				return err
+			}
+		}
+
+		head, err := backend.publishMultipart(ctx, write, predecessor, metadata)
 		if err != nil {
 			return fmt.Errorf("replace ordinary revision with a multipart one: %w", err)
 		}

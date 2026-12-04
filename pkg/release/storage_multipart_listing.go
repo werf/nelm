@@ -554,6 +554,10 @@ func objectRevisions(ctx context.Context, objects []*storedObject, withAnnotatio
 }
 
 func logicalObjectRevision(obj *storedObject) (Revision, bool, error) {
+	if multipartPlaceholderAttempt(obj) != "" {
+		return Revision{}, false, nil
+	}
+
 	if obj.Labels[storageLabelOwner] != multipartOwner {
 		revision, ok, err := revisionFromStoredObject(obj)
 
@@ -663,13 +667,7 @@ func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {
 		Multipart:   true,
 	}
 	if obj.Labels[multipartRoleLabel] == "state" && obj.Key == multipartStateName(name, version) {
-		phase := obj.Labels[multipartPhaseLabel]
-		if phase != multipartPhasePreparing && phase != multipartPhasePublished {
-			return Revision{}, false, fmt.Errorf("invalid multipart state phase on %q", obj.Key)
-		}
-
 		revision.Deleting = obj.deleting
-		revision.StoragePhase, revision.PayloadAbsent = phase, phase != multipartPhasePublished
 
 		return revision, true, nil
 	}

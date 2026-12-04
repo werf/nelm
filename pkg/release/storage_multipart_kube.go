@@ -11,9 +11,9 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
-	"github.com/samber/lo"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -155,7 +155,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 	}
 
 	next := *newMultipartState(rls)
-	next.Phase, next.Predecessor = multipartPhasePublished, predecessor
+	next.Predecessor = predecessor
 	next.Groups = make(map[string]multipartGroup, len(multipartGroups))
 
 	var parts []*storedObject
@@ -164,7 +164,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 		body := groups[name]
 
 		descriptor := multipartGroup{
-			Generation:     multipartToken(),
+			Generation:     next.WriteFence,
 			CompressedSize: len(body),
 			SHA256:         fmt.Sprintf("%x", sha256.Sum256(body)),
 			PartCount:      (len(body) + multipartObjectLimit - 1) / multipartObjectLimit,
@@ -203,6 +203,8 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 		return nil, err
 	}
 
+	nextObject.Labels[multipartGenerationLabel] = next.WriteFence
+
 	if err := b.validateMultipartObject(nextObject); err != nil {
 		return nil, err
 	}
@@ -214,127 +216,80 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 	return &multipartWrite{object: nextObject, parts: parts, state: &next}, nil
 }
 
-func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multipartWrite, creatingRevision bool, snapshot *historyMetadata) (*storedObject, error) {
-	state, nextObject, parts := write.state, write.object, write.parts
+func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multipartWrite, head *storedObject, snapshot *historyMetadata) (*storedObject, error) {
+	state, obj := write.state, write.object
+	if head == nil {
+		placeholder, err := newMultipartStub(state, obj, state.WriteFence)
+		if err != nil {
+			return nil, err
+		}
 
-	preparing := *state
-	preparing.Phase, preparing.Groups = multipartPhasePreparing, nil
+		if err := b.writeMultipartObject(ctx, placeholder, true); err != nil {
+			return nil, unresolvedHistoryWrite(err)
+		}
 
-	reservation, err := multipartStateObject(&preparing, nextObject)
-	if err != nil {
-		return nil, err
+		if multipartPlaceholderAttempt(placeholder) != state.WriteFence {
+			return nil, fmt.Errorf("%w: stored multipart placeholder %q is unrecognizable", errUnconfirmedHistoryMutation, placeholder.Key)
+		}
+
+		head = placeholder
 	}
 
-	reservation.kubeMeta, reservation.UID, reservation.ResourceVersion = nil, "", ""
-	if err := b.writeMultipartObject(ctx, reservation, true); err != nil {
-		return nil, unresolvedHistoryWrite(err)
-	}
-
-	nextObject.Labels = lo.Assign(reservation.kubeMeta.Labels, nextObject.Labels)
-	nextObject.Annotations = lo.Assign(reservation.kubeMeta.Annotations, nextObject.Annotations)
-
-	if snapshot != nil {
-		snapshot.recordState(reservation, nil, true)
-	}
-
-	for _, part := range parts {
+	for _, part := range write.parts {
 		if err := b.writeMultipartObject(ctx, part, true); err != nil {
 			return nil, fmt.Errorf("%w: %w", errUnconfirmedHistoryMutation, err)
 		}
 	}
 
-	if createdAt, found := reservation.Labels[storageLabelCreatedAt]; found {
-		nextObject.Labels[storageLabelCreatedAt] = createdAt
-	}
+	obj.kubeMeta, obj.UID, obj.ResourceVersion = nil, "", ""
 
-	nextObject.kubeMeta, nextObject.UID, nextObject.ResourceVersion = reservation.kubeMeta, reservation.UID, reservation.ResourceVersion
-
-	submitted := nextObject.Body
-	if err := b.writeMultipartObject(ctx, nextObject, false); err != nil {
+	submitted := obj.Body
+	if err := b.writeMultipartObject(ctx, obj, true); err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnconfirmedHistoryMutation, err)
 	}
 
-	if !bytes.Equal(submitted, nextObject.Body) {
-		confirmed, err := decodeMultipartState(nextObject)
+	if obj.Labels[multipartGenerationLabel] != state.WriteFence {
+		return nil, fmt.Errorf("%w: multipart state %q lost its generation", errUnconfirmedHistoryMutation, obj.Key)
+	}
+
+	if !bytes.Equal(submitted, obj.Body) {
+		observed, err := decodeMultipartState(obj)
 		if err != nil {
 			return nil, fmt.Errorf("%w: confirm multipart publication: %w", errUnconfirmedHistoryMutation, err)
 		}
 
-		state = confirmed
+		if !maps.Equal(observed.Groups, state.Groups) || observed.WriteFence != state.WriteFence {
+			return nil, fmt.Errorf("%w: stored multipart index %q differs from prepared data", errUnconfirmedHistoryMutation, obj.Key)
+		}
+
+		state = observed
 	}
 
 	if snapshot != nil {
-		snapshot.recordState(nextObject, state, true)
+		snapshot.recordState(obj, state, true)
 	}
 
-	var head *storedObject
-	if creatingRevision {
-		head, err = b.createMultipartStub(ctx, state, nextObject)
-	} else {
-		head, err = b.syncMultipartStub(ctx, state, nextObject)
-	}
-
+	stub, err := b.syncMultipartStub(ctx, state, obj, head)
 	if err != nil {
-		return nil, fmt.Errorf("%w: multipart release %q revision %d was saved, but its Helm projection is incomplete: %w", errUnconfirmedHistoryMutation, state.Name, state.Revision, err)
-	}
-
-	return head, nil
-}
-
-func (b *kubeStorageBackend) createMultipartStub(ctx context.Context, state *multipartState, stateObj *storedObject) (*storedObject, error) {
-	stub, err := newMultipartStub(state, stateObj)
-	if err != nil {
-		return nil, err
-	}
-
-	return b.writeNewMultipartStub(ctx, stub, stateObj)
-}
-
-func (b *kubeStorageBackend) writeNewMultipartStub(ctx context.Context, stub, stateObj *storedObject) (*storedObject, error) {
-	if err := b.writeMultipartObject(ctx, stub, true); err != nil {
-		return nil, err
-	}
-
-	if !linkedMultipartHead(stub, stateObj) {
-		return nil, fmt.Errorf("stored Helm projection %q is not linked to its state", stub.Key)
+		return nil, fmt.Errorf("%w: finalize multipart release %q revision %d: %w", errUnconfirmedHistoryMutation, state.Name, state.Revision, err)
 	}
 
 	return stub, nil
 }
 
-func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multipartState, stateObj *storedObject) (*storedObject, error) {
-	return b.syncMultipartStubUsingHead(ctx, state, stateObj, nil)
-}
-
-func (b *kubeStorageBackend) syncMultipartStubUsingHead(ctx context.Context, state *multipartState, stateObj, expectedHead *storedObject) (*storedObject, error) {
-	if stateObj.deleting {
+func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multipartState, stateObj, head *storedObject) (*storedObject, error) {
+	if stateObj.deleting || head.deleting {
 		return nil, deletingRevisionError(Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Multipart: true})
 	}
 
-	if state.Phase != multipartPhasePublished {
-		return nil, ErrRevisionUnpublished
-	}
-
-	stub, err := newMultipartStub(state, stateObj)
-	if err != nil {
-		return nil, err
-	}
-
-	head := expectedHead
-	if head == nil {
-		head, err = b.get(ctx, stateObj.Namespace, stub.Key)
-	}
-
-	if errors.Is(err, ErrReleaseNotFound) {
-		return b.writeNewMultipartStub(ctx, stub, stateObj)
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	if !linkedMultipartHead(head, stateObj) && !multipartMatchesPredecessor(head, state.Predecessor) {
+	isReservation := state.WriteFence != "" && multipartPlaceholderAttempt(head) == state.WriteFence
+	if !isReservation && !linkedMultipartHead(head, stateObj) && !multipartMatchesPredecessor(head, state.Predecessor) {
 		return nil, fmt.Errorf("conflicting real Helm release at %q; preserving both sources", head.Key)
+	}
+
+	stub, err := newMultipartStub(state, stateObj, "")
+	if err != nil {
+		return nil, err
 	}
 
 	if sameMultipartContent(head, stub) {
@@ -427,8 +382,25 @@ func multipartStateObject(state *multipartState, base *storedObject) (*storedObj
 	delete(obj.Labels, multipartStateUIDLabel)
 	obj.Labels[storageLabelOwner] = multipartOwner
 	obj.Labels[multipartRoleLabel] = "state"
-	obj.Labels[multipartPhaseLabel] = state.Phase
 	obj.Labels[storageLabelStatus] = state.Info.Status.String()
 
 	return &obj, nil
+}
+
+func multipartPlaceholderAttempt(head *storedObject) string {
+	if head == nil || head.Labels[multipartPlaceholderLabel] == "" {
+		return ""
+	}
+
+	version := head.Labels[storageLabelVersion]
+	if head.Labels[storageLabelOwner] != storageOwner || head.Key != "sh.helm.release.v1."+head.Labels[storageLabelName]+".v"+version {
+		return ""
+	}
+
+	attempt, matches := strings.CutPrefix(head.Labels[multipartPlaceholderLabel], version+".")
+	if !matches {
+		return ""
+	}
+
+	return attempt
 }
