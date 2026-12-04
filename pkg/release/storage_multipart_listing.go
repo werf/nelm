@@ -194,22 +194,110 @@ func (s *ReleaseStorage) latestKubeRevisions(ctx context.Context, b *kubeStorage
 	return revisions, nil
 }
 
-func (s *ReleaseStorage) latestKubeSummaries(ctx context.Context, b *kubeStorageBackend, opts ListLatestSummariesOptions) ([]RevisionSummary, error) {
-	objects, err := s.latestKubeObjects(ctx, b, opts.LabelSelector)
+func (b *kubeStorageBackend) linkedMultipartHeadMetadata(ctx context.Context, state *storedObject) (*storedObject, bool, error) {
+	key := storageKey(state.Labels[storageLabelName], lo.Must(strconv.Atoi(state.Labels[storageLabelVersion])))
+
+	head, err := b.getObjectMetadata(ctx, state.Namespace, key)
+	if errors.Is(err, ErrReleaseNotFound) {
+		return nil, false, nil
+	}
+
 	if err != nil {
+		return nil, false, err
+	}
+
+	return head, linkedMultipartHead(head, state), nil
+}
+
+func (b *kubeStorageBackend) linkedMultipartStateMetadata(ctx context.Context, head *storedObject) (*storedObject, bool, error) {
+	revision, ok, err := revisionFromStoredObject(head)
+	if err != nil || !ok {
+		return nil, false, nil
+	}
+
+	state, err := b.getObjectMetadata(ctx, revision.Namespace, multipartStateName(revision.Name, revision.Version))
+	if errors.Is(err, ErrReleaseNotFound) {
+		return nil, false, nil
+	}
+
+	if err != nil {
+		return nil, false, err
+	}
+
+	if !linkedMultipartHead(head, state) {
+		return nil, false, nil
+	}
+
+	_, isState, err := multipartObjectRevision(state)
+	if err != nil {
+		return nil, false, err
+	}
+
+	if !isState {
+		return nil, false, fmt.Errorf("invalid linked multipart state %q", state.Key)
+	}
+
+	return state, true, nil
+}
+
+func (b *kubeStorageBackend) listLatestSummaries(ctx context.Context, namespace string, opts ListLatestSummariesOptions) ([]RevisionSummary, error) {
+	selector, err := labels.Parse(opts.LabelSelector)
+	if err != nil {
+		return nil, fmt.Errorf("parse release label selector: %w", err)
+	}
+
+	latest := map[string]RevisionSummary{}
+
+	var (
+		candidate         *storedObject
+		candidateRevision Revision
+		candidateID       string
+	)
+
+	summarize := func() {
+		if candidate != nil {
+			latest[candidateID] = summarizeRevisionBody(candidateRevision, candidate)
+			candidate = nil
+		}
+	}
+
+	if err := b.listSummaryCandidates(ctx, namespace, selector.String(), func(obj *storedObject) error {
+		revision, ok, err := logicalObjectRevision(obj)
+		if err != nil {
+			if obj.Labels[storageLabelOwner] == multipartOwner {
+				return err
+			}
+
+			log.Default.Error(ctx, "Skipped storage object: %s", err)
+
+			return nil
+		}
+
+		if !ok {
+			return nil
+		}
+
+		id := revision.Namespace + "/" + revision.Name
+		if candidate != nil && id != candidateID {
+			summarize()
+		}
+
+		if current, found := latest[id]; found && revision.Version <= current.Revision.Version {
+			return nil
+		}
+
+		if candidate == nil || revision.Version > candidateRevision.Version {
+			candidate, candidateRevision, candidateID = obj, revision, id
+		}
+
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 
-	result := make([]RevisionSummary, 0, len(objects))
-	for _, obj := range objects {
-		summary, err := b.summarizeLogicalObject(ctx, obj, nil)
-		if err != nil {
-			return nil, err
-		}
+	summarize()
 
-		result = append(result, summary)
-	}
-
+	result := lo.Values(latest)
 	sort.Slice(result, func(i, j int) bool {
 		if result[i].Revision.Namespace != result[j].Revision.Namespace {
 			return result[i].Revision.Namespace < result[j].Revision.Namespace
@@ -218,7 +306,87 @@ func (s *ReleaseStorage) latestKubeSummaries(ctx context.Context, b *kubeStorage
 		return result[i].Revision.Name < result[j].Revision.Name
 	})
 
+	for _, summary := range result {
+		warnCopiedMultipartStub(ctx, summary.Revision)
+	}
+
 	return result, nil
+}
+
+func (b *kubeStorageBackend) listSummaryCandidates(ctx context.Context, namespace, filter string, visit func(*storedObject) error) error {
+	helmSelector, nelmSelector := "owner=helm", "owner=nelm,"+multipartRoleLabel+"!=part"
+	if filter != "" {
+		helmSelector += "," + filter
+		nelmSelector += "," + filter
+	}
+
+	heads := map[string]*storedObject{}
+	if err := b.listBodies(ctx, namespace, helmSelector, func(head *storedObject) error {
+		if head.Labels[multipartStateUIDLabel] == "" {
+			return visit(head)
+		}
+
+		heads[head.Namespace+"/"+head.Key] = head
+
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if err := b.listBodies(ctx, namespace, nelmSelector, func(state *storedObject) error {
+		revision, isState, err := multipartObjectRevision(state)
+		if err != nil || !isState {
+			return err
+		}
+
+		key := state.Namespace + "/" + storageKey(revision.Name, revision.Version)
+
+		head := heads[key]
+		if head != nil {
+			delete(heads, key)
+
+			if !linkedMultipartHead(head, state) {
+				return visit(head)
+			}
+		} else {
+			if filter == "" {
+				return nil
+			}
+
+			var linked bool
+
+			head, linked, err = b.linkedMultipartHeadMetadata(ctx, state)
+			if err != nil || !linked {
+				return err
+			}
+		}
+
+		state.head = head
+
+		return visit(state)
+	}); err != nil {
+		return err
+	}
+
+	for _, head := range heads {
+		if filter != "" {
+			// A matching head may point to a state excluded by the selector.
+			_, linked, err := b.linkedMultipartStateMetadata(ctx, head)
+			if err != nil {
+				return err
+			}
+
+			if linked {
+				continue
+			}
+		}
+
+		if err := visit(head); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (b *kubeStorageBackend) logicalRevisionObjects(ctx context.Context, namespace, name, filter string) ([]*storedObject, []*storedObject, error) {
@@ -269,16 +437,12 @@ func (b *kubeStorageBackend) logicalRevisionObjects(ctx context.Context, namespa
 				continue
 			}
 
-			head, err := b.getObjectMetadata(ctx, state.Namespace, storageKey(state.Labels[storageLabelName], lo.Must(strconv.Atoi(state.Labels[storageLabelVersion]))))
-			if errors.Is(err, ErrReleaseNotFound) {
-				continue
-			}
-
+			head, linked, err := b.linkedMultipartHeadMetadata(ctx, state)
 			if err != nil {
 				return nil, nil, err
 			}
 
-			if linkedMultipartHead(head, state) {
+			if linked {
 				heads[key] = head
 			}
 		}
@@ -289,30 +453,12 @@ func (b *kubeStorageBackend) logicalRevisionObjects(ctx context.Context, namespa
 			continue
 		}
 
-		r, ok, err := revisionFromStoredObject(head)
-		if err != nil || !ok {
-			continue
-		}
-
-		state, err := b.getObjectMetadata(ctx, r.Namespace, multipartStateName(r.Name, r.Version))
-		if errors.Is(err, ErrReleaseNotFound) {
-			continue
-		}
-
+		state, linked, err := b.linkedMultipartStateMetadata(ctx, head)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		if linkedMultipartHead(head, state) {
-			_, isState, err := multipartObjectRevision(state)
-			if err != nil {
-				return nil, nil, err
-			}
-
-			if !isState {
-				return nil, nil, fmt.Errorf("invalid linked multipart state %q", state.Key)
-			}
-
+		if linked {
 			states[key] = state
 		}
 	}
@@ -358,41 +504,12 @@ func (b *kubeStorageBackend) summarizeLogicalObject(ctx context.Context, selecte
 
 	if body.deleting {
 		revision.Deleting, revision.deletingObject = true, body.Key
-
-		return RevisionSummary{Revision: revision, DecodeErr: deletingRevisionError(revision)}, nil
 	}
 
-	if revision.Multipart {
-		state, err := decodeMultipartState(body)
-		if err != nil {
-			return RevisionSummary{Revision: revision, DecodeErr: err}, nil
-		}
+	summary := summarizeRevisionBody(revision, body)
+	warnCopiedMultipartStub(ctx, summary.Revision)
 
-		revision.StoragePhase, revision.PayloadAbsent = state.Phase, state.Phase != multipartPhasePublished
-
-		return RevisionSummary{
-			Revision: revision,
-			Summary: &ReleaseSummary{
-				Annotations: maps.Clone(body.Annotations),
-				Chart:       state.ChartSummary,
-				DeployedAt:  state.Info.LastDeployed,
-			},
-		}, nil
-	}
-
-	var diagnostic helmHeadDiagnostic
-	if err := decodeReleaseBody(body.Body, &diagnostic); err != nil {
-		return RevisionSummary{Revision: revision, DecodeErr: fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, body.Key, err)}, nil
-	}
-
-	revision, err = classifyMultipartHead(ctx, &diagnostic, body, revision)
-	if err != nil {
-		return RevisionSummary{Revision: revision, DecodeErr: err}, nil
-	}
-
-	summary, err := storedSummary(body, &diagnostic)
-
-	return RevisionSummary{Revision: revision, Summary: summary, DecodeErr: err}, nil
+	return summary, nil
 }
 
 func objectRevisions(ctx context.Context, objects []*storedObject, withAnnotations, strict bool) ([]Revision, error) {
@@ -442,6 +559,45 @@ func logicalObjectRevision(obj *storedObject) (Revision, bool, error) {
 	}
 
 	return revision, isState, err
+}
+
+func summarizeRevisionBody(revision Revision, body *storedObject) RevisionSummary {
+	if revision.Deleting {
+		return RevisionSummary{Revision: revision, DecodeErr: deletingRevisionError(revision)}
+	}
+
+	if revision.Multipart {
+		summary, err := decodeMultipartSummary(body)
+
+		return RevisionSummary{Revision: revision, Summary: summary, DecodeErr: err}
+	}
+
+	var diagnostic helmHeadDiagnostic
+	if err := decodeReleaseBody(body.Body, &diagnostic); err != nil {
+		return RevisionSummary{Revision: revision, DecodeErr: fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, body.Key, err)}
+	}
+
+	revision, err := classifyMultipartHead(&diagnostic, body, revision)
+	if err != nil {
+		return RevisionSummary{Revision: revision, DecodeErr: err}
+	}
+
+	summary, err := storedSummary(body, &diagnostic)
+
+	return RevisionSummary{Revision: revision, Summary: summary, DecodeErr: err}
+}
+
+func decodeMultipartSummary(body *storedObject) (*ReleaseSummary, error) {
+	state, err := decodeMultipartState(body)
+	if err != nil {
+		return nil, err
+	}
+
+	return &ReleaseSummary{
+		Annotations: maps.Clone(body.Annotations),
+		Chart:       state.ChartSummary,
+		DeployedAt:  state.Info.LastDeployed,
+	}, nil
 }
 
 func linkedMultipartHead(head, state *storedObject) bool {

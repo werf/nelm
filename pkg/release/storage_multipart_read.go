@@ -377,7 +377,7 @@ func FullRevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Acce
 	return RevisionAccessor(ctx, data)
 }
 
-func classifyMultipartHead(ctx context.Context, diagnostic *helmHeadDiagnostic, obj *storedObject, revision Revision) (Revision, error) {
+func classifyMultipartHead(diagnostic *helmHeadDiagnostic, obj *storedObject, revision Revision) (Revision, error) {
 	if diagnostic.Manifest != multipartManifest {
 		return revision, nil
 	}
@@ -398,8 +398,6 @@ func classifyMultipartHead(ctx context.Context, diagnostic *helmHeadDiagnostic, 
 	if origin.Name == revision.Name && origin.Namespace == revision.Namespace && origin.Revision == revision.Version {
 		return revision, fmt.Errorf("%w: multipart release %q revision %d has unavailable state; retry reading and check storage objects", ErrReleaseUndecodable, revision.Name, revision.Version)
 	}
-
-	log.Default.Warn(ctx, "Release %q revision %d is a copied Helm multipart stub without its own payload", revision.Name, revision.Version)
 
 	revision.PayloadAbsent = true
 
@@ -442,5 +440,11 @@ func revisionFromRelease(rls *helmrelease.Release) Revision {
 		Version:     rls.Version,
 		Status:      rls.Info.Status.String(),
 		Annotations: maps.Clone(rls.Info.Annotations),
+	}
+}
+
+func warnCopiedMultipartStub(ctx context.Context, revision Revision) {
+	if !revision.Multipart && revision.PayloadAbsent {
+		log.Default.Warn(ctx, "Release %q revision %d is a copied Helm multipart stub without its own payload", revision.Name, revision.Version)
 	}
 }

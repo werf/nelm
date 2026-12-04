@@ -542,15 +542,24 @@ func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*sto
 		"next": {Items: items[middle:]},
 	}}
 	s.backend.metadataClient = metadataClient
+
+	return metadataClient
+}
+
+func paginateTestKubeBodies(t *testing.T, s *testKubeStorage, first, second []*storedObject) {
+	t.Helper()
+
 	s.client.PrependReactor("list", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 		opts := action.(k8stesting.ListActionImpl).GetListOptions()
 		assert.EqualValues(t, kubeStoragePageSize, opts.Limit)
 
-		page, next := heads[:1], "next"
-		if opts.Continue != "" {
-			require.Equal(t, "next", opts.Continue)
+		token := opts.LabelSelector + "/next"
 
-			page, next = heads[1:], ""
+		page, next := first, token
+		if opts.Continue != "" {
+			require.Equal(t, token, opts.Continue)
+
+			page, next = second, ""
 		}
 
 		if s.backend.kind == kubeStorageKindSecret {
@@ -569,8 +578,6 @@ func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*sto
 
 		return true, list, nil
 	})
-
-	return metadataClient
 }
 
 func putTestCopiedMultipartHead(t *testing.T, s *testKubeStorage, name string, source, target int) {

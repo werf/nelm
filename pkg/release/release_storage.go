@@ -196,7 +196,7 @@ func (s *ReleaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisio
 
 func (s *ReleaseStorage) ListLatestSummaries(ctx context.Context, opts ListLatestSummariesOptions) ([]RevisionSummary, error) {
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		return s.latestKubeSummaries(ctx, backend, opts)
+		return backend.listLatestSummaries(ctx, s.namespace, opts)
 	}
 
 	selector, err := labels.Parse(opts.LabelSelector)

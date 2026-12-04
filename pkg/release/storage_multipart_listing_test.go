@@ -3,14 +3,15 @@ package release
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -18,88 +19,100 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
-func TestKubeLatestSummariesDetectChangedBody(t *testing.T) {
+func TestKubeLatestSummariesListBodiesWithoutReadingParts(t *testing.T) {
 	ctx := t.Context()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		for _, layout := range []string{"ordinary", "multipart"} {
-			for _, field := range []string{"uid", "resource-version"} {
-				t.Run(string(kind)+"/"+layout+"/"+field, func(t *testing.T) {
-					s := newTestMultipartStorage(t, kind)
-					rls := newTestReleaseWithStatus(layout, 1, helmreleasecommon.StatusDeployed)
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			multipart := multipartTestRelease(t, 1)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipart)))
 
-					key := storageKey(rls.Name, 1)
-					if layout == "multipart" {
-						rls = multipartTestRelease(t, 1)
-						key = multipartStateName(rls.Name, 1)
-					}
+			parts, err := s.backend.multipartMetadata(ctx, testNamespace, multipart.Name, multipart.Version)
+			require.NoError(t, err)
 
-					require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-					s.client.ClearActions()
-					s.client.PrependReactor("get", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-						if action.(k8stesting.GetAction).GetName() != key {
-							return false, nil, nil
-						}
+			parts = lo.Filter(parts, func(obj *storedObject, _ int) bool {
+				return obj.Labels[multipartRoleLabel] == "part"
+			})
+			require.NotEmpty(t, parts)
 
-						obj, err := s.client.Tracker().Get(s.backend.gvr(), testNamespace, key)
-						require.NoError(t, err)
+			ordinary := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
+			ordinary.Info.Annotations = map[string]string{"source": "ordinary"}
+			require.NoError(t, s.backend.create(ctx, newTestStoredObject(t, ordinary)))
+			s.client.ClearActions()
+			s.metadataClient.ClearActions()
 
-						obj = obj.DeepCopyObject()
-						meta, err := apimeta.Accessor(obj)
-						require.NoError(t, err)
+			summaries, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
+			require.NoError(t, err)
+			require.Len(t, summaries, 2)
+			require.NoError(t, summaries[0].DecodeErr)
+			require.NoError(t, summaries[1].DecodeErr)
+			assert.Equal(t, "multipart", summaries[0].Revision.Name)
+			assert.True(t, summaries[0].Revision.Multipart)
+			require.NotNil(t, summaries[0].Summary)
+			require.NotNil(t, summaries[0].Summary.Chart)
+			assert.Equal(t, "chart", summaries[0].Summary.Chart.Name)
+			assert.Equal(t, "ordinary", summaries[1].Revision.Name)
+			assert.False(t, summaries[1].Revision.Multipart)
+			require.NotNil(t, summaries[1].Summary)
+			assert.Equal(t, "ordinary", summaries[1].Summary.Annotations["source"])
 
-						if field == "uid" {
-							meta.SetUID("replacement")
-						} else {
-							meta.SetResourceVersion("12345")
-						}
+			assert.Empty(t, s.metadataClient.Actions())
+			require.Len(t, s.client.Actions(), 2)
 
-						return true, obj, nil
-					})
+			for _, action := range s.client.Actions() {
+				list, ok := action.(k8stesting.ListAction)
+				require.True(t, ok, "expected LIST, got %s", action.GetVerb())
 
-					summaries, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
-					require.NoError(t, err)
-					require.Len(t, summaries, 1)
-					assert.Equal(t, 1, countActions(s.client.Actions(), "get"))
-					assert.Equal(t, rls.Name, summaries[0].Revision.Name)
-					assert.Nil(t, summaries[0].Summary)
-					require.ErrorContains(t, summaries[0].DecodeErr, key)
-					require.ErrorContains(t, summaries[0].DecodeErr, testNamespace+"/"+rls.Name)
-					require.ErrorContains(t, summaries[0].DecodeErr, "retry reading")
-					assert.NotErrorIs(t, summaries[0].DecodeErr, ErrReleaseUndecodable)
-				})
+				for _, part := range parts {
+					assert.False(t, list.GetListRestrictions().Labels.Matches(labels.Set(part.Labels)), "selector includes %s", part.Key)
+				}
 			}
-		}
+		})
 	}
 }
 
-func TestKubeLatestSummariesPreserveBodyGetErrors(t *testing.T) {
+func TestKubeLatestSummariesRejectMismatchedStateUID(t *testing.T) {
 	ctx := t.Context()
-	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
-	rls := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
-	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := multipartTestRelease(t, 1)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 
-	key := storageKey(rls.Name, 1)
+			head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
+			require.NoError(t, err)
 
-	transport := errors.New("connection reset")
-	forbidden := apierrors.NewForbidden(s.backend.gvr().GroupResource(), key, errors.New("access denied"))
+			head.Labels[multipartStateUIDLabel] = "old-state"
+			require.NoError(t, s.backend.update(ctx, head))
 
-	notFound := apierrors.NewNotFound(s.backend.gvr().GroupResource(), key)
-	for _, test := range []struct {
-		cause error
-		want  error
-	}{
-		{cause: forbidden, want: forbidden},
-		{cause: transport, want: transport},
-		{cause: notFound, want: ErrReleaseNotFound},
-	} {
-		s.client.PrependReactor("get", s.backend.gvr().Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
-			return true, nil, test.cause
+			summaries, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
+			require.NoError(t, err)
+			require.Len(t, summaries, 1)
+			require.ErrorIs(t, summaries[0].DecodeErr, ErrReleaseUndecodable)
+			assert.Nil(t, summaries[0].Summary)
 		})
-		_, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
-		require.ErrorIs(t, err, test.want)
-		require.ErrorContains(t, err, testNamespace+"/"+rls.Name)
-		require.ErrorContains(t, err, key)
-		assert.NotErrorIs(t, err, ErrReleaseUndecodable)
+	}
+}
+
+func TestKubeLatestSummariesPreserveListErrors(t *testing.T) {
+	ctx := t.Context()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, owner := range []string{storageOwner, multipartOwner} {
+			t.Run(string(kind)+"/"+owner, func(t *testing.T) {
+				s := newTestMultipartStorage(t, kind)
+				cause := apierrors.NewForbidden(s.backend.gvr().GroupResource(), "", errors.New("access denied"))
+				s.client.PrependReactor("list", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if action.(k8stesting.ListAction).GetListRestrictions().Labels.Matches(labels.Set{storageLabelOwner: owner}) {
+						return true, nil, fmt.Errorf("list test storage objects: %w", cause)
+					}
+
+					return false, nil, nil
+				})
+
+				_, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
+				require.ErrorIs(t, err, cause)
+			})
+		}
 	}
 }
 
@@ -159,7 +172,7 @@ func TestKubeListingsKeepDeletingRevisions(t *testing.T) {
 				summaries, err := storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
 				require.NoError(t, err)
 				require.Len(t, summaries, len(revisions))
-				assert.Equal(t, wantHealthy, countActions(s.client.Actions(), "get"))
+				assert.Zero(t, countActions(s.client.Actions(), "get"))
 
 				for i, summary := range summaries {
 					assert.Equal(t, revisions[i].Name, summary.Revision.Name)
@@ -191,103 +204,151 @@ func TestKubeListingsKeepDeletingRevisions(t *testing.T) {
 	}
 }
 
-func TestMultipartLatestSummariesReadOnlyWinningState(t *testing.T) {
-	ctx := context.Background()
+func TestMultipartLatestSummariesSelectAcrossPages(t *testing.T) {
+	ctx := t.Context()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, test := range []struct {
-			name       string
-			native     map[int]bool
-			selector   string
-			corrupt    bool
-			stateReads int
+			name     string
+			native   map[int]bool
+			selector string
+			version  int
+			corrupt  bool
+			orphan   int
 		}{
-			{name: "ordinary winner", native: map[int]bool{1: true, 2: true}},
-			{name: "multipart winner", native: map[int]bool{1: true, 3: true}, stateReads: 1},
-			{name: "corrupt winner", native: map[int]bool{1: true, 3: true}, corrupt: true, stateReads: 1},
-			{name: "filtered stale guard", native: map[int]bool{1: true}, selector: "team=old"},
+			{name: "ordinary winner", native: map[int]bool{1: true, 2: true}, version: 3},
+			{name: "multipart winner", native: map[int]bool{1: true, 3: true}, version: 3},
+			{name: "corrupt winner", native: map[int]bool{1: true, 3: true}, version: 3, corrupt: true},
+			{name: "newer state without a head", native: map[int]bool{1: true, 2: true, 3: true}, orphan: 3, version: 2},
+			{name: "matches only stale head", native: map[int]bool{1: true}, selector: "team=old"},
+			{name: "state beats newer stale head", native: map[int]bool{1: true, 2: true, 3: true}, selector: "team=current", version: 2},
 		} {
 			t.Run(string(kind)+"/"+test.name, func(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 
-				var heads []*storedObject
+				var heads, states []*storedObject
 				for version := 1; version <= 3; version++ {
-					status := helmreleasecommon.StatusSuperseded
-					if version == 3 {
-						status = helmreleasecommon.StatusDeployed
-					}
-
-					rls := newTestReleaseWithStatus("multipart", version, status)
+					rls := newTestReleaseWithStatus("multipart", version, helmreleasecommon.StatusDeployed)
 
 					rls.Labels = map[string]string{"team": "other"}
 					if test.native[version] {
 						rls = multipartTestRelease(t, version)
-						rls.Info.Status = status
+
 						rls.Labels = map[string]string{"team": "current"}
+						if test.selector == "team=current" && version == 3 {
+							rls.Labels["team"] = "other"
+						}
 					}
 
 					require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 					head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, version))
 					require.NoError(t, err)
 
-					if test.selector != "" && test.native[version] {
-						head.Labels["team"] = "old"
-						require.NoError(t, s.backend.update(ctx, head))
-					}
+					if test.native[version] {
+						state, err := s.backend.get(ctx, testNamespace, multipartStateName(rls.Name, version))
+						require.NoError(t, err)
 
-					heads = append(heads, head)
-				}
-
-				if test.corrupt {
-					obj, _, err := s.backend.readMultipartState(ctx, Revision{Name: "multipart", Namespace: testNamespace, Version: 3})
-					require.NoError(t, err)
-
-					obj.Body = []byte("invalid state")
-					require.NoError(t, s.backend.update(ctx, obj))
-				}
-
-				metadataClient := paginateTestMultipartListing(t, s, heads)
-				s.client.ClearActions()
-				summaries, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{LabelSelector: test.selector})
-				require.NoError(t, err)
-				require.Len(t, metadataClient.requests, 4)
-				assert.Zero(t, countActions(s.client.Actions(), "list"))
-
-				expectedReads := test.stateReads
-				if test.selector == "" && !test.native[3] {
-					expectedReads++
-				}
-
-				assert.Equal(t, expectedReads, countActions(s.client.Actions(), "get"))
-
-				for _, action := range s.client.Actions() {
-					if action.GetVerb() == "get" {
-						expected := storageKey("multipart", 3)
-						if test.native[3] {
-							expected = multipartStateName("multipart", 3)
+						if test.corrupt && version == 3 {
+							state.Body = []byte("invalid state")
 						}
 
-						assert.Equal(t, expected, action.(k8stesting.GetAction).GetName())
+						states = append(states, state)
+
+						if test.selector != "" {
+							head.Labels["team"] = "old"
+							if test.selector == "team=current" && version == 3 {
+								head.Labels["team"] = "current"
+							}
+
+							require.NoError(t, s.backend.update(ctx, head))
+						}
+					}
+
+					if version != test.orphan {
+						heads = append(heads, head)
 					}
 				}
 
+				paginateTestKubeBodies(t, s, []*storedObject{heads[0], states[0]}, append(heads[1:], states[1:]...))
+				s.client.ClearActions()
+				s.metadataClient.ClearActions()
+
+				summaries, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{LabelSelector: test.selector})
+				require.NoError(t, err)
+				assert.Zero(t, countActions(s.metadataClient.Actions(), "list"))
+				require.Len(t, s.client.Actions(), 4)
+
+				pages := map[string][]string{}
+				for _, action := range s.client.Actions() {
+					list, ok := action.(k8stesting.ListActionImpl)
+					require.True(t, ok)
+
+					opts := list.GetListOptions()
+					pages[opts.LabelSelector] = append(pages[opts.LabelSelector], opts.Continue)
+				}
+
+				helmSelector, nelmSelector := "owner=helm", "owner=nelm,"+multipartRoleLabel+"!=part"
 				if test.selector != "" {
+					helmSelector += "," + test.selector
+					nelmSelector += "," + test.selector
+				}
+
+				assert.Equal(t, map[string][]string{
+					helmSelector: {"", helmSelector + "/next"},
+					nelmSelector: {"", nelmSelector + "/next"},
+				}, pages)
+
+				if test.version == 0 {
 					assert.Empty(t, summaries)
 
 					return
 				}
 
 				require.Len(t, summaries, 1)
-				assert.Equal(t, 3, summaries[0].Revision.Version)
+				assert.Equal(t, test.version, summaries[0].Revision.Version)
+				assert.Equal(t, test.native[test.version], summaries[0].Revision.Multipart)
 
 				if test.corrupt {
 					require.ErrorIs(t, summaries[0].DecodeErr, ErrReleaseUndecodable)
-					assert.Nil(t, summaries[0].Summary)
 				} else {
 					require.NoError(t, summaries[0].DecodeErr)
 					assert.NotNil(t, summaries[0].Summary)
 				}
 			})
 		}
+	}
+}
+
+func TestKubeLatestSummariesSelectInterleavedOrdinaryRevisions(t *testing.T) {
+	ctx := t.Context()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+
+			revisions := []struct {
+				name    string
+				version int
+			}{{"app", 3}, {"other", 1}, {"app", 1}, {"other", 2}}
+
+			heads := make([]*storedObject, 0, len(revisions))
+			for _, revision := range revisions {
+				rel := newTestReleaseWithStatus(revision.name, revision.version, helmreleasecommon.StatusDeployed)
+				rel.Info.Annotations = map[string]string{"selected": fmt.Sprintf("%s-%d", revision.name, revision.version)}
+
+				heads = append(heads, newTestStoredObject(t, rel))
+			}
+
+			paginateTestKubeBodies(t, s, heads[:2], heads[2:])
+
+			summaries, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
+			require.NoError(t, err)
+			require.Len(t, summaries, 2)
+			require.NoError(t, summaries[0].DecodeErr)
+			require.NoError(t, summaries[1].DecodeErr)
+			require.NotNil(t, summaries[0].Summary)
+			require.NotNil(t, summaries[1].Summary)
+			assert.Equal(t, "app-3", summaries[0].Summary.Annotations["selected"])
+			assert.Equal(t, "other-2", summaries[1].Summary.Annotations["selected"])
+		})
 	}
 }
 
@@ -380,8 +441,6 @@ func TestMultipartSummaryAPIErrors(t *testing.T) {
 				if key == multipartStateName(rls.Name, 1) {
 					_, err := s.storage.ListRevisionSummaries(ctx, rls.Name, ListRevisionSummariesOptions{})
 					require.ErrorIs(t, err, context.Canceled)
-					_, err = s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
-					require.ErrorIs(t, err, context.Canceled)
 				}
 
 				selected := revisionFromRelease(rls)
@@ -446,9 +505,22 @@ func TestMultipartSummaryDiagnosesLostStateAndCopiedStub(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, summaries, 2)
 	assert.True(t, summaries[1].Revision.PayloadAbsent)
+
+	summaries, err = s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
+	require.NoError(t, err)
+	require.Len(t, summaries, 1)
+	assert.Equal(t, 2, summaries[0].Revision.Version)
+	assert.True(t, summaries[0].Revision.PayloadAbsent)
+	require.NoError(t, summaries[0].DecodeErr)
+
 	require.NoError(t, s.backend.delete(ctx, testNamespace, multipartStateName(rls.Name, 1)))
 	_, err = s.storage.LoadRevisionSummary(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
 	require.ErrorIs(t, err, ErrReleaseUndecodable)
+
+	summaries, err = s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{LabelSelector: "version=1"})
+	require.NoError(t, err)
+	require.Len(t, summaries, 1)
+	require.ErrorIs(t, summaries[0].DecodeErr, ErrReleaseUndecodable)
 }
 
 func TestForeignNelmObjectsDoNotBreakReleaseListings(t *testing.T) {

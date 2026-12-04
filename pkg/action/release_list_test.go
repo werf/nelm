@@ -340,11 +340,7 @@ func TestReleaseListKeepsHealthyReleaseWithDeletingLatest(t *testing.T) {
 			assert.Equal(t, "held", result.Releases[1].Name)
 
 			api.state.RTransaction(func(s *progressPhasesAPIState) {
-				if legacy {
-					assert.NotContains(t, s.requests, healthyGet)
-				} else {
-					assert.Contains(t, s.requests, healthyGet)
-				}
+				assert.NotContains(t, s.requests, healthyGet)
 			})
 
 			chart, err := result.Releases[0].Chart(ctx)
@@ -355,6 +351,7 @@ func TestReleaseListKeepsHealthyReleaseWithDeletingLatest(t *testing.T) {
 			require.ErrorIs(t, err, release.ErrRevisionDeleting)
 			require.ErrorContains(t, err, "sh.helm.release.v1.held.v1")
 			api.state.RTransaction(func(s *progressPhasesAPIState) {
+				assert.Equal(t, legacy, lo.Contains(s.requests, healthyGet))
 				assert.NotContains(t, s.requests, heldGet)
 			})
 		})
