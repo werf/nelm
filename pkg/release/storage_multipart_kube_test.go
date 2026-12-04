@@ -2,13 +2,17 @@ package release
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -481,29 +485,63 @@ func TestMultipartPromotionRetryAfterPartFailure(t *testing.T) {
 }
 
 func TestMultipartPromotionRetryFencesPreviousCommit(t *testing.T) {
+	const (
+		noteKey  = "example.org/note"
+		noteSize = apivalidation.TotalAnnotationSizeLimitB - len(noteKey+storageAnnotationReleaseVersion+storageAnnotationReleaseVersionV1)
+	)
+
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
-			ctx := t.Context()
-			s := newTestMultipartStorage(t, kind)
-			rel := multipartTestRelease(t, 1)
-			ordinary := newTestReleaseWithStatus(rel.Name, 1, helmreleasecommon.StatusDeployed)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				rel := multipartTestRelease(t, 1)
+				ordinary := newTestReleaseWithStatus(rel.Name, 1, helmreleasecommon.StatusDeployed)
+				now := time.Now().Unix()
+				ordinary.Labels = map[string]string{storageLabelModifiedAt: strconv.FormatInt(now, 10)}
+				ordinary.Info.Annotations = map[string]string{noteKey: strings.Repeat("x", noteSize)}
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
 
-			var delayed *storedObject
-			s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
-				delayed = multipartActionObject(t, kind, a)
-				return true, nil, apierrors.NewTimeoutError("promotion pending", 1)
+				before, err := s.backend.get(ctx, ordinary.Namespace, storageKey(ordinary.Name, ordinary.Version))
+				require.NoError(t, err)
+
+				var delayed *storedObject
+				s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+					delayed = multipartActionObject(t, kind, a)
+					return true, nil, apierrors.NewTimeoutError("promotion pending", 1)
+				})
+				require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, rel))
+				require.NotNil(t, delayed)
+
+				s.client.ReactionChain = s.client.ReactionChain[1:]
+				s.client.PrependReactor("create", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+					require.Equal(t, multipartChunkKey, multipartActionObject(t, kind, a).DataKey)
+					return true, nil, assert.AnError
+				})
+				require.ErrorIs(t, writeTestOrdinaryRelease(ctx, t, s.storage, rel), assert.AnError)
+				s.client.ReactionChain = s.client.ReactionChain[1:]
+
+				objects, err := s.backend.multipartMetadata(ctx, rel.Namespace, rel.Name, rel.Version)
+				require.NoError(t, err)
+				require.Empty(t, objects)
+
+				err = s.backend.update(ctx, delayed)
+				require.True(t, apierrors.IsConflict(err), "stale promotion update returned %v", err)
+				after, err := s.backend.get(ctx, before.Namespace, before.Key)
+				require.NoError(t, err)
+				assert.Equal(t, before.Annotations, after.Annotations)
+				assert.Equal(t, strconv.FormatInt(now+1, 10), after.Labels[storageLabelModifiedAt])
+
+				got, err := getTestRelease(ctx, s.storage, rel.Name, 1)
+				require.NoError(t, err)
+				require.Equal(t, ordinary.Manifest, got.Manifest())
+
+				rel.Config["attempt"] = "retry"
+				require.NoError(t, writeTestOrdinaryRelease(ctx, t, s.storage, rel))
+				got, err = getTestRelease(ctx, s.storage, rel.Name, 1)
+				require.NoError(t, err)
+				require.Equal(t, "retry", got.Config()["attempt"])
 			})
-			require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, rel))
-			require.NotNil(t, delayed)
-
-			s.client.ReactionChain = s.client.ReactionChain[1:]
-			rel.Config["attempt"] = "retry"
-			require.NoError(t, writeTestOrdinaryRelease(ctx, t, s.storage, rel))
-			require.True(t, apierrors.IsConflict(s.backend.update(ctx, delayed)))
-			got, err := getTestRelease(ctx, s.storage, rel.Name, 1)
-			require.NoError(t, err)
-			require.Equal(t, "retry", got.Config()["attempt"])
 		})
 	}
 }

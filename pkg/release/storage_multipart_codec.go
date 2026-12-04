@@ -26,7 +26,6 @@ import (
 
 const (
 	multipartChunkKey         = "chunk"
-	multipartFenceAnnotation  = "werf.io/nelm-storage-fence"
 	multipartGenerationLabel  = "werf.io/nelm-storage-generation"
 	multipartGroupLabel       = "werf.io/nelm-storage-group"
 	multipartManifest         = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`

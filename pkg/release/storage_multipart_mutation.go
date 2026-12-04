@@ -691,12 +691,13 @@ func (b *kubeStorageBackend) fencePromotion(ctx context.Context, head, state *st
 		return nil, fmt.Errorf("release head %q changed during promotion; retry the command", head.Key)
 	}
 
-	if current.Annotations == nil {
-		current.Annotations = map[string]string{}
+	// Advance the head before removing parts referenced by a possibly outstanding publication.
+	modifiedAt := time.Now().Unix()
+	if current.Labels[storageLabelModifiedAt] == strconv.FormatInt(modifiedAt, 10) {
+		modifiedAt++
 	}
 
-	// Advance the head before removing parts referenced by a possibly outstanding publication.
-	current.Annotations[multipartFenceAnnotation] = multipartToken()
+	current.Labels[storageLabelModifiedAt] = strconv.FormatInt(modifiedAt, 10)
 	if err := b.writeMultipartObject(ctx, current, false); err != nil {
 		return nil, unresolvedHistoryWrite(err)
 	}
