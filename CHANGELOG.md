@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.5.0](https://github.com/werf/nelm/compare/v2.4.0...v2.5.0) (2026-12-04)
+
+
+### Features
+
+* attach signed binaries to GitHub releases ([#852](https://github.com/werf/nelm/issues/852)) ([d6408a2](https://github.com/werf/nelm/commit/d6408a2e5cfa1b58069e457248fa8330a54bc9bc))
+
+
+### Bug Fixes
+
+* panic on failed install with hook-failed delete policy and final tracking disabled ([#848](https://github.com/werf/nelm/issues/848)) ([53eee97](https://github.com/werf/nelm/commit/53eee978b00576bf80ba9c50d0cae17c5ecacf6f))
+* values schema validation with extra values misses violations and reports wrong ones ([#850](https://github.com/werf/nelm/issues/850)) ([e1d6eed](https://github.com/werf/nelm/commit/e1d6eed3c514f1a9de71c2c3348d0472362c9fe4))
+
 ## [2.4.0](https://github.com/werf/nelm/compare/v2.3.0...v2.4.0) (2026-11-27)
 
 
