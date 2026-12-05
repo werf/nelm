@@ -152,7 +152,7 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 					}
 				}
 
-				if sourceHead != "linked" {
+				if sourceHead == "missing" || sourceHead == "ordinary" {
 					key := "sh.helm.release.v1.probe.v1"
 					if backend == "secret" {
 						err = client.CoreV1().Secrets(namespace.Name).Delete(ctx, key, metav1.DeleteOptions{})
@@ -183,10 +183,29 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 					}
 				}
 
+				rollbackOpts := ReleaseRollbackOptions{Revision: 1, KubeConnectionOptions: connection, ReleaseStorageDriver: backend, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, TempDirPath: t.TempDir()}
+				switch sourceHead {
+				case "missing":
+					require.ErrorIs(t, ReleaseRollback(actionCtx, "probe", namespace.Name, rollbackOpts), release.ErrReleaseNotFound)
+					_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
+					require.NoError(t, err)
+
+					return
+				case "ordinary":
+					require.NoError(t, ReleaseRollback(actionCtx, "probe", namespace.Name, rollbackOpts))
+					latest, err := getTestRelease(ctx, storage, namespace.Name, "probe", 0)
+					require.NoError(t, err)
+					require.Equal(t, foreign.Config, latest.Config())
+
+					_, err = client.CoreV1().ConfigMaps(namespace.Name).Get(ctx, "replacement-workload", metav1.GetOptions{})
+					require.NoError(t, err)
+
+					return
+				}
+
 				_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
 				require.ErrorContains(t, err, "roll back explicitly to revision 1")
 
-				rollbackOpts := ReleaseRollbackOptions{Revision: 1, KubeConnectionOptions: connection, ReleaseStorageDriver: backend, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, TempDirPath: t.TempDir()}
 				if sourceHead == "incomplete" {
 					filter := metav1.ListOptions{LabelSelector: "owner=nelm,name=probe,version=1,werf.io/nelm-storage-group=config"}
 					if backend == "secret" {
