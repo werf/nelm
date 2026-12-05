@@ -423,6 +423,12 @@ func TestMultipartHistoryListsSelectedStates(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
+			empty, err := s.storage.ListRevisionSummaries(ctx, "multipart", ListRevisionSummariesOptions{Limit: 1})
+			require.NoError(t, err)
+			require.Nil(t, empty)
+			assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"))
+			assert.Empty(t, s.client.Actions())
+
 			for version := 1; version <= 3; version++ {
 				rls := multipartTestRelease(t, version)
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
@@ -632,47 +638,63 @@ func TestMalformedMultipartStateStillBreaksListing(t *testing.T) {
 
 func TestLimitedRevisionSummariesDuringPrune(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			ctx := t.Context()
-			s := newTestMultipartStorage(t, kind)
-			old := multipartTestRelease(t, 1)
-			old.Info.Status = helmreleasecommon.StatusSuperseded
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, old)))
-			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, old.Name, 2, helmreleasecommon.StatusDeployed)))
-			state, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(old))
-			require.NoError(t, err)
+		for _, limit := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s/limit=%d", kind, limit), func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				pruned := multipartTestRelease(t, 2)
+				pruned.Info.Status = helmreleasecommon.StatusFailed
+				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, pruned.Name, 1, helmreleasecommon.StatusDeployed)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, pruned)))
+				state, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(pruned))
+				require.NoError(t, err)
 
-			gvr := s.backend.gvr()
-			for _, failure := range []error{assert.AnError, apierrors.NewForbidden(gvr.GroupResource(), state.Key, assert.AnError), nil} {
-				s.client.PrependReactor("list", gvr.Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-					if !action.(k8stesting.ListAction).GetListRestrictions().Labels.Matches(labels.Set(state.Labels)) {
+				gvr := s.backend.gvr()
+				for _, failure := range []error{assert.AnError, apierrors.NewForbidden(gvr.GroupResource(), state.Key, assert.AnError), nil} {
+					s.client.PrependReactor("list", gvr.Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+						if !action.(k8stesting.ListAction).GetListRestrictions().Labels.Matches(labels.Set(state.Labels)) {
+							return false, nil, nil
+						}
+
+						if failure != nil {
+							return true, nil, failure
+						}
+
+						require.NoError(t, s.client.Tracker().Delete(gvr, pruned.Namespace, storageKey(pruned.Name, 2)))
+						require.NoError(t, s.client.Tracker().Delete(gvr, pruned.Namespace, state.Key))
+
 						return false, nil, nil
-					}
+					})
+
+					s.client.ClearActions()
+					s.metadataClient.ClearActions()
+
+					rows, err := s.storage.ListRevisionSummaries(ctx, pruned.Name, ListRevisionSummariesOptions{Limit: limit})
+					s.client.ReactionChain = s.client.ReactionChain[1:]
 
 					if failure != nil {
-						return true, nil, failure
+						require.ErrorIs(t, err, failure)
+						assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"))
+
+						continue
 					}
 
-					require.NoError(t, s.client.Tracker().Delete(gvr, old.Namespace, storageKey(old.Name, 1)))
-					require.NoError(t, s.client.Tracker().Delete(gvr, old.Namespace, state.Key))
+					require.NoError(t, err)
+					assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"))
+					assert.Equal(t, limit, countActions(s.client.Actions(), "list"))
+					assert.Zero(t, countActions(s.client.Actions(), "get"))
+					assert.Zero(t, countActions(s.metadataClient.Actions(), "get"))
 
-					return false, nil, nil
-				})
-
-				rows, err := s.storage.ListRevisionSummaries(ctx, old.Name, ListRevisionSummariesOptions{Limit: 2})
-				s.client.ReactionChain = s.client.ReactionChain[1:]
-
-				if failure != nil {
-					require.ErrorIs(t, err, failure)
-					continue
+					if limit == 1 {
+						require.Equal(t, []RevisionSummary{}, rows)
+					} else {
+						require.Len(t, rows, 1)
+						require.Equal(t, 1, rows[0].Revision.Version)
+						require.NoError(t, rows[0].DecodeErr)
+						require.NotNil(t, rows[0].Summary)
+					}
 				}
-
-				require.NoError(t, err)
-				require.Len(t, rows, 1)
-				require.Equal(t, 2, rows[0].Revision.Version)
-				require.NoError(t, rows[0].DecodeErr)
-				require.NotNil(t, rows[0].Summary)
-			}
-		})
+			})
+		}
 	}
 }

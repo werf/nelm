@@ -54,7 +54,8 @@ type ReleaseStorager interface {
 	LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Revision, error)
 	// ListLatestSummaries streams bodies and keeps only summaries; sorted by namespace and name.
 	ListLatestSummaries(ctx context.Context, opts ListLatestSummariesOptions) ([]RevisionSummary, error)
-	// ListRevisionSummaries streams bodies and keeps only summaries; sorted by version.
+	// ListRevisionSummaries returns summaries sorted by version. A nil slice means no revisions were found.
+	// With a limit, revisions pruned after selection are omitted, so a successful selection can return an empty, non-nil slice.
 	ListRevisionSummaries(ctx context.Context, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error)
 }
 
@@ -286,7 +287,11 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 		return backend.listRevisionSummaries(ctx, namespace, name, opts)
 	}
 
-	var versions []int
+	var (
+		result   []RevisionSummary
+		versions []int
+	)
+
 	if opts.Limit > 0 {
 		revisions, err := s.readableRevisions(ctx, namespace, name)
 		if err != nil {
@@ -302,9 +307,9 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 		}
 
 		versions = lo.Map(revisions, func(revision Revision, _ int) int { return revision.Version })
+		result = make([]RevisionSummary, 0, len(versions))
 	}
 
-	var result []RevisionSummary
 	if err := s.backend.listWithBodies(ctx, namespace, name, versions, func(obj *storedObject) error {
 		revision, ok, err := revisionFromStoredObject(obj)
 		if err != nil {

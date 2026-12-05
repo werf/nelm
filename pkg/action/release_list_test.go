@@ -46,7 +46,7 @@ func TestBuildReleaseHistoryResult(t *testing.T) {
 		{Revision: release.Revision{Namespace: "ns", Name: "myrel", Version: 3, Status: "failed"}, DecodeErr: release.ErrReleaseUndecodable},
 	}}
 
-	result, err := buildReleaseHistoryResult(ctx, storage, "myrel", 5)
+	result, err := buildReleaseHistoryResult(ctx, storage, "myrel", "ns", 5)
 	require.NoError(t, err)
 	assert.Equal(t, "myrel", storage.historyName)
 	assert.Equal(t, 5, storage.historyLimit)
@@ -62,8 +62,19 @@ func TestBuildReleaseHistoryResult(t *testing.T) {
 	assert.Equal(t, &ReleaseHistoryResultRelease{Name: "myrel", Namespace: "ns", Revision: 3, Status: helmreleasestatus.StatusFailed}, result.Releases[2])
 	require.NotPanics(t, func() { buildReleaseHistoryOutputTable(ctx, result).Render() })
 
-	_, err = buildReleaseHistoryResult(ctx, &latestReleaseListStorager{err: errors.New("connection refused")}, "myrel", 0)
+	_, err = buildReleaseHistoryResult(ctx, &latestReleaseListStorager{err: errors.New("connection refused")}, "myrel", "ns", 0)
 	require.ErrorContains(t, err, "connection refused")
+}
+
+func TestBuildReleaseHistoryResultEmptySelection(t *testing.T) {
+	storage := &latestReleaseListStorager{}
+	_, err := buildReleaseHistoryResult(t.Context(), storage, "myrel", "ns", 1)
+	require.Equal(t, &ReleaseNotFoundError{ReleaseName: "myrel", ReleaseNamespace: "ns"}, err)
+
+	storage.historySummaries = []release.RevisionSummary{}
+	result, err := buildReleaseHistoryResult(t.Context(), storage, "myrel", "ns", 1)
+	require.NoError(t, err)
+	assert.Equal(t, []*ReleaseHistoryResultRelease{}, result.Releases)
 }
 
 func TestBuildReleaseListResultBackendError(t *testing.T) {
@@ -482,7 +493,7 @@ func TestReleaseListResultReleaseMetadataAnnotationsSurviveBrokenBody(t *testing
 	_, err = result.Releases[0].DeployedAt(ctx)
 	require.ErrorIs(t, err, release.ErrReleaseUndecodable)
 
-	history, err := buildReleaseHistoryResult(ctx, storage, "a", 0)
+	history, err := buildReleaseHistoryResult(ctx, storage, "a", "ns", 0)
 	require.NoError(t, err)
 	require.Len(t, history.Releases, 1)
 	assert.Equal(t, annotations, history.Releases[0].Annotations)

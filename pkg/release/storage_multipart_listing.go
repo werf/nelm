@@ -225,7 +225,11 @@ func (b *kubeStorageBackend) listLimitedRevisionSummaries(ctx context.Context, n
 		versions = versions[len(versions)-limit:]
 	}
 
-	var result []RevisionSummary
+	if len(versions) == 0 {
+		return nil, nil
+	}
+
+	result := make([]RevisionSummary, 0, len(versions))
 
 	selected := make(map[string]*storedObject, len(versions))
 	versionsByOwner := map[string][]int{}
