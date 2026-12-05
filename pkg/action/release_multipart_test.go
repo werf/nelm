@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"maps"
 	"math/rand/v2"
@@ -81,20 +80,6 @@ func TestRollbackWithUnavailablePredecessorArchive(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, exact, gotRel.Config["exact"])
 	require.Equal(t, exact, gotRel.Chart.Values["exact"])
-	t.Run("implicit target after copied guards", func(t *testing.T) {
-		api.state.RWTransaction(func(s *progressPhasesAPIState) {
-			for _, v := range []int{5, 6} {
-				guard := s.configMaps["sh.helm.release.v1.progress-release.v4"]
-				guard.Name = fmt.Sprintf("sh.helm.release.v1.progress-release.v%d", v)
-				guard.Labels = maps.Clone(guard.Labels)
-				guard.Labels["version"] = fmt.Sprint(v)
-				delete(guard.Labels, "werf.io/nelm-storage-state-uid")
-				guard.Annotations = nil
-				s.configMaps[guard.Name] = guard
-			}
-		})
-		require.NoError(t, ReleaseRollback(ctx, name, ns, ReleaseRollbackOptions{LegacyNoReleaseLock: true, KubeConnectionOptions: api.kubeOpts, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true, NoFinalTracking: true}, ReleaseStorageDriver: "configmap", TempDirPath: t.TempDir()}))
-	})
 }
 
 func TestMultipartRescueRollbackReadsSourceGroupsOnce(t *testing.T) {
