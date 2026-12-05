@@ -276,17 +276,9 @@ func (b *kubeStorageBackend) listLimitedRevisionSummaries(ctx context.Context, n
 
 			result = append(result, summary)
 
-			delete(selected, body.Key)
-
 			return nil
 		}); err != nil {
 			return nil, err
-		}
-	}
-
-	for _, obj := range selected {
-		if obj.Labels[storageLabelOwner] == multipartOwner {
-			return nil, fmt.Errorf("read multipart state %q: %w", obj.Key, ErrReleaseNotFound)
 		}
 	}
 
