@@ -13,8 +13,8 @@ import (
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
-func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadata *historyMetadata, opts CheckMutationOptions) (checkMutationResult, error) {
-	var result checkMutationResult
+func (s *ReleaseStorage) handleFailedHelmOperations(ctx context.Context, name string, metadata *historyMetadata, opts HandleFailedHelmOperationsOptions) (handleFailedHelmOperationsResult, error) {
+	var result handleFailedHelmOperationsResult
 
 	if err := metadata.require(name); err != nil {
 		return result, err
@@ -78,11 +78,12 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 		}
 	}
 
-	if len(sources) == 0 {
-		return result, nil
+	var versions []int
+	if len(sources) > 0 {
+		versions = slices.Sorted(maps.Keys(heads))
 	}
 
-	for _, version := range slices.Backward(slices.Sorted(maps.Keys(heads))) {
+	for _, version := range slices.Backward(versions) {
 		if version <= lastSuccess {
 			break
 		}
@@ -122,18 +123,9 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 			continue
 		}
 
-		body, err := b.get(ctx, head.Namespace, head.Key)
+		diagnostic, err := b.readHelmRollbackHead(ctx, head)
 		if err != nil {
-			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", rollbackVersion, err)
-		}
-
-		if !sameHistoryObject(body, head) {
-			return result, fmt.Errorf("helm rollback revision %d changed since the history was read; retry the command", rollbackVersion)
-		}
-
-		var diagnostic helmHeadDiagnostic
-		if err := decodeReleaseBody(body.Body, &diagnostic); err != nil {
-			return result, fmt.Errorf("inspect Helm rollback revision %d: %w", rollbackVersion, err)
+			return result, err
 		}
 
 		if diagnostic.MultipartManifest {
@@ -179,32 +171,85 @@ func (s *ReleaseStorage) checkMutation(ctx context.Context, name string, metadat
 
 		result.rescueState = source
 
-		return result, nil
+		break
 	}
 
-	if head := heads[latest]; head != nil && head.Labels[storageLabelStatus] == helmreleasecommon.StatusPendingRollback.String() {
+	return result, b.discardHelmRollbackTail(ctx, metadata, heads, sources, latest, opts.ReadOnly)
+}
+
+func (b *kubeStorageBackend) discardHelmRollbackTail(ctx context.Context, metadata *historyMetadata, heads, sources map[int]*storedObject, latest int, readOnly bool) error {
+	for {
+		head := heads[latest]
+		if head == nil || head.Labels[storageLabelStatus] != helmreleasecommon.StatusPendingRollback.String() {
+			return nil
+		}
+
 		previous, err := b.previousHelmRevision(ctx, metadata, latest)
 		if err != nil {
-			return result, err
+			return err
 		}
 
 		if sources[previous] == nil {
-			return result, nil
-		}
-
-		if !opts.ReadOnly {
-			if err := b.deleteMultipartObject(ctx, head); err != nil {
-				return result, fmt.Errorf("remove interrupted Helm rollback revision %d: %w", latest, err)
+			diagnostic, err := b.readHelmRollbackHead(ctx, head)
+			if err != nil {
+				return err
 			}
 
-			metadata.deleteRevision(latest)
+			if !diagnostic.isCopiedMultipartRollback(metadata.name, head.Namespace, latest) {
+				return nil
+			}
 		}
 
-		result.ignoredRevision = latest
-		log.Default.Warn(ctx, "Ignoring interrupted Helm rollback of release %q at revision %d", name, latest)
+		if readOnly {
+			metadata.entry(latest).ignored = true
+		} else {
+			if err := b.deleteMultipartObject(ctx, head); err != nil {
+				return fmt.Errorf("remove interrupted Helm rollback revision %d: %w", latest, err)
+			}
+
+			_, state := metadata.revisionObjects(head.Namespace, latest)
+			metadata.deleteRevision(latest)
+
+			if state != nil {
+				metadata.recordState(state, nil, false)
+			}
+		}
+
+		log.Default.Warn(ctx, "Ignoring interrupted Helm rollback of release %q at revision %d", metadata.name, latest)
+		latest = previous
+	}
+}
+
+func (d *helmHeadDiagnostic) isCopiedMultipartRollback(name, namespace string, version int) bool {
+	if !d.MultipartManifest || d.Info == nil || d.Info.Status != helmreleasecommon.StatusPendingRollback.String() {
+		return false
 	}
 
-	return result, nil
+	if d.Name != name || d.Namespace != namespace || d.Version != version || d.Chart == nil || d.Chart.Metadata == nil {
+		return false
+	}
+
+	origin, err := decodeMultipartOrigin(d.Chart.Metadata.Annotations)
+
+	return err == nil && origin.Attempt == "" && origin.Name == name && origin.Namespace == namespace && origin.Revision < version
+}
+
+func (b *kubeStorageBackend) readHelmRollbackHead(ctx context.Context, head *storedObject) (*helmHeadDiagnostic, error) {
+	body, err := b.get(ctx, head.Namespace, head.Key)
+	if err != nil {
+		return nil, fmt.Errorf("inspect Helm rollback head %q: %w", head.Key, err)
+	}
+
+	if !sameHistoryObject(body, head) {
+		return nil, fmt.Errorf("rollback head %q changed since the history was read; retry the command", head.Key)
+	}
+
+	var diagnostic helmHeadDiagnostic
+	if err := decodeReleaseBody(body.Body, &diagnostic); err != nil {
+		return nil, fmt.Errorf("inspect Helm rollback head %q: %w", head.Key, err)
+	}
+
+	return &diagnostic, nil
 }
 
 func (b *kubeStorageBackend) previousHelmRevision(ctx context.Context, metadata *historyMetadata, version int) (int, error) {

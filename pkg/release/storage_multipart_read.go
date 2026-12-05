@@ -23,6 +23,7 @@ type helmHeadDiagnostic struct {
 	Version           int                     `json:"version"`
 	MultipartManifest multipartManifestMarker `json:"manifest"`
 	Info              *struct {
+		Status           string            `json:"status"`
 		Annotations      map[string]string `json:"annotations"`
 		LastDeployed     json.RawMessage   `json:"last_deployed"`
 		Description      string            `json:"description"`

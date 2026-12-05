@@ -54,7 +54,7 @@ func TestHistoryAllowsExternalSuccessAfterFailedMultipart(t *testing.T) {
 	require.NoError(t, s.backend.create(ctx, head))
 	history, err := BuildHistory(ctx, source.Name, s.storage)
 	require.NoError(t, err)
-	_, err = history.CheckMutation(context.Background(), CheckMutationOptions{})
+	_, err = history.HandleFailedHelmOperations(context.Background(), HandleFailedHelmOperationsOptions{})
 	require.NoError(t, err)
 }
 
@@ -355,7 +355,7 @@ func TestHistoryReusesRevisionMetadataAcrossCreate(t *testing.T) {
 
 			h, err := BuildHistory(ctx, name, s.storage)
 			require.NoError(t, err)
-			_, err = h.CheckMutation(ctx, CheckMutationOptions{})
+			_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 			require.NoError(t, err)
 			require.NoError(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, name, 2, helmreleasecommon.StatusPendingUpgrade)))
 			assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"), "one list per owner without pruning")
@@ -707,7 +707,7 @@ func TestMemoryHistoryReusesSnapshotAcrossMutations(t *testing.T) {
 	history, err := BuildHistory(ctx, name, storage)
 	require.NoError(t, err)
 	require.Empty(t, history.Revisions())
-	_, err = history.CheckMutation(ctx, CheckMutationOptions{})
+	_, err = history.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 	require.NoError(t, err)
 
 	for version := 1; version <= 3; version++ {
@@ -961,7 +961,7 @@ func TestMultipartUpgradeOnlyReadsPredecessorData(t *testing.T) {
 
 			history, err := BuildHistory(ctx, rel.Name, s.storage)
 			require.NoError(t, err)
-			_, err = history.CheckMutation(ctx, CheckMutationOptions{})
+			_, err = history.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 			require.NoError(t, err)
 			data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, CompareDeployed: true})
 			require.NoError(t, err)
@@ -999,7 +999,7 @@ func TestNonMutatingHistoryStillReadsLiveMultipartHead(t *testing.T) {
 			require.NoError(t, err)
 
 			if checked {
-				_, err = history.CheckMutation(ctx, CheckMutationOptions{ReadOnly: true})
+				_, err = history.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{ReadOnly: true})
 				require.NoError(t, err)
 			}
 
@@ -1019,7 +1019,7 @@ func TestHistoryDoesNotReuseHeadAfterDeletionReadbackError(t *testing.T) {
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 	history, err := BuildHistory(ctx, rel.Name, s.storage)
 	require.NoError(t, err)
-	_, err = history.CheckMutation(ctx, CheckMutationOptions{})
+	_, err = history.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 	require.NoError(t, err)
 
 	revision := history.Revisions()[0]

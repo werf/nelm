@@ -427,7 +427,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		return nil, fmt.Errorf("build release history: %w", err)
 	}
 
-	if _, err := history.CheckMutation(ctx, release.CheckMutationOptions{}); err != nil {
+	if _, err := history.HandleFailedHelmOperations(ctx, release.HandleFailedHelmOperationsOptions{}); err != nil {
 		return nil, fmt.Errorf("check release history: %w", err)
 	}
 

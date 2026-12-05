@@ -600,6 +600,13 @@ func putTestCopiedMultipartHead(t *testing.T, s *testKubeStorage, name string, s
 	obj, err := newStoredObject(testNamespace, rls, storageLabelCreatedAt)
 	require.NoError(t, err)
 	delete(obj.Annotations, storageAnnotationReleaseVersion)
+
+	for _, label := range []string{multipartStateUIDLabel, multipartPlaceholderLabel} {
+		if value, ok := head.Labels[label]; ok {
+			obj.Labels[label] = value
+		}
+	}
+
 	require.NoError(t, s.backend.create(ctx, obj))
 }
 
@@ -785,13 +792,13 @@ func updateTestRevisionState(ctx context.Context, t *testing.T, storage *Release
 	return nil
 }
 
-func checkTestMutation(ctx context.Context, t *testing.T, storage *ReleaseStorage, name string, opts CheckMutationOptions) (checkMutationResult, error) {
+func handleTestFailedHelmOperations(ctx context.Context, t *testing.T, storage *ReleaseStorage, name string, opts HandleFailedHelmOperationsOptions) (handleFailedHelmOperationsResult, error) {
 	t.Helper()
 
 	history, err := BuildHistory(ctx, name, storage)
 	require.NoError(t, err)
 
-	result, err := storage.checkMutation(ctx, name, &history.snapshot, opts)
+	result, err := storage.handleFailedHelmOperations(ctx, name, &history.snapshot, opts)
 	if err != nil {
 		return result, fmt.Errorf("check test mutation: %w", err)
 	}

@@ -502,7 +502,7 @@ func TestMultipartDeleteContinuesWhenFinalizerDelaysRemoval(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, h.Revisions(), 1)
 
-				_, err = h.CheckMutation(ctx, CheckMutationOptions{})
+				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 				require.NoError(t, err)
 
 				s.metadataClient.ClearActions()

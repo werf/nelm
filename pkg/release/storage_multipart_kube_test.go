@@ -400,7 +400,7 @@ func TestMultipartDelayedPlaceholder(t *testing.T) {
 			h, err := BuildHistory(ctx, rel.Name, s.storage)
 			require.NoError(t, err)
 			require.Empty(t, h.Revisions())
-			_, err = h.CheckMutation(ctx, CheckMutationOptions{})
+			_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 			require.NoError(t, err)
 			require.NoError(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)))
 			got, err := getTestRelease(ctx, s.storage, rel.Name, 1)

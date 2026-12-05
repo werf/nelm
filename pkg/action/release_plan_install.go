@@ -250,7 +250,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("build release history: %w", err)
 	}
 
-	if _, err := history.CheckMutation(ctx, release.CheckMutationOptions{ReadOnly: true}); err != nil {
+	if _, err := history.HandleFailedHelmOperations(ctx, release.HandleFailedHelmOperationsOptions{ReadOnly: true}); err != nil {
 		return nil, fmt.Errorf("check release history: %w", err)
 	}
 

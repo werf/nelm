@@ -39,20 +39,24 @@ type History struct {
 	updateLock  sync.Mutex
 }
 
-// CheckMutation returns the exact multipart payload when an explicit rescue rollback is needed.
-func (h *History) CheckMutation(ctx context.Context, opts CheckMutationOptions) (helmrel.Accessor, error) {
+// HandleFailedHelmOperations recovers multipart release history after failed Helm operations.
+//   - Delete a trailing Helm pending-rollback revision following a deployed multipart revision.
+//   - Delete trailing Helm pending-rollback revisions that copied multipart stubs, newest first.
+//   - If Helm records a deployed or failed revision after an interrupted rollback from multipart
+//     to ordinary, require an explicit rollback to the multipart source and return its saved payload.
+//   - If Helm uninstall leaves the stub marked uninstalling, warn and use the saved Nelm status.
+//
+// ReadOnly hides those trailing revisions only in the snapshot. Healthy Nelm histories
+// need only the metadata already loaded by BuildHistory.
+func (h *History) HandleFailedHelmOperations(ctx context.Context, opts HandleFailedHelmOperationsOptions) (helmrel.Accessor, error) {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
 	h.snapshot.mutationChecked = false
 
-	result, err := h.storage.checkMutation(ctx, h.releaseName, &h.snapshot, opts)
+	result, err := h.storage.handleFailedHelmOperations(ctx, h.releaseName, &h.snapshot, opts)
 	if err != nil {
 		return nil, fmt.Errorf("check storage history for release %q: %w", h.releaseName, err)
-	}
-
-	if entry := h.snapshot.entry(result.ignoredRevision); entry != nil {
-		entry.ignored = true
 	}
 
 	h.snapshot.pinRescue(result.rescueState)
@@ -264,13 +268,12 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 	return nil
 }
 
-type checkMutationResult struct {
-	ignoredRevision int
-	recoverySource  helmrel.Accessor
-	rescueState     *storedObject
+type handleFailedHelmOperationsResult struct {
+	recoverySource helmrel.Accessor
+	rescueState    *storedObject
 }
 
-type CheckMutationOptions struct {
+type HandleFailedHelmOperationsOptions struct {
 	ReadOnly         bool
 	RollbackRevision int
 }

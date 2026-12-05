@@ -131,7 +131,7 @@ func TestMultipartRescueRollbackReadsSourceGroupsOnce(t *testing.T) {
 			history, err := release.BuildHistory(ctx, name, store)
 			require.NoError(t, err)
 			require.NoError(t, history.CreateRelease(ctx, acc))
-			_, err = history.CheckMutation(ctx, release.CheckMutationOptions{ReadOnly: true})
+			_, err = history.HandleFailedHelmOperations(ctx, release.HandleFailedHelmOperationsOptions{ReadOnly: true})
 			require.ErrorContains(t, err, "roll back explicitly to revision 1")
 
 			api.state.RWTransaction(func(s *progressPhasesAPIState) {
