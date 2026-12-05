@@ -347,12 +347,21 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *stored
 		part, err := b.get(ctx, namespace, key)
 		if errors.Is(err, ErrReleaseNotFound) {
 			current, checkErr := b.get(ctx, namespace, obj.Key)
-			if errors.Is(checkErr, ErrReleaseNotFound) || checkErr == nil && (current.UID != obj.UID) {
-				return nil, fmt.Errorf("multipart state %q changed while reading part %q; retry the read", obj.Key, key)
+			if errors.Is(checkErr, ErrReleaseNotFound) || checkErr == nil && current.UID != obj.UID {
+				return nil, fmt.Errorf("%w: multipart state %q changed while reading part %q", ErrReleaseNotFound, obj.Key, key)
 			}
 
 			if checkErr != nil {
 				return nil, fmt.Errorf("check state for missing part %q: %w", key, checkErr)
+			}
+
+			_, linked, err := b.linkedMultipartHeadMetadata(ctx, obj)
+			if err != nil {
+				return nil, fmt.Errorf("check head for missing part %q: %w", key, err)
+			}
+
+			if !linked {
+				return nil, fmt.Errorf("%w: multipart state %q lost its head while reading part %q", ErrReleaseNotFound, obj.Key, key)
 			}
 
 			return nil, fmt.Errorf("%w: part %q is missing", ErrReleaseUndecodable, key)

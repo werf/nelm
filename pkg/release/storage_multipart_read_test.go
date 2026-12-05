@@ -202,20 +202,33 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 	}
 }
 
-func TestMultipartMissingPartIsNotMissingRevision(t *testing.T) {
-	ctx := context.Background()
-	s := newTestMultipartStorage(t, kubeStorageKindSecret)
-	rls := multipartTestRelease(t, 1)
-	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-	_, state, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
-	require.NoError(t, err)
+func TestMultipartPartPrunedDuringRead(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, rel.Name, 2, helmreleasecommon.StatusDeployed)))
+			_, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
+			require.NoError(t, err)
 
-	part := multipartPartName(state, "resources", state.Groups["resources"].Generation, 0)
-	require.NoError(t, s.client.Tracker().Delete(s.backend.gvr(), testNamespace, part))
+			part := multipartPartName(state, "resources", state.Groups["resources"].Generation, 0)
 
-	_, err = getTestRelease(ctx, s.storage, rls.Name, 1)
-	require.ErrorIs(t, err, ErrReleaseUndecodable)
-	assert.NotErrorIs(t, err, ErrReleaseNotFound)
+			gvr := s.backend.gvr()
+			s.client.PrependReactor("get", gvr.Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if action.(k8stesting.GetAction).GetName() == part {
+					require.NoError(t, s.client.Tracker().Delete(gvr, rel.Namespace, storageKey(rel.Name, 1)))
+					require.NoError(t, s.client.Tracker().Delete(gvr, rel.Namespace, part))
+				}
+
+				return false, nil, nil
+			})
+			_, err = getTestRelease(ctx, s.storage, rel.Name, 1)
+			require.ErrorIs(t, err, ErrReleaseNotFound)
+			require.NotErrorIs(t, err, ErrReleaseUndecodable)
+		})
+	}
 }
 
 func TestMultipartRequestedGroupsCheckIntegrityWithoutLoadingOthers(t *testing.T) {
