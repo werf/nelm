@@ -247,6 +247,8 @@ func TestMultipartRequestedGroupsCheckIntegrityWithoutLoadingOthers(t *testing.T
 
 				_, err = s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Config: true})
 				require.ErrorIs(t, err, ErrReleaseUndecodable)
+				_, err = getTestRelease(ctx, s.storage, rls.Name, 0)
+				require.ErrorIs(t, err, ErrReleaseUndecodable)
 				data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 				require.NoError(t, err)
 				assert.Equal(t, rls.Manifest, data.Resources.Manifest)

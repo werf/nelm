@@ -73,20 +73,27 @@ func (s *ReleaseStorage) loadRevision(ctx context.Context, revision Revision, sn
 	}
 
 	// A concurrent install may prune the latest revision before it is read.
+retry:
 	for attempt := 0; ; attempt++ {
 		revisions, err := s.readableRevisions(ctx, revision.Namespace, revision.Name)
 		if err != nil {
 			return nil, err
 		}
 
-		if len(revisions) == 0 {
-			return nil, ErrReleaseNotFound
-		}
+		for _, candidate := range slices.Backward(revisions) {
+			data, err := s.readRevision(ctx, candidate, snapshot, opts)
+			if errors.Is(err, ErrRevisionUnpublished) {
+				continue
+			}
 
-		data, err := s.readRevision(ctx, revisions[len(revisions)-1], snapshot, opts)
-		if err == nil || !errors.Is(err, ErrReleaseNotFound) || attempt > 0 {
+			if attempt == 0 && errors.Is(err, ErrReleaseNotFound) {
+				continue retry
+			}
+
 			return data, err
 		}
+
+		return nil, ErrReleaseNotFound
 	}
 }
 

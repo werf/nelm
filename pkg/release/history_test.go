@@ -160,6 +160,13 @@ func TestHistoryLastRevisionSeparatesNumberAndPayload(t *testing.T) {
 			assert.Equal(t, 1, full.Version())
 			assert.Equal(t, helmreleasecommon.StatusFailed.String(), full.Status())
 			assert.Equal(t, rls.Config, full.Config())
+
+			latest, err := getTestRelease(ctx, s.storage, rls.Name, 0)
+			require.NoError(t, err)
+			assert.Equal(t, 1, latest.Version())
+			assert.Equal(t, rls.Config, latest.Config())
+			_, err = getTestRelease(ctx, s.storage, rls.Name, 2)
+			require.ErrorIs(t, err, ErrRevisionUnpublished)
 		})
 	}
 }
