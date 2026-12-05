@@ -20,15 +20,6 @@ import (
 
 var multipartObjectKeyPattern = regexp.MustCompile(`^nelm\.release\.v1\..+\.v[1-9][0-9]*\.(state|(resources|config|defaults|archive)\.[a-z0-9-]+\.part-(0|[1-9][0-9]*))$`)
 
-func (s *ReleaseStorage) kubeRevisions(ctx context.Context, b *kubeStorageBackend, namespace, name string, withAnnotations, strict bool) ([]Revision, error) {
-	objects, _, err := b.logicalRevisionObjects(ctx, namespace, name, "")
-	if err != nil {
-		return nil, err
-	}
-
-	return objectRevisions(ctx, objects, withAnnotations, strict)
-}
-
 func (s *ReleaseStorage) latestKubeObjects(ctx context.Context, b *kubeStorageBackend, selectorText string) (map[string]*storedObject, error) {
 	selector, err := labels.Parse(selectorText)
 	if err != nil {

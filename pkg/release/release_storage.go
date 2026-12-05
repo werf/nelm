@@ -625,34 +625,12 @@ func (s *ReleaseStorage) deleteRevision(ctx context.Context, name string, versio
 }
 
 func (s *ReleaseStorage) readableRevisions(ctx context.Context, namespace, name string) ([]Revision, error) {
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		return s.kubeRevisions(ctx, backend, namespace, name, false, false)
-	}
-
 	objects, err := s.backend.listMetadata(ctx, namespace, name, false)
 	if err != nil {
 		return nil, fmt.Errorf("list storage metadata of release %q (namespace: %q): %w", name, namespace, err)
 	}
 
-	revisions := make([]Revision, 0, len(objects))
-	for _, obj := range objects {
-		revision, ok, err := revisionFromStoredObject(obj)
-		if err != nil {
-			log.Default.Error(ctx, "Skipped storage object of release %q: %s", name, err)
-
-			continue
-		}
-
-		if !ok {
-			continue
-		}
-
-		revisions = append(revisions, revision)
-	}
-
-	sort.Slice(revisions, func(i, j int) bool { return revisions[i].Version < revisions[j].Version })
-
-	return revisions, nil
+	return objectRevisions(ctx, objects, false, false)
 }
 
 func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, pinnedVersion int, inventory multipartCleanupInventory) error {

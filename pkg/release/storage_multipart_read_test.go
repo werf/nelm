@@ -25,6 +25,30 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
+func TestLoadLatestRevisionReadsOnlySelectedHead(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			source := multipartTestRelease(t, 1)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, source)))
+			putTestCopiedMultipartHead(t, s, source.Name, 1, 2)
+			putTestCopiedMultipartHead(t, s, source.Name, 1, 3)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, source.Name, 4, helmreleasecommon.StatusDeployed)))
+			s.client.ClearActions()
+			s.metadataClient.ClearActions()
+
+			data, err := s.storage.LoadRevision(ctx, Revision{Name: source.Name, Namespace: testNamespace}, LoadRevisionOptions{Resources: true})
+			require.NoError(t, err)
+			assert.Equal(t, 4, data.Revision.Version)
+			require.Len(t, s.client.Actions(), 1)
+			assert.Equal(t, storageKey(source.Name, 4), s.client.Actions()[0].(k8stesting.GetAction).GetName())
+			require.Len(t, s.metadataClient.Actions(), 1)
+			assert.Equal(t, "name="+source.Name+",owner=helm", s.metadataClient.Actions()[0].(k8stesting.ListAction).GetListRestrictions().Labels.String())
+		})
+	}
+}
+
 func TestLoadLatestRevisionRelistsAfterPruning(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, tc := range []struct {
@@ -199,6 +223,64 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 			assert.Empty(t, revs)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 		})
+	}
+}
+
+func TestMultipartStateDisappearsAfterReadingHead(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, head := range []string{"unchanged", "deleted", "replaced", "latest pruned"} {
+			t.Run(string(kind)+"/"+head, func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				rel := multipartTestRelease(t, 2)
+				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, rel.Name, 1, helmreleasecommon.StatusDeployed)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+				gvr := s.backend.gvr()
+				stateKey := multipartStateName(rel.Name, rel.Version)
+				s.client.PrependReactor("get", gvr.Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if action.(k8stesting.GetAction).GetName() != stateKey {
+						return false, nil, nil
+					}
+
+					tracker := s.client.Tracker()
+					require.NoError(t, tracker.Delete(gvr, rel.Namespace, stateKey))
+
+					if head != "unchanged" {
+						require.NoError(t, tracker.Delete(gvr, rel.Namespace, storageKey(rel.Name, rel.Version)))
+					}
+
+					if head == "replaced" {
+						obj := newTestStoredObject(t, newTestReleaseWithStatus(rel.Name, rel.Version, helmreleasecommon.StatusDeployed))
+						obj.UID = "replacement"
+
+						var replacement runtime.Object = newKubeConfigMap(obj)
+						if kind == kubeStorageKindSecret {
+							replacement = newKubeSecret(obj)
+						}
+
+						require.NoError(t, tracker.Create(gvr, replacement, rel.Namespace))
+					}
+
+					return false, nil, nil
+				})
+
+				revision := revisionFromRelease(rel)
+				if head == "latest pruned" {
+					revision.Version = 0
+				}
+
+				data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
+				switch head {
+				case "latest pruned":
+					require.NoError(t, err)
+					assert.Equal(t, 1, data.Revision.Version)
+				case "unchanged":
+					require.ErrorIs(t, err, ErrReleaseUndecodable)
+				default:
+					require.ErrorIs(t, err, ErrReleaseNotFound)
+				}
+			})
+		}
 	}
 }
 

@@ -194,6 +194,17 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 			return nil, ErrReleaseNotFound
 		}
 
+		if kubernetes {
+			current, err := backend.getObjectMetadata(ctx, head.Namespace, head.Key)
+			if err != nil {
+				return nil, err
+			}
+
+			if current.UID != head.UID {
+				return nil, fmt.Errorf("%w: release head %q was replaced while reading its state", ErrReleaseNotFound, head.Key)
+			}
+		}
+
 		return nil, fmt.Errorf("%w: revision %d of release %q has a multipart stub but its state is unavailable; retry reading and check the storage objects", ErrReleaseUndecodable, revision.Version, revision.Name)
 	}
 
