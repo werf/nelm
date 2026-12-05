@@ -32,7 +32,7 @@ func (s *ReleaseStorage) handleFailedHelmOperations(ctx context.Context, name st
 
 	var latest, lastSuccess int
 
-	for _, obj := range slices.Concat(metadata.objects(), metadata.orphans()) {
+	for _, obj := range metadata.objects() {
 		r, valid, err := logicalObjectRevision(obj)
 		if err != nil {
 			return result, err
@@ -42,24 +42,8 @@ func (s *ReleaseStorage) handleFailedHelmOperations(ctx context.Context, name st
 			continue
 		}
 
-		head, _ := metadata.revisionObjects(obj.Namespace, r.Version)
-		if multipartPlaceholderAttempt(head) != "" {
-			continue
-		}
-
 		latest = max(latest, r.Version)
 		if r.Multipart && !r.Deleting && r.Status == helmreleasecommon.StatusDeployed.String() {
-			if obj.head == nil && head != nil {
-				_, index, err := b.readSnapshotState(ctx, obj)
-				if err != nil {
-					return result, err
-				}
-
-				if index.Predecessor != nil && index.Predecessor.UID == head.UID {
-					continue
-				}
-			}
-
 			sources[r.Version] = obj
 		}
 

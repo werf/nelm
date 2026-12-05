@@ -35,16 +35,41 @@ func TestMultipartRescueRetainsSourceThroughReservationFailure(t *testing.T) {
 					require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(source.Name, 2)))
 
 					if headKind == "ordinary" {
-						require.NoError(t, s.backend.create(ctx, newTestStoredObject(t, newTestReleaseWithStatus(source.Name, 2, helmreleasecommon.StatusFailed))))
+						ordinary := newTestReleaseWithStatus(source.Name, 2, helmreleasecommon.StatusSuperseded)
+						ordinary.Config = map[string]any{"installation": "new"}
+						head := newTestStoredObject(t, ordinary)
+						head.Annotations = nil
+						require.NoError(t, s.backend.create(ctx, head))
 					}
 				}
 
-				for v, status := range []helmreleasecommon.Status{helmreleasecommon.StatusSuperseded, helmreleasecommon.StatusFailed} {
+				statuses := []helmreleasecommon.Status{helmreleasecommon.StatusSuperseded, helmreleasecommon.StatusFailed}
+				if headKind == "ordinary" {
+					statuses = []helmreleasecommon.Status{helmreleasecommon.StatusPendingRollback, helmreleasecommon.StatusDeployed}
+				}
+
+				for v, status := range statuses {
 					rel := newTestReleaseWithStatus(source.Name, 3+v, status)
 					rel.Info.Description = "Rollback to 1"
 					head := newTestStoredObject(t, rel)
 					head.Annotations = nil
 					require.NoError(t, s.backend.create(ctx, head))
+				}
+
+				if headKind != "linked" {
+					h, err := BuildHistory(ctx, source.Name, s.storage)
+					require.NoError(t, err)
+					rescue, err := h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{RollbackRevision: 2})
+					require.NoError(t, err)
+					require.Nil(t, rescue)
+
+					if headKind == "ordinary" {
+						target, err := h.Release(ctx, 2)
+						require.NoError(t, err)
+						require.Equal(t, "new", target.Config()["installation"])
+					}
+
+					return
 				}
 
 				s.storage.historyLimit = 1
@@ -82,12 +107,6 @@ func TestMultipartRescueRetainsSourceThroughReservationFailure(t *testing.T) {
 					pinned, err := s.backend.loadRecoverySource(ctx, got)
 					require.NoError(t, err)
 					assert.Equal(t, source.Config, pinned.Config())
-
-					if headKind == "ordinary" {
-						head, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(source.Name, 2))
-						require.NoError(t, err)
-						assert.Empty(t, head.Labels[multipartStateUIDLabel])
-					}
 				}
 
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(source.Name, 6, helmreleasecommon.StatusDeployed))))
@@ -363,7 +382,7 @@ func TestHelmRollbackHistory(t *testing.T) {
 		}{
 			{name: "deployed", pending: 2, terminal: 3, status: helmreleasecommon.StatusDeployed, blocked: true},
 			{name: "failed", pending: 2, terminal: 3, status: helmreleasecommon.StatusFailed, blocked: true},
-			{name: "orphan evidence", pending: 2, terminal: 3, status: helmreleasecommon.StatusFailed, orphan: true, blocked: true},
+			{name: "orphan evidence", pending: 2, terminal: 3, status: helmreleasecommon.StatusFailed, orphan: true},
 			{name: "ordinary upgrade", terminal: 2, status: helmreleasecommon.StatusDeployed},
 			{name: "source gap", pending: 3, terminal: 4, status: helmreleasecommon.StatusDeployed},
 			{name: "terminal gap", pending: 2, terminal: 4, status: helmreleasecommon.StatusDeployed},
