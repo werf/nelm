@@ -283,3 +283,44 @@ func TestSavedPatchesPreserveScopeOrderAndDisable(t *testing.T) {
 		})
 	}
 }
+
+func TestUninstallReportIncludesFinalCleanup(t *testing.T) {
+	for _, expected := range []status.Status{status.StatusUninstalled, status.StatusFailed} {
+		t.Run(string(expected), func(t *testing.T) {
+			api := newProgressPhasesAPI(t)
+			manifest := addReleaseConfigMap(t, api, "cm", nil)
+			addProgressPhaseRevisionWithStatus(t, api, 1, manifest, status.StatusDeployed)
+
+			if expected == status.StatusFailed {
+				api.state.RWTransaction(func(s *progressPhasesAPIState) {
+					s.forbiddenListSelector = "name=progress-release,owner=helm,werf.io/nelm-storage-placeholder"
+				})
+			}
+
+			reportPath := filepath.Join(t.TempDir(), "report.json")
+
+			err := ReleaseUninstall(newChartRenderInstallContext(t), "progress-release", "progress-ns", ReleaseUninstallOptions{
+				KubeConnectionOptions: api.kubeOpts,
+				TrackingOptions:       common.TrackingOptions{NoProgressTablePrint: true},
+				LegacyNoReleaseLock:   true,
+				ReleaseStorageDriver:  "configmap",
+				UninstallReportPath:   reportPath,
+				TempDirPath:           t.TempDir(),
+			})
+			if expected == status.StatusFailed {
+				require.ErrorContains(t, err, "clean up release storage")
+			} else {
+				require.NoError(t, err)
+			}
+
+			body, err := os.ReadFile(reportPath)
+			require.NoError(t, err)
+
+			var report ReleaseReportV3
+			require.NoError(t, json.Unmarshal(body, &report))
+			require.Equal(t, expected, report.Status)
+			require.NotEmpty(t, report.CompletedOperations)
+			require.Empty(t, report.FailedOperations)
+		})
+	}
+}

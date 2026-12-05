@@ -495,12 +495,18 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 		sort.Strings(reportCanceledOps)
 		sort.Strings(reportFailedOps)
 
+		if !criticalErrs.HasErrors() {
+			if err := releaseStorage.FinalizeUninstall(ctx, releaseName); err != nil {
+				criticalErrs.Add(fmt.Errorf("clean up release storage: %w", err))
+			}
+		}
+
 		report := &ReleaseReportV3{
 			APIVersion:          "v3",
 			Release:             releaseName,
 			Namespace:           releaseNamespace,
 			Revision:            previousRevision.Version,
-			Status:              helmreleasestatus.StatusUninstalled,
+			Status:              lo.Ternary(criticalErrs.HasErrors(), helmreleasestatus.StatusFailed, helmreleasestatus.StatusUninstalled),
 			CompletedOperations: reportCompletedOps,
 			CanceledOperations:  reportCanceledOps,
 			FailedOperations:    reportFailedOps,
@@ -513,12 +519,6 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 		if opts.UninstallReportPath != "" {
 			if err := saveReport(opts.UninstallReportPath, report); err != nil {
 				nonCriticalErrs.Add(fmt.Errorf("save release delete report: %w", err))
-			}
-		}
-
-		if !criticalErrs.HasErrors() {
-			if err := releaseStorage.FinalizeUninstall(ctx, releaseName); err != nil {
-				criticalErrs.Add(fmt.Errorf("clean up release storage: %w", err))
 			}
 		}
 

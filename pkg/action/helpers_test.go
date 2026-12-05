@@ -175,7 +175,8 @@ func (s *latestReleaseListStorager) loadedRevisions() []release.Revision {
 }
 
 type progressPhasesAPIState struct {
-	allowApply bool
+	allowApply            bool
+	forbiddenListSelector string
 	// appliedConfigMaps are the ConfigMaps applied by server-side apply, in order, if allowApply.
 	appliedConfigMaps     []corev1.ConfigMap
 	configMaps            map[string]corev1.ConfigMap
@@ -262,6 +263,12 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 				switch r.Method {
 				case http.MethodGet:
 					if key == "" {
+						if s.forbiddenListSelector != "" && r.URL.Query().Get("labelSelector") == s.forbiddenListSelector {
+							status = http.StatusForbidden
+
+							break
+						}
+
 						selector, err := labels.Parse(r.URL.Query().Get("labelSelector"))
 						if err != nil {
 							t.Errorf("parse label selector: %s", err)
