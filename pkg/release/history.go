@@ -56,6 +56,10 @@ func (h *History) HandleFailedHelmOperations(ctx context.Context, opts HandleFai
 
 	result, err := h.storage.handleFailedHelmOperations(ctx, h.releaseName, &h.snapshot, opts)
 	if err != nil {
+		if h.mutationErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
+			h.mutationErr = err
+		}
+
 		return nil, fmt.Errorf("check storage history for release %q: %w", h.releaseName, err)
 	}
 
@@ -165,7 +169,12 @@ func (h *History) LoadRevision(ctx context.Context, revision Revision, opts Load
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	data, err := h.storage.loadRevision(ctx, revision, &h.snapshot, opts)
+	snapshot := &h.snapshot
+	if h.mutationErr != nil {
+		snapshot = nil
+	}
+
+	data, err := h.storage.loadRevision(ctx, revision, snapshot, opts)
 	if err != nil {
 		return nil, fmt.Errorf("load revision data: %w", err)
 	}
@@ -241,18 +250,16 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 		return errors.New("release name differs from history")
 	}
 
-	if h.snapshot.loaded {
-		entry := h.snapshot.entry(revision.Version)
-		if entry == nil || !entry.visible || entry.ignored {
-			return ErrReleaseNotFound
-		}
-
-		if entry.state != nil && entry.state.unresolvedHead {
-			return fmt.Errorf("update release state: %w", errUnconfirmedHistoryMutation)
-		}
+	entry := h.snapshot.entry(revision.Version)
+	if entry == nil || !entry.visible || entry.ignored {
+		return ErrReleaseNotFound
 	}
 
-	update := updateRevisionStateOptions{Release: opts.Release, FullRelease: opts.FullRelease}
+	if entry.state != nil && entry.state.unresolvedHead {
+		return fmt.Errorf("update release state: %w", errUnconfirmedHistoryMutation)
+	}
+
+	update := updateRevisionStateOptions{Release: opts.Release, FullRelease: opts.FullRelease, readLive: h.mutationErr != nil}
 	if !opts.KeepDeployedTimestamps {
 		update.DeployedAt = time.Now()
 	}
@@ -279,13 +286,17 @@ type HandleFailedHelmOperationsOptions struct {
 }
 
 func BuildHistory(ctx context.Context, releaseName string, storage *ReleaseStorage) (*History, error) {
-	h := &History{releaseName: releaseName, storage: storage, snapshot: historyMetadata{name: releaseName}}
-
-	if _, err := storage.revisions(ctx, releaseName, &h.snapshot); err != nil {
+	objects, orphans, err := storage.revisionSnapshot(ctx, releaseName)
+	if err != nil {
 		return nil, fmt.Errorf("list revisions for release %q: %w", releaseName, err)
 	}
 
-	return h, nil
+	snapshot, err := newHistoryMetadata(releaseName, objects, orphans)
+	if err != nil {
+		return nil, fmt.Errorf("build history for release %q: %w", releaseName, err)
+	}
+
+	return &History{releaseName: releaseName, snapshot: *snapshot, storage: storage}, nil
 }
 
 func sameRevisionMetadata(a, b Revision) bool {

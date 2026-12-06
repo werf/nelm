@@ -21,12 +21,15 @@ type updateRevisionStateOptions struct {
 	FullRelease helmrel.Accessor
 	// Release supplies the desired lifecycle fields. The stored revision supplies the payload.
 	Release helmrel.Accessor
+
+	readLive bool
 }
 
 type revisionMetadataUpdate struct {
-	full   helmrel.Accessor
-	labels map[string]string
-	state  *RevisionState
+	full     helmrel.Accessor
+	labels   map[string]string
+	readLive bool
+	state    *RevisionState
 }
 
 func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revision, state RevisionState, metadata *historyMetadata, opts updateRevisionStateOptions) error {
@@ -58,17 +61,9 @@ func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revis
 		state.FirstDeployed, state.LastDeployed = opts.DeployedAt, opts.DeployedAt
 	}
 
-	readErr := metadata.readErr
-
-	err := s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{full: opts.FullRelease, state: &state}, metadata)
-	if err != nil {
-		metadata.recordUnconfirmedMutation(err)
-
+	update := revisionMetadataUpdate{full: opts.FullRelease, readLive: opts.readLive, state: &state}
+	if err := s.updateRevisionMetadata(ctx, revision, update, metadata); err != nil {
 		return fmt.Errorf("update metadata for revision %d: %w", revision.Version, err)
-	}
-
-	if metadata.readErr != nil && metadata.readErr != readErr {
-		return fmt.Errorf("read updated revision %d: %w", revision.Version, metadata.readErr)
 	}
 
 	entry := metadata.entry(revision.Version)
@@ -262,7 +257,9 @@ func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name
 			metadata.deleteRevision(version)
 
 			if state != nil {
-				metadata.recordState(state, nil, false)
+				if err := metadata.recordState(state, nil, false); err != nil {
+					return fmt.Errorf("%w: record state after deleting revision head: %w", errUnconfirmedHistoryMutation, err)
+				}
 			}
 		}
 	}
@@ -332,7 +329,9 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *h
 				return fmt.Errorf("fence promotion before orphan cleanup: %w", err)
 			}
 
-			metadata.recordRevision(current, nil)
+			if err := metadata.recordRevision(current, nil); err != nil {
+				return fmt.Errorf("%w: record fenced revision: %w", errUnconfirmedHistoryMutation, err)
+			}
 		}
 
 		parts, err := b.snapshotMultipartParts(ctx, obj.Namespace, revision.Name, revision.Version, obj, inventory)
@@ -350,7 +349,7 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *h
 			return fmt.Errorf("delete orphan state %q: %w", obj.Key, err)
 		}
 
-		metadata.removeOrphan(obj)
+		metadata.removeOrphan(revision.Version, obj)
 		delete(inventory, strconv.Itoa(revision.Version))
 	}
 
@@ -389,7 +388,7 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	}
 
 	snapshot := metadata
-	if snapshot != nil && snapshot.readErr != nil {
+	if update.readLive {
 		snapshot = nil
 	}
 
@@ -464,7 +463,9 @@ func (b *kubeStorageBackend) updateMultipartRevisionMetadata(ctx context.Context
 	}
 
 	if metadata != nil {
-		metadata.recordState(next, stored, true)
+		if err := metadata.recordState(next, stored, true); err != nil {
+			return fmt.Errorf("%w: record updated multipart state: %w", errUnconfirmedHistoryMutation, err)
+		}
 	}
 
 	newHead, err := b.syncMultipartStub(ctx, stored, next, head)
@@ -473,7 +474,9 @@ func (b *kubeStorageBackend) updateMultipartRevisionMetadata(ctx context.Context
 	}
 
 	if metadata != nil {
-		metadata.recordRevision(newHead, next)
+		if err := metadata.recordRevision(newHead, next); err != nil {
+			return fmt.Errorf("%w: record updated multipart revision: %w", errUnconfirmedHistoryMutation, err)
+		}
 	}
 
 	return nil

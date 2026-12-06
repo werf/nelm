@@ -521,7 +521,7 @@ func TestReleaseStorage_NamespacedOperationsRequireNamespace(t *testing.T) {
 	s := newTestKubeStorage(t, kubeStorageKindSecret, "", 0)
 	acc := newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusDeployed)
 
-	snapshot := &historyMetadata{name: "myrel", loaded: true}
+	snapshot := &historyMetadata{name: "myrel", entries: []*historyEntry{}}
 
 	require.ErrorContains(t, s.storage.createRevision(ctx, acc, snapshot), "namespace is required")
 	require.ErrorContains(t, s.storage.removeRevision(ctx, "myrel", 1, snapshot), "namespace is required")
@@ -639,7 +639,7 @@ func TestReleaseStorageMutationsRequireHistorySnapshot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestMultipartStorage(t, kubeStorageKindSecret)
-			for _, snapshot := range []*historyMetadata{nil, {name: name}, {name: "other", loaded: true}} {
+			for _, snapshot := range []*historyMetadata{nil, {name: name}, {name: "other", entries: []*historyEntry{}}} {
 				require.ErrorContains(t, tc.run(s.storage, snapshot), "loaded release history snapshot is required")
 			}
 

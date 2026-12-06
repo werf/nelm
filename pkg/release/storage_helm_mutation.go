@@ -195,7 +195,9 @@ func (b *kubeStorageBackend) discardHelmRollbackTail(ctx context.Context, metada
 			metadata.deleteRevision(latest)
 
 			if state != nil {
-				metadata.recordState(state, nil, false)
+				if err := metadata.recordState(state, nil, false); err != nil {
+					return fmt.Errorf("%w: record state after deleting Helm rollback revision: %w", errUnconfirmedHistoryMutation, err)
+				}
 			}
 		}
 

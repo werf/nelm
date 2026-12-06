@@ -276,6 +276,22 @@ func TestHistory_ReleaseLoadsBodyOnDemand(t *testing.T) {
 	assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), rel.Status())
 }
 
+func TestHistoryLoadRevisionReturnsMetadataError(t *testing.T) {
+	ctx := t.Context()
+	rel := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+	storage := newMemoryReleaseStorage(t, rel)
+	history, err := BuildHistory(ctx, rel.Name, storage)
+	require.NoError(t, err)
+
+	obj := newTestStoredObject(t, rel)
+	obj.Labels[storageLabelVersion] = "2"
+	require.NoError(t, storage.backend.update(ctx, obj))
+
+	data, err := history.LoadRevision(ctx, history.Revisions()[0], LoadRevisionOptions{})
+	require.ErrorContains(t, err, "inconsistent version label")
+	assert.Nil(t, data)
+}
+
 func TestHistory_RevisionsSnapshotSurvivesDelete(t *testing.T) {
 	ctx := context.Background()
 
@@ -590,7 +606,6 @@ func TestHistoryStopsCreateAfterPartialMultipartStateUpdate(t *testing.T) {
 
 	revision := h.Revisions()[0]
 	require.ErrorContains(t, h.UpdateReleaseState(ctx, revision, RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{}), "Helm projection is incomplete")
-	require.ErrorContains(t, h.snapshot.readErr, "Helm projection is incomplete")
 	s.client.ClearActions()
 	s.metadataClient.ClearActions()
 
@@ -1063,6 +1078,12 @@ func TestHistoryDoesNotReuseHeadAfterDeletionReadbackError(t *testing.T) {
 
 	_, err = history.LoadRevision(ctx, revision, LoadRevisionOptions{})
 	require.ErrorIs(t, err, ErrReleaseNotFound)
+
+	s.client.ClearActions()
+
+	err = history.UpdateReleaseState(ctx, revision, RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{})
+	require.ErrorIs(t, err, ErrReleaseNotFound)
+	assert.Zero(t, countActions(s.client.Actions(), "update"))
 }
 
 func TestMultipartHistoryKeepsCreatedRevisionIdentity(t *testing.T) {

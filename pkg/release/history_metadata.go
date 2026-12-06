@@ -15,10 +15,8 @@ import (
 type historyMetadata struct {
 	name            string
 	entries         []*historyEntry
-	loaded          bool
 	readOnly        bool
 	mutationChecked bool
-	readErr         error
 }
 
 type historyEntry struct {
@@ -41,7 +39,7 @@ type historyState struct {
 }
 
 func (m *historyMetadata) require(name string) error {
-	if m == nil || !m.loaded || m.name != name {
+	if m == nil || m.entries == nil || m.name != name {
 		return fmt.Errorf("loaded release history snapshot is required for release %q", name)
 	}
 
@@ -53,13 +51,7 @@ func (m *historyMetadata) snapshotError() error {
 		return entry.revisionErr
 	}
 
-	return m.readErr
-}
-
-func (m *historyMetadata) recordUnconfirmedMutation(err error) {
-	if m.readErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
-		m.readErr = err
-	}
+	return nil
 }
 
 func (m *historyMetadata) index(version int) (int, bool) {
@@ -103,18 +95,27 @@ func (m *historyMetadata) revisions() []Revision {
 	return revisions
 }
 
-func (m *historyMetadata) setObjects(objects, orphans []*storedObject) {
+func newHistoryMetadata(name string, objects, orphans []*storedObject) (*historyMetadata, error) {
+	m := &historyMetadata{name: name, entries: make([]*historyEntry, 0, len(objects)+len(orphans))}
+
 	for _, obj := range objects {
-		if obj.head != nil {
-			m.recordRevision(obj.head, obj)
-		} else {
-			m.recordRevision(obj, nil)
+		head, state := obj.head, obj
+		if head == nil {
+			head, state = obj, nil
+		}
+
+		if err := m.recordRevision(head, state); err != nil {
+			return nil, fmt.Errorf("record revision from %q: %w", obj.Key, err)
 		}
 	}
 
 	for _, obj := range orphans {
-		m.recordState(obj, nil, false)
+		if err := m.recordState(obj, nil, false); err != nil {
+			return nil, fmt.Errorf("record orphan state %q: %w", obj.Key, err)
+		}
 	}
+
+	return m, nil
 }
 
 func (m *historyMetadata) objects() []*storedObject {
@@ -187,11 +188,10 @@ func (m *historyMetadata) revisionObjects(namespace string, version int) (*store
 	return entry.head, nil
 }
 
-func (m *historyMetadata) recordState(obj *storedObject, decoded *multipartState, unresolvedHead bool) {
+func (m *historyMetadata) recordState(obj *storedObject, decoded *multipartState, unresolvedHead bool) error {
 	version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
 	if err != nil {
-		m.readErr = err
-		return
+		return fmt.Errorf("parse revision of state %q: %w", obj.Key, err)
 	}
 
 	entry := m.ensureEntry(version)
@@ -208,25 +208,28 @@ func (m *historyMetadata) recordState(obj *storedObject, decoded *multipartState
 	if !unresolvedHead && entry.head != nil && linkedMultipartHead(entry.head, obj) {
 		entry.state.object.head = entry.head
 	}
+
+	return nil
 }
 
-func (m *historyMetadata) recordRevision(head, state *storedObject) {
+func (m *historyMetadata) recordRevision(head, state *storedObject) error {
 	revision, valid, err := revisionFromStoredObject(head)
 	if err != nil {
-		m.readErr = err
-		return
+		return fmt.Errorf("read revision from head %q: %w", head.Key, err)
 	}
 
 	if !valid || revision.Name != m.name {
-		return
+		return nil
+	}
+
+	if state != nil {
+		if err := m.recordState(state, nil, false); err != nil {
+			return fmt.Errorf("record state for revision %d: %w", revision.Version, err)
+		}
 	}
 
 	entry := m.ensureEntry(revision.Version)
 	entry.head = historyObjectMetadata(head)
-
-	if state != nil {
-		m.recordState(state, nil, false)
-	}
 
 	obj := entry.head
 	if entry.state != nil {
@@ -238,15 +241,11 @@ func (m *historyMetadata) recordRevision(head, state *storedObject) {
 	}
 
 	entry.revision, entry.visible, entry.revisionErr = logicalObjectRevision(obj)
+
+	return entry.revisionErr
 }
 
-func (m *historyMetadata) removeOrphan(obj *storedObject) {
-	version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
-	if err != nil {
-		m.readErr = err
-		return
-	}
-
+func (m *historyMetadata) removeOrphan(version int, obj *storedObject) {
 	i, found := m.index(version)
 	if !found || m.entries[i].state == nil || m.entries[i].state.object.UID != obj.UID {
 		return

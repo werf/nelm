@@ -100,8 +100,8 @@ func TestMultipartCleanupPreservesLinkedStateWithBackupHead(t *testing.T) {
 			require.NoError(t, s.backend.create(ctx, &backup))
 
 			for _, objects := range [][]*storedObject{{stateObj, &backup}, {&backup, stateObj}} {
-				snapshot := &historyMetadata{name: rel.Name}
-				snapshot.setObjects(objects, nil)
+				snapshot, err := newHistoryMetadata(rel.Name, objects, nil)
+				require.NoError(t, err)
 				assert.Empty(t, snapshot.orphans())
 				storedHead, storedState := snapshot.revisionObjects(testNamespace, 1)
 				require.NotNil(t, storedHead)
@@ -169,8 +169,9 @@ func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 
 				inventory, err := s.backend.snapshotCleanup(ctx, testNamespace, "multipart")
 				if err == nil || errors.Is(err, errMultipartCleanupLimit) {
-					metadata := &historyMetadata{name: "multipart", loaded: true}
-					metadata.setObjects(objects, nil)
+					metadata, snapshotErr := newHistoryMetadata("multipart", objects, nil)
+					require.NoError(t, snapshotErr)
+
 					err = s.backend.deleteRevision(ctx, testNamespace, "multipart", 1, false, metadata, inventory)
 				}
 

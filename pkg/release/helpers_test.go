@@ -743,7 +743,7 @@ func (b *instrumentedBackend) update(ctx context.Context, obj *storedObject) err
 
 func newTestHistoryOfRevisions(name string, revisions []Revision) *History {
 	history := &History{releaseName: name, storage: newReleaseStorage(testNamespace, newMemoryStorageBackend(), 0)}
-	history.snapshot.name, history.snapshot.loaded = name, true
+	history.snapshot = historyMetadata{name: name, entries: make([]*historyEntry, 0, len(revisions))}
 
 	for _, revision := range revisions {
 		entry := history.snapshot.ensureEntry(revision.Version)

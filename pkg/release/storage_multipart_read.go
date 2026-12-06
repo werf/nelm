@@ -112,7 +112,7 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 
 	backend, kubernetes := s.backend.(*kubeStorageBackend)
 
-	if snapshot != nil && (!snapshot.loaded || snapshot.readErr != nil || snapshot.name != revision.Name || s.namespace != revision.Namespace) {
+	if snapshot != nil && (snapshot.name != revision.Name || s.namespace != revision.Namespace) {
 		snapshot = nil
 	}
 
@@ -235,7 +235,9 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	}
 
 	if entry := snapshot.entry(revision.Version); entry != nil {
-		snapshot.recordRevision(head, nil)
+		if err := snapshot.recordRevision(head, nil); err != nil {
+			return nil, fmt.Errorf("record ordinary revision: %w", err)
+		}
 
 		entry.ordinaryObserved = true
 	}

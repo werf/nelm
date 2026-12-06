@@ -266,7 +266,9 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 	}
 
 	if snapshot != nil {
-		snapshot.recordState(obj, state, true)
+		if err := snapshot.recordState(obj, state, true); err != nil {
+			return nil, fmt.Errorf("%w: record published multipart state: %w", errUnconfirmedHistoryMutation, err)
+		}
 	}
 
 	stub, err := b.syncMultipartStub(ctx, state, obj, head)
