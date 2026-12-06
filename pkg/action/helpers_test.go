@@ -438,6 +438,7 @@ func (l *recordingLogger) Info(_ context.Context, format string, a ...interface{
 
 func (l *recordingLogger) InfoBlockErr(_ context.Context, opts log.BlockOptions, fn func() error) error {
 	l.blocks = append(l.blocks, opts.BlockTitle)
+
 	return fn()
 }
 

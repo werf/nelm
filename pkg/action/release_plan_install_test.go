@@ -18,45 +18,6 @@ import (
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
-func TestReleaseMustInstallMessage(t *testing.T) {
-	tests := []struct {
-		name             string
-		releaseName      string
-		releaseNamespace string
-		reason           release.ReleaseOutdatedReason
-		want             string
-	}{
-		{
-			name:             "no-reason",
-			releaseName:      "myrelease",
-			releaseNamespace: "mynamespace",
-			reason:           release.ReleaseOutdatedReasonNone,
-			want:             `No resource changes planned, but still must install release "myrelease" (namespace: "mynamespace")`,
-		},
-		{
-			name:             "values-changed",
-			releaseName:      "myrelease",
-			releaseNamespace: "mynamespace",
-			reason:           release.ReleaseOutdatedReasonValuesChanged,
-			want:             `No resource changes planned, but still must install release "myrelease" (namespace: "mynamespace") because ` + string(release.ReleaseOutdatedReasonValuesChanged),
-		},
-		{
-			name:             "notes-changed",
-			releaseName:      "myrelease",
-			releaseNamespace: "mynamespace",
-			reason:           release.ReleaseOutdatedReasonNotesChanged,
-			want:             `No resource changes planned, but still must install release "myrelease" (namespace: "mynamespace") because ` + string(release.ReleaseOutdatedReasonNotesChanged),
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := releaseMustInstallMessage(tt.releaseName, tt.releaseNamespace, tt.reason)
-			assert.Equal(t, tt.want, got)
-		})
-	}
-}
-
 func TestLogPlannedChangesListsResourcesWithoutShownDiffTogether(t *testing.T) {
 	configMap := func(name, value string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]interface{}{
@@ -116,5 +77,44 @@ func TestLogPlannedChangesListsResourcesWithoutShownDiffTogether(t *testing.T) {
 		"- Create CustomResourceDefinition/news.example.com (hidden verbose CRD changes)",
 		"- Update ConfigMap/insignificant (hidden insignificant changes)",
 	}, listed)
-	assert.Equal(t, "", recorder.lines[summaryIdx-1])
+	assert.Empty(t, recorder.lines[summaryIdx-1])
+}
+
+func TestReleaseMustInstallMessage(t *testing.T) {
+	tests := []struct {
+		name             string
+		releaseName      string
+		releaseNamespace string
+		reason           release.ReleaseOutdatedReason
+		want             string
+	}{
+		{
+			name:             "no-reason",
+			releaseName:      "myrelease",
+			releaseNamespace: "mynamespace",
+			reason:           release.ReleaseOutdatedReasonNone,
+			want:             `No resource changes planned, but still must install release "myrelease" (namespace: "mynamespace")`,
+		},
+		{
+			name:             "values-changed",
+			releaseName:      "myrelease",
+			releaseNamespace: "mynamespace",
+			reason:           release.ReleaseOutdatedReasonValuesChanged,
+			want:             `No resource changes planned, but still must install release "myrelease" (namespace: "mynamespace") because ` + string(release.ReleaseOutdatedReasonValuesChanged),
+		},
+		{
+			name:             "notes-changed",
+			releaseName:      "myrelease",
+			releaseNamespace: "mynamespace",
+			reason:           release.ReleaseOutdatedReasonNotesChanged,
+			want:             `No resource changes planned, but still must install release "myrelease" (namespace: "mynamespace") because ` + string(release.ReleaseOutdatedReasonNotesChanged),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := releaseMustInstallMessage(tt.releaseName, tt.releaseNamespace, tt.reason)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
