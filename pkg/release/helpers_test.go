@@ -965,7 +965,7 @@ func testMultipartCommitOrder(t *testing.T, config *rest.Config, kubeconfig, nam
 	require.NoError(t, err)
 
 	storage := newReleaseStorage(namespace, newKubeStorageBackend(kind, clientWithDelay, metaClient), 0)
-	require.ErrorIs(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rel)), errUnconfirmedHistoryMutation)
+	require.ErrorIs(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rel)), context.DeadlineExceeded)
 	require.NotNil(t, commit)
 
 	placeholder, err := backend.get(ctx, namespace, key)

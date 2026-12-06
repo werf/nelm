@@ -338,7 +338,7 @@ func (b *kubeStorageBackend) updateLabels(ctx context.Context, namespace, key st
 		maps.Copy(secret.Labels, labels)
 
 		if _, err := b.client.CoreV1().Secrets(namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
-			return unresolvedHistoryWrite(kubeStorageError(err))
+			return kubeStorageError(err)
 		}
 
 		return nil
@@ -355,7 +355,7 @@ func (b *kubeStorageBackend) updateLabels(ctx context.Context, namespace, key st
 		maps.Copy(configMap.Labels, labels)
 
 		if _, err := b.client.CoreV1().ConfigMaps(namespace).Update(ctx, configMap, metav1.UpdateOptions{}); err != nil {
-			return unresolvedHistoryWrite(kubeStorageError(err))
+			return kubeStorageError(err)
 		}
 
 		return nil

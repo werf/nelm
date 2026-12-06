@@ -216,7 +216,6 @@ func TestSQLHistoryRefreshesAfterUnconfirmedCommit(t *testing.T) {
 	mock.ExpectCommit().WillReturnError(assert.AnError)
 
 	err = history.CreateRelease(ctx, newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusPendingInstall))
-	require.ErrorIs(t, err, errUnconfirmedHistoryMutation)
 	require.ErrorIs(t, err, assert.AnError)
 
 	listErr := errors.New("list unavailable")

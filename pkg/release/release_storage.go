@@ -36,8 +36,6 @@ var (
 	ErrReleaseExists       = errors.New("release: already exists")
 	ErrReleaseNotFound     = errors.New("release: not found")
 	ErrReleaseUndecodable  = errors.New("release: stored body cannot be decoded")
-
-	errUnconfirmedHistoryMutation = errors.New("release mutation was not fully confirmed")
 )
 
 // ReleaseStorager requires callers to serialize mutations of a release.
@@ -486,10 +484,6 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		return errors.New("release name is required")
 	}
 
-	if err := metadata.snapshotError(); err != nil {
-		return fmt.Errorf("check history before storing revision: %w", err)
-	}
-
 	entry := metadata.entry(rls.Version)
 	if entry != nil && entry.visible {
 		return ErrReleaseExists
@@ -505,7 +499,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 
 			if entry.state != nil && entry.state.object.Labels[multipartGenerationLabel] != attempt {
 				if err := metadata.recordState(entry.state.object, nil); err != nil {
-					return fmt.Errorf("%w: record state after discarding placeholder: %w", errUnconfirmedHistoryMutation, err)
+					return fmt.Errorf("record state after discarding placeholder: %w", err)
 				}
 			}
 		}
@@ -564,20 +558,16 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 			return fmt.Errorf("discard staged revision before publication: %w", err)
 		}
 
-		head, err := backend.publishMultipart(ctx, write, nil, metadata)
+		head, err := backend.publishMultipart(ctx, write, nil)
 		if err != nil {
 			return fmt.Errorf("publish multipart revision: %w", err)
 		}
 
-		if err := metadata.recordRevision(head, write.object); err != nil {
-			return fmt.Errorf("%w: record published multipart revision: %w", errUnconfirmedHistoryMutation, err)
+		if err := metadata.recordRevision(head, write.object, write.state); err != nil {
+			return fmt.Errorf("record published multipart revision: %w", err)
 		}
 	} else {
 		if err := s.backend.create(ctx, obj); err != nil {
-			if kubeBackend && !errors.Is(err, ErrReleaseExists) {
-				err = unresolvedHistoryWrite(err)
-			}
-
 			return fmt.Errorf("create release object %q (namespace: %q): %w", obj.Key, namespace, err)
 		}
 
@@ -585,8 +575,8 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 			return fmt.Errorf("stored object %q does not match created revision %d", obj.Key, rls.Version)
 		}
 
-		if err := metadata.recordRevision(obj, nil); err != nil {
-			return fmt.Errorf("%w: record stored revision: %w", errUnconfirmedHistoryMutation, err)
+		if err := metadata.recordRevision(obj, nil, nil); err != nil {
+			return fmt.Errorf("record stored revision: %w", err)
 		}
 
 		if entry := metadata.entry(rls.Version); entry != nil {
@@ -738,14 +728,14 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 			}
 		}
 
-		head, err := backend.publishMultipart(ctx, write, predecessor, metadata)
+		head, err := backend.publishMultipart(ctx, write, predecessor)
 		if err != nil {
 			return fmt.Errorf("replace ordinary revision with a multipart one: %w", err)
 		}
 
 		if metadata != nil {
-			if err := metadata.recordRevision(head, write.object); err != nil {
-				return fmt.Errorf("%w: record published multipart revision: %w", errUnconfirmedHistoryMutation, err)
+			if err := metadata.recordRevision(head, write.object, write.state); err != nil {
+				return fmt.Errorf("record published multipart revision: %w", err)
 			}
 		}
 
@@ -754,10 +744,6 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 
 	submitted := obj.Body
 	if err := s.backend.update(ctx, obj); err != nil {
-		if _, ok := s.backend.(*kubeStorageBackend); ok {
-			err = unresolvedHistoryWrite(err)
-		}
-
 		return fmt.Errorf("update release object %q (namespace: %q): %w", obj.Key, obj.Namespace, err)
 	}
 
@@ -766,8 +752,8 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 	}
 
 	if metadata != nil {
-		if err := metadata.recordRevision(obj, nil); err != nil {
-			return fmt.Errorf("%w: record stored revision: %w", errUnconfirmedHistoryMutation, err)
+		if err := metadata.recordRevision(obj, nil, nil); err != nil {
+			return fmt.Errorf("record stored revision: %w", err)
 		}
 
 		if entry := metadata.entry(rls.Version); entry != nil && !bytes.Equal(submitted, obj.Body) {

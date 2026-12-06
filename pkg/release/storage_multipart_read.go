@@ -235,7 +235,9 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	}
 
 	if entry := snapshot.entry(revision.Version); entry != nil {
-		if err := snapshot.recordRevision(head, nil); err != nil {
+		if err := snapshot.recordRevision(head, nil, nil); err != nil {
+			snapshot.stale = true
+
 			return nil, fmt.Errorf("record ordinary revision: %w", err)
 		}
 

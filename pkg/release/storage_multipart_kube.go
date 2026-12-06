@@ -46,7 +46,7 @@ func (b *kubeStorageBackend) changeMultipartState(ctx context.Context, obj *stor
 	if !bytes.Equal(submitted, next.Body) {
 		confirmed, err := decodeMultipartState(next)
 		if err != nil {
-			return nil, fmt.Errorf("%w: confirm multipart state: %w", errUnconfirmedHistoryMutation, err)
+			return nil, fmt.Errorf("confirm multipart state: %w", err)
 		}
 
 		*state = *confirmed
@@ -84,7 +84,7 @@ func (b *kubeStorageBackend) deleteMultipartObject(ctx context.Context, obj *sto
 		}
 	}
 
-	return unresolvedHistoryWrite(fmt.Errorf("delete storage object %q; outcome unconfirmed, remaining data retained: %w", obj.Key, err))
+	return fmt.Errorf("delete storage object %q; outcome unconfirmed, remaining data retained: %w", obj.Key, err)
 }
 
 func (b *kubeStorageBackend) getObjectMetadata(ctx context.Context, namespace, key string) (*storedObject, error) {
@@ -216,7 +216,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 	return &multipartWrite{object: nextObject, parts: parts, state: &next}, nil
 }
 
-func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multipartWrite, head *storedObject, snapshot *historyMetadata) (*storedObject, error) {
+func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multipartWrite, head *storedObject) (*storedObject, error) {
 	state, obj := write.state, write.object
 	if head == nil {
 		placeholder, err := newMultipartStub(state, obj, state.WriteFence)
@@ -225,11 +225,11 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 		}
 
 		if err := b.writeMultipartObject(ctx, placeholder, true); err != nil {
-			return nil, unresolvedHistoryWrite(err)
+			return nil, fmt.Errorf("create multipart placeholder: %w", err)
 		}
 
 		if multipartPlaceholderAttempt(placeholder) != state.WriteFence {
-			return nil, fmt.Errorf("%w: stored multipart placeholder %q is unrecognizable", errUnconfirmedHistoryMutation, placeholder.Key)
+			return nil, fmt.Errorf("stored multipart placeholder %q is unrecognizable", placeholder.Key)
 		}
 
 		head = placeholder
@@ -237,7 +237,7 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 
 	for _, part := range write.parts {
 		if err := b.writeMultipartObject(ctx, part, true); err != nil {
-			return nil, fmt.Errorf("%w: %w", errUnconfirmedHistoryMutation, err)
+			return nil, fmt.Errorf("write multipart part %q: %w", part.Key, err)
 		}
 	}
 
@@ -245,36 +245,32 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 
 	submitted := obj.Body
 	if err := b.writeMultipartObject(ctx, obj, true); err != nil {
-		return nil, fmt.Errorf("%w: %w", errUnconfirmedHistoryMutation, err)
+		return nil, fmt.Errorf("write multipart state %q: %w", obj.Key, err)
 	}
 
 	if obj.Labels[multipartGenerationLabel] != state.WriteFence {
-		return nil, fmt.Errorf("%w: multipart state %q lost its generation", errUnconfirmedHistoryMutation, obj.Key)
+		return nil, fmt.Errorf("multipart state %q lost its generation", obj.Key)
 	}
 
 	if !bytes.Equal(submitted, obj.Body) {
 		observed, err := decodeMultipartState(obj)
 		if err != nil {
-			return nil, fmt.Errorf("%w: confirm multipart publication: %w", errUnconfirmedHistoryMutation, err)
+			return nil, fmt.Errorf("confirm multipart publication: %w", err)
 		}
 
 		if !maps.Equal(observed.Groups, state.Groups) || observed.WriteFence != state.WriteFence {
-			return nil, fmt.Errorf("%w: stored multipart index %q differs from prepared data", errUnconfirmedHistoryMutation, obj.Key)
+			return nil, fmt.Errorf("stored multipart index %q differs from prepared data", obj.Key)
 		}
 
 		state = observed
 	}
 
-	if snapshot != nil {
-		if err := snapshot.recordState(obj, state); err != nil {
-			return nil, fmt.Errorf("%w: record published multipart state: %w", errUnconfirmedHistoryMutation, err)
-		}
-	}
-
 	stub, err := b.syncMultipartStub(ctx, state, obj, head)
 	if err != nil {
-		return nil, fmt.Errorf("%w: finalize multipart release %q revision %d: %w", errUnconfirmedHistoryMutation, state.Name, state.Revision, err)
+		return nil, fmt.Errorf("finalize multipart release %q revision %d: %w", state.Name, state.Revision, err)
 	}
+
+	write.state = state
 
 	return stub, nil
 }

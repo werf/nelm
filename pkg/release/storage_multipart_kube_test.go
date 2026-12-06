@@ -67,7 +67,6 @@ func TestDeleteMultipartObjectChecksMetadataOnlyAfterTimeout(t *testing.T) {
 					if test.removed {
 						require.NoError(t, err)
 					} else {
-						require.ErrorIs(t, err, errUnconfirmedHistoryMutation)
 						require.ErrorIs(t, err, test.deleteErr)
 					}
 
@@ -129,7 +128,7 @@ func TestMultipartStateRejectsDelayedStatusWrite(t *testing.T) {
 				return true, nil, apierrors.NewTimeoutError("status write is still pending", 1)
 			})
 			err := updateTestRevisionState(ctx, t, s.storage, revision, RevisionState{Status: helmreleasecommon.StatusSuperseded}, updateRevisionStateOptions{})
-			require.ErrorIs(t, err, errUnconfirmedHistoryMutation)
+			require.True(t, apierrors.IsTimeout(err), "%v", err)
 
 			s.client.ReactionChain = s.client.ReactionChain[1:]
 

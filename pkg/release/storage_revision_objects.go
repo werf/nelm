@@ -50,14 +50,15 @@ func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedO
 	}
 
 	if snapshot != nil {
-		if err := snapshot.recordRevision(head, obj); err != nil {
-			return nil, nil, fmt.Errorf("record multipart revision: %w", err)
+		var decoded *multipartState
+		if !snapshot.readOnly {
+			decoded = state
 		}
 
-		if !snapshot.readOnly {
-			if err := snapshot.recordState(obj, state); err != nil {
-				return nil, nil, fmt.Errorf("cache multipart state: %w", err)
-			}
+		if err := snapshot.recordRevision(head, obj, decoded); err != nil {
+			snapshot.stale = true
+
+			return nil, nil, fmt.Errorf("record multipart revision: %w", err)
 		}
 	}
 

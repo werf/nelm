@@ -2,14 +2,10 @@ package release
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
-
-	"github.com/samber/lo"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 type historyMetadata struct {
@@ -25,7 +21,6 @@ type historyEntry struct {
 	head                   *storedObject
 	state                  *historyState
 	revision               Revision
-	revisionErr            error
 	visible                bool
 	ignored                bool
 	ordinaryObserved       bool
@@ -41,14 +36,6 @@ type historyState struct {
 func (m *historyMetadata) require(name string) error {
 	if m == nil || m.entries == nil || m.name != name {
 		return fmt.Errorf("loaded release history snapshot is required for release %q", name)
-	}
-
-	return nil
-}
-
-func (m *historyMetadata) snapshotError() error {
-	if entry, found := lo.Find(m.entries, func(entry *historyEntry) bool { return entry.revisionErr != nil }); found {
-		return entry.revisionErr
 	}
 
 	return nil
@@ -104,7 +91,7 @@ func newHistoryMetadata(name string, objects, orphans []*storedObject) (*history
 			head, state = obj, nil
 		}
 
-		if err := m.recordRevision(head, state); err != nil {
+		if err := m.recordRevision(head, state, nil); err != nil {
 			return nil, fmt.Errorf("record revision from %q: %w", obj.Key, err)
 		}
 	}
@@ -212,7 +199,7 @@ func (m *historyMetadata) recordState(obj *storedObject, decoded *multipartState
 	return nil
 }
 
-func (m *historyMetadata) recordRevision(head, state *storedObject) error {
+func (m *historyMetadata) recordRevision(head, state *storedObject, decoded *multipartState) error {
 	revision, valid, err := revisionFromStoredObject(head)
 	if err != nil {
 		return fmt.Errorf("read revision from head %q: %w", head.Key, err)
@@ -222,27 +209,39 @@ func (m *historyMetadata) recordRevision(head, state *storedObject) error {
 		return nil
 	}
 
+	head = historyObjectMetadata(head)
+
+	storedState := state
+	if storedState == nil {
+		_, storedState = m.revisionObjects(head.Namespace, revision.Version)
+	}
+
+	obj := head
+	if storedState != nil && linkedMultipartHead(head, storedState) {
+		linked := *storedState
+		linked.head = head
+		obj = &linked
+	}
+
+	logical, visible, err := logicalObjectRevision(obj)
+	if err != nil {
+		return fmt.Errorf("read logical revision %d: %w", revision.Version, err)
+	}
+
 	if state != nil {
-		if err := m.recordState(state, nil); err != nil {
+		if err := m.recordState(state, decoded); err != nil {
 			return fmt.Errorf("record state for revision %d: %w", revision.Version, err)
 		}
 	}
 
 	entry := m.ensureEntry(revision.Version)
-	entry.head = historyObjectMetadata(head)
 
-	obj := entry.head
+	entry.head, entry.revision, entry.visible = head, logical, visible
 	if entry.state != nil {
-		entry.state.object.head = nil
-		if linkedMultipartHead(entry.head, entry.state.object) {
-			entry.state.object.head = entry.head
-			obj = entry.state.object
-		}
+		entry.state.object.head = obj.head
 	}
 
-	entry.revision, entry.visible, entry.revisionErr = logicalObjectRevision(obj)
-
-	return entry.revisionErr
+	return nil
 }
 
 func (m *historyMetadata) removeOrphan(version int, obj *storedObject) {
@@ -282,12 +281,4 @@ func sameHistoryObject(observed, expected *storedObject) bool {
 	}
 
 	return observed.UID == expected.UID && observed.ResourceVersion == expected.ResourceVersion
-}
-
-func unresolvedHistoryWrite(err error) error {
-	if errors.Is(err, ErrReleaseNotFound) || apierrors.IsConflict(err) || apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) || apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || apierrors.IsTooManyRequests(err) {
-		return err
-	}
-
-	return fmt.Errorf("%w: %w", errUnconfirmedHistoryMutation, err)
 }

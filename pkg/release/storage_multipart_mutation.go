@@ -68,10 +68,6 @@ func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revis
 		return fmt.Errorf("updated revision %d is missing from release history", revision.Version)
 	}
 
-	if entry.revisionErr != nil {
-		return fmt.Errorf("read updated revision %d: %w", revision.Version, entry.revisionErr)
-	}
-
 	stored := entry.revision
 	if !entry.visible || stored.Deleting || stored.Status != state.Status.String() {
 		return fmt.Errorf("updated revision %d of release %q was not stored as a readable %s revision", revision.Version, revision.Name, state.Status)
@@ -255,7 +251,7 @@ func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name
 
 			if state != nil {
 				if err := metadata.recordState(state, nil); err != nil {
-					return fmt.Errorf("%w: record state after deleting revision head: %w", errUnconfirmedHistoryMutation, err)
+					return fmt.Errorf("record state after deleting revision head: %w", err)
 				}
 			}
 		}
@@ -326,8 +322,8 @@ func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *h
 				return fmt.Errorf("fence promotion before orphan cleanup: %w", err)
 			}
 
-			if err := metadata.recordRevision(current, nil); err != nil {
-				return fmt.Errorf("%w: record fenced revision: %w", errUnconfirmedHistoryMutation, err)
+			if err := metadata.recordRevision(current, nil, nil); err != nil {
+				return fmt.Errorf("record fenced revision: %w", err)
 			}
 		}
 
@@ -451,23 +447,17 @@ func (b *kubeStorageBackend) updateMultipartRevisionMetadata(ctx context.Context
 
 	next, err := b.changeMultipartState(ctx, obj, stored)
 	if err != nil {
-		return unresolvedHistoryWrite(err)
-	}
-
-	if metadata != nil {
-		if err := metadata.recordState(next, stored); err != nil {
-			return fmt.Errorf("%w: record updated multipart state: %w", errUnconfirmedHistoryMutation, err)
-		}
+		return fmt.Errorf("change multipart state: %w", err)
 	}
 
 	newHead, err := b.syncMultipartStub(ctx, stored, next, head)
 	if err != nil {
-		return fmt.Errorf("%w: release metadata was saved, but its Helm projection is incomplete: %w", errUnconfirmedHistoryMutation, err)
+		return fmt.Errorf("release metadata was saved, but its Helm projection is incomplete: %w", err)
 	}
 
 	if metadata != nil {
-		if err := metadata.recordRevision(newHead, next); err != nil {
-			return fmt.Errorf("%w: record updated multipart revision: %w", errUnconfirmedHistoryMutation, err)
+		if err := metadata.recordRevision(newHead, next, stored); err != nil {
+			return fmt.Errorf("record updated multipart revision: %w", err)
 		}
 	}
 
@@ -694,11 +684,11 @@ func (b *kubeStorageBackend) fencePromotion(ctx context.Context, head, state *st
 
 	current.Labels[storageLabelModifiedAt] = strconv.FormatInt(modifiedAt, 10)
 	if err := b.writeMultipartObject(ctx, current, false); err != nil {
-		return nil, unresolvedHistoryWrite(err)
+		return nil, fmt.Errorf("advance release head: %w", err)
 	}
 
 	if current.UID != head.UID || current.ResourceVersion == head.ResourceVersion {
-		return nil, fmt.Errorf("%w: release head %q did not advance", errUnconfirmedHistoryMutation, head.Key)
+		return nil, fmt.Errorf("release head %q did not advance", head.Key)
 	}
 
 	return current, nil

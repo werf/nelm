@@ -276,20 +276,30 @@ func TestHistory_ReleaseLoadsBodyOnDemand(t *testing.T) {
 	assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), rel.Status())
 }
 
-func TestHistoryLoadRevisionReturnsMetadataError(t *testing.T) {
+func TestHistoryRelistsAfterLoadRevisionMetadataError(t *testing.T) {
 	ctx := t.Context()
+	backend := &instrumentedBackend{storageBackend: newMemoryStorageBackend()}
 	rel := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
-	storage := newMemoryReleaseStorage(t, rel)
-	history, err := BuildHistory(ctx, rel.Name, storage)
+	require.NoError(t, backend.create(ctx, newTestStoredObject(t, rel)))
+
+	history, err := BuildHistory(ctx, rel.Name, newReleaseStorage(testNamespace, backend, 0))
 	require.NoError(t, err)
+	revision := historyRevisions(t, history)[0]
 
 	obj := newTestStoredObject(t, rel)
 	obj.Labels[storageLabelVersion] = "2"
-	require.NoError(t, storage.backend.update(ctx, obj))
+	require.NoError(t, backend.update(ctx, obj))
 
-	data, err := history.LoadRevision(ctx, historyRevisions(t, history)[0], LoadRevisionOptions{})
+	data, err := history.LoadRevision(ctx, revision, LoadRevisionOptions{})
 	require.ErrorContains(t, err, "inconsistent version label")
 	assert.Nil(t, data)
+
+	require.NoError(t, backend.update(ctx, newTestStoredObject(t, newTestReleaseWithStatus(rel.Name, 1, helmreleasecommon.StatusFailed))))
+
+	revisions := historyRevisions(t, history)
+	assert.Equal(t, 2, backend.lists, "metadata that failed to record is reread")
+	require.Len(t, revisions, 1)
+	assert.Equal(t, helmreleasecommon.StatusFailed.String(), revisions[0].Status)
 }
 
 func TestHistory_RevisionsSnapshotSurvivesDelete(t *testing.T) {
@@ -1099,7 +1109,6 @@ func TestHistoryDoesNotReuseHeadAfterDeletionReadbackError(t *testing.T) {
 	})
 
 	err = history.DeleteRelease(ctx, rel.Name, 1)
-	require.ErrorIs(t, err, errUnconfirmedHistoryMutation)
 	require.ErrorIs(t, err, deleteErr)
 	require.True(t, failed)
 
