@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -32,7 +31,6 @@ type UpdateReleaseStateOptions struct {
 }
 
 type History struct {
-	mutationErr error
 	releaseName string
 	snapshot    historyMetadata
 	storage     *ReleaseStorage
@@ -52,13 +50,14 @@ func (h *History) HandleFailedHelmOperations(ctx context.Context, opts HandleFai
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	h.snapshot.mutationChecked = false
+	if err := h.ensureSnapshot(ctx, false); err != nil {
+		return nil, fmt.Errorf("load history before checking Helm operations: %w", err)
+	}
 
 	result, err := h.storage.handleFailedHelmOperations(ctx, h.releaseName, &h.snapshot, opts)
 	if err != nil {
-		if h.mutationErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
-			h.mutationErr = err
-		}
+		h.snapshot.readOnly = false
+		h.snapshot.stale = true
 
 		return nil, fmt.Errorf("check storage history for release %q: %w", h.releaseName, err)
 	}
@@ -77,35 +76,20 @@ func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error
 		return errors.New("release name differs from history")
 	}
 
-	if h.mutationErr != nil {
-		return fmt.Errorf("create another revision after a storage error; retry the command: %w", h.mutationErr)
+	// A failed plan cancels ctx but must still record the revision.
+	writeCtx := context.WithoutCancel(ctx)
+	if err := h.loadSnapshot(writeCtx); err != nil {
+		return fmt.Errorf("load history before creating revision: %w", err)
 	}
 
 	now := time.Now()
 	rel.SetFirstDeployed(now)
 	rel.SetLastDeployed(now)
 
-	// A failed plan cancels ctx but must still record the revision.
-	writeCtx := context.WithoutCancel(ctx)
-	previous := h.snapshot.revisions()
-	createErr := h.storage.createRevision(writeCtx, rel, &h.snapshot)
+	if err := h.storage.createRevision(writeCtx, rel, &h.snapshot); err != nil {
+		h.snapshot.stale = true
 
-	snapshotErr := h.snapshot.snapshotError()
-	if createErr != nil {
-		if errors.Is(createErr, errUnconfirmedHistoryMutation) || snapshotErr != nil || !slices.EqualFunc(previous, h.snapshot.revisions(), sameRevisionMetadata) {
-			h.mutationErr = createErr
-		}
-
-		if snapshotErr != nil && !errors.Is(createErr, snapshotErr) {
-			createErr = fmt.Errorf("%w; release history: %w", createErr, snapshotErr)
-		}
-
-		return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), createErr)
-	}
-
-	if snapshotErr != nil {
-		h.mutationErr = snapshotErr
-		return fmt.Errorf("check release history: %w", snapshotErr)
+		return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), err)
 	}
 
 	return nil
@@ -119,14 +103,12 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 		return errors.New("release name differs from history")
 	}
 
-	if entry := h.snapshot.entry(revision); entry != nil && entry.state != nil && entry.state.unresolvedHead {
-		return fmt.Errorf("delete release revision %d with unresolved Helm head: %w", revision, errUnconfirmedHistoryMutation)
+	if err := h.loadSnapshot(ctx); err != nil {
+		return fmt.Errorf("load history before deleting revision: %w", err)
 	}
 
 	if err := h.storage.removeRevision(ctx, name, revision, &h.snapshot); err != nil {
-		if h.mutationErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
-			h.mutationErr = err
-		}
+		h.snapshot.stale = true
 
 		return fmt.Errorf("uninstall release %q (revision: %d): %w", name, revision, err)
 	}
@@ -137,7 +119,12 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 // LoadLastRevision skips Helm revisions that copied a multipart stub without its payload.
 // Their numbers remain occupied in Revisions.
 func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions) (*RevisionData, bool, error) {
-	for _, revision := range slices.Backward(h.Revisions()) {
+	revisions, err := h.Revisions(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("get release revisions: %w", err)
+	}
+
+	for _, revision := range slices.Backward(revisions) {
 		if revision.Deleting {
 			return nil, false, deletingRevisionError(revision)
 		}
@@ -169,12 +156,11 @@ func (h *History) LoadRevision(ctx context.Context, revision Revision, opts Load
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	snapshot := &h.snapshot
-	if h.mutationErr != nil {
-		snapshot = nil
+	if err := h.loadSnapshot(ctx); err != nil {
+		return nil, fmt.Errorf("load history before reading revision: %w", err)
 	}
 
-	data, err := h.storage.loadRevision(ctx, revision, snapshot, opts)
+	data, err := h.storage.loadRevision(ctx, revision, &h.snapshot, opts)
 	if err != nil {
 		return nil, fmt.Errorf("load revision data: %w", err)
 	}
@@ -183,7 +169,11 @@ func (h *History) LoadRevision(ctx context.Context, revision Revision, opts Load
 }
 
 func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, error) {
-	revisions := h.Revisions()
+	revisions, err := h.Revisions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get release revisions: %w", err)
+	}
+
 	if version == 0 && len(revisions) > 0 {
 		version = revisions[len(revisions)-1].Version
 	}
@@ -201,17 +191,25 @@ func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, e
 	return FullRevisionAccessor(ctx, data)
 }
 
-func (h *History) Revisions() []Revision {
+func (h *History) Revisions(ctx context.Context) ([]Revision, error) {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	return h.snapshot.revisions()
+	if err := h.loadSnapshot(ctx); err != nil {
+		return nil, fmt.Errorf("load release revisions: %w", err)
+	}
+
+	return h.snapshot.revisions(), nil
 }
 
 // RollbackRevision selects metadata only; payload availability is checked when loaded.
 // Version zero selects the latest successful revision other than the occupied tail.
 func (h *History) RollbackRevision(ctx context.Context, version int) (Revision, error) {
-	revisions := h.Revisions()
+	revisions, err := h.Revisions(ctx)
+	if err != nil {
+		return Revision{}, fmt.Errorf("get release revisions: %w", err)
+	}
+
 	if version != 0 {
 		revision, found := lo.Find(revisions, func(revision Revision) bool { return revision.Version == version })
 		if !found {
@@ -250,24 +248,23 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 		return errors.New("release name differs from history")
 	}
 
+	writeCtx := context.WithoutCancel(ctx)
+	if err := h.loadSnapshot(writeCtx); err != nil {
+		return fmt.Errorf("load history before updating revision: %w", err)
+	}
+
 	entry := h.snapshot.entry(revision.Version)
 	if entry == nil || !entry.visible || entry.ignored {
 		return ErrReleaseNotFound
 	}
 
-	if entry.state != nil && entry.state.unresolvedHead {
-		return fmt.Errorf("update release state: %w", errUnconfirmedHistoryMutation)
-	}
-
-	update := updateRevisionStateOptions{Release: opts.Release, FullRelease: opts.FullRelease, readLive: h.mutationErr != nil}
+	update := updateRevisionStateOptions{Release: opts.Release, FullRelease: opts.FullRelease}
 	if !opts.KeepDeployedTimestamps {
 		update.DeployedAt = time.Now()
 	}
 
-	if err := h.storage.updateRevisionState(context.WithoutCancel(ctx), revision, state, &h.snapshot, update); err != nil {
-		if h.mutationErr == nil && errors.Is(err, errUnconfirmedHistoryMutation) {
-			h.mutationErr = err
-		}
+	if err := h.storage.updateRevisionState(writeCtx, revision, state, &h.snapshot, update); err != nil {
+		h.snapshot.stale = true
 
 		return fmt.Errorf("update release state: %w", err)
 	}
@@ -286,19 +283,84 @@ type HandleFailedHelmOperationsOptions struct {
 }
 
 func BuildHistory(ctx context.Context, releaseName string, storage *ReleaseStorage) (*History, error) {
-	objects, orphans, err := storage.revisionSnapshot(ctx, releaseName)
-	if err != nil {
-		return nil, fmt.Errorf("list revisions for release %q: %w", releaseName, err)
-	}
-
-	snapshot, err := newHistoryMetadata(releaseName, objects, orphans)
-	if err != nil {
+	h := &History{releaseName: releaseName, storage: storage}
+	if err := h.loadSnapshot(ctx); err != nil {
 		return nil, fmt.Errorf("build history for release %q: %w", releaseName, err)
 	}
 
-	return &History{releaseName: releaseName, snapshot: *snapshot, storage: storage}, nil
+	return h, nil
 }
 
-func sameRevisionMetadata(a, b Revision) bool {
-	return a.Version == b.Version && a.Name == b.Name && a.Namespace == b.Namespace && a.Status == b.Status && a.Multipart == b.Multipart && a.Deleting == b.Deleting && maps.Equal(a.Annotations, b.Annotations)
+func (h *History) loadSnapshot(ctx context.Context) error {
+	return h.ensureSnapshot(ctx, h.snapshot.readOnly)
+}
+
+func (h *History) ensureSnapshot(ctx context.Context, restoreReadOnly bool) error {
+	if h.snapshot.entries != nil && !h.snapshot.stale {
+		return nil
+	}
+
+	objects, orphans, err := h.storage.revisionSnapshot(ctx, h.releaseName)
+	if err != nil {
+		return fmt.Errorf("list revisions for release %q: %w", h.releaseName, err)
+	}
+
+	snapshot, err := newHistoryMetadata(h.releaseName, objects, orphans)
+	if err != nil {
+		return fmt.Errorf("read revision metadata for release %q: %w", h.releaseName, err)
+	}
+
+	if h.snapshot.stale {
+		version, uid := h.snapshot.rescueRevision()
+		if entry := snapshot.entry(version); entry != nil && entry.state != nil && entry.state.object.UID == uid {
+			entry.state.pinnedForRescue = true
+		}
+
+		if err := h.restorePayloadAvailability(ctx, snapshot); err != nil {
+			return fmt.Errorf("check previously unpublished revisions: %w", err)
+		}
+
+		if restoreReadOnly {
+			opts := HandleFailedHelmOperationsOptions{ReadOnly: true, RollbackRevision: version}
+			if _, err := h.storage.handleFailedHelmOperations(ctx, h.releaseName, snapshot, opts); err != nil {
+				return fmt.Errorf("check read-only history for release %q: %w", h.releaseName, err)
+			}
+		}
+	}
+
+	h.snapshot = *snapshot
+
+	return nil
+}
+
+func (h *History) restorePayloadAvailability(ctx context.Context, snapshot *historyMetadata) error {
+	for _, previous := range h.snapshot.entries {
+		if !previous.revision.PayloadAbsent {
+			continue
+		}
+
+		entry := snapshot.entry(previous.version)
+		if entry == nil || !entry.visible || entry.revision.Multipart || entry.revision.Deleting {
+			continue
+		}
+
+		if cachedObjectMatches(entry.head, previous.head) {
+			entry.revision.PayloadAbsent = true
+			continue
+		}
+
+		diagnostic, err := readHelmHeadDiagnostic(ctx, h.storage.backend, entry.head)
+		if err != nil {
+			return fmt.Errorf("inspect revision %d: %w", entry.version, err)
+		}
+
+		revision, err := classifyMultipartHead(diagnostic, entry.head, entry.revision)
+		if err != nil {
+			return fmt.Errorf("identify payload of revision %d: %w", entry.version, err)
+		}
+
+		entry.revision = revision
+	}
+
+	return nil
 }

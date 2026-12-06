@@ -261,7 +261,11 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("load release predecessors: %w", err)
 	}
 
-	revisions := history.Revisions()
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get release revisions: %w", err)
+	}
+
 	newRevision, deployType := resolveDeployState(revisions)
 	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
 

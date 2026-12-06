@@ -75,15 +75,15 @@ func TestMultipartRescueRetainsSourceThroughReservationFailure(t *testing.T) {
 				s.storage.historyLimit = 1
 
 				next := multipartTestRelease(t, 5)
-				for _, denied := range []bool{true, false} {
-					h, err := BuildHistory(ctx, source.Name, newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit))
-					require.NoError(t, err)
-					_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{ReadOnly: true})
-					require.ErrorContains(t, err, "explicitly to revision 2")
-					rescue, err := h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{RollbackRevision: 2})
-					require.NoError(t, err)
-					require.Equal(t, source.Config, rescue.Config())
+				h, err := BuildHistory(ctx, source.Name, newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit))
+				require.NoError(t, err)
+				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{ReadOnly: true})
+				require.ErrorContains(t, err, "explicitly to revision 2")
+				rescue, err := h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{RollbackRevision: 2})
+				require.NoError(t, err)
+				require.Equal(t, source.Config, rescue.Config())
 
+				for _, denied := range []bool{true, false} {
 					if denied {
 						s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 							return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, multipartStateName(source.Name, 5), fmt.Errorf("quota"))
@@ -134,7 +134,7 @@ func TestPhysicallyDeletingRevision(t *testing.T) {
 				require.NoError(t, s.backend.update(ctx, obj))
 				h, err := BuildHistory(ctx, rel.Name, s.storage)
 				require.NoError(t, err)
-				require.True(t, h.Revisions()[0].Deleting)
+				require.True(t, historyRevisions(t, h)[0].Deleting)
 				latest, _, err := lastTestRelease(ctx, h)
 				require.NoError(t, err)
 				require.Equal(t, 2, latest.Version())
@@ -168,8 +168,8 @@ func TestPreparingMultipartCannotAuthorizeTailCleanup(t *testing.T) {
 			require.NoError(t, err)
 			_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 			require.NoError(t, err)
-			require.Len(t, h.Revisions(), 1)
-			assert.Equal(t, 2, h.Revisions()[0].Version)
+			require.Len(t, historyRevisions(t, h), 1)
+			assert.Equal(t, 2, historyRevisions(t, h)[0].Version)
 
 			_, err = s.backend.get(ctx, rel.Namespace, storageKey(rel.Name, 2))
 			require.NoError(t, err)
@@ -246,8 +246,16 @@ func TestHelmPendingRollbackCleanup(t *testing.T) {
 
 				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{ReadOnly: true})
 				require.NoError(t, err)
-				assert.Len(t, h.Revisions(), 1)
+				assert.Len(t, historyRevisions(t, h), 1)
 				assert.Empty(t, s.client.Actions())
+
+				require.ErrorIs(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, rls.Name, 1, helmreleasecommon.StatusDeployed)), ErrReleaseExists)
+				revisions, err := h.Revisions(ctx)
+				require.NoError(t, err)
+				require.Len(t, revisions, 1)
+				assert.Equal(t, 1, revisions[0].Version)
+				assert.Empty(t, s.client.Actions(), "refresh must not delete the hidden rollback tail")
+				s.metadataClient.ClearActions()
 
 				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 				require.NoError(t, err)
@@ -310,8 +318,8 @@ func TestHelmCopiedRollbackTailAfterOrdinaryRevision(t *testing.T) {
 
 				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{ReadOnly: true})
 				require.NoError(t, err)
-				require.Len(t, h.Revisions(), 1)
-				assert.Equal(t, 2, h.Revisions()[0].Version)
+				require.Len(t, historyRevisions(t, h), 1)
+				assert.Equal(t, 2, historyRevisions(t, h)[0].Version)
 				assert.Zero(t, countActions(s.client.Actions(), "delete"))
 
 				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
@@ -333,8 +341,8 @@ func TestHelmCopiedRollbackTailAfterOrdinaryRevision(t *testing.T) {
 
 				h, err = BuildHistory(ctx, source.Name, s.storage)
 				require.NoError(t, err)
-				require.Len(t, h.Revisions(), 1)
-				assert.Equal(t, 2, h.Revisions()[0].Version)
+				require.Len(t, historyRevisions(t, h), 1)
+				assert.Equal(t, 2, historyRevisions(t, h)[0].Version)
 			})
 		}
 	}
@@ -475,7 +483,7 @@ func TestHelmUninstallUsesLinkedState(t *testing.T) {
 			_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 			require.NoError(t, err)
 			assert.Contains(t, output.String(), "unsuccessful Helm uninstall")
-			assert.Equal(t, "deployed", h.Revisions()[0].Status)
+			assert.Equal(t, "deployed", historyRevisions(t, h)[0].Status)
 			assert.Empty(t, s.client.Actions())
 		})
 	}
@@ -498,7 +506,7 @@ func TestHandleFailedHelmOperationsKeepsPendingRollbackWrittenByNelm(t *testing.
 
 			_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 			require.NoError(t, err)
-			assert.Len(t, h.Revisions(), 2)
+			assert.Len(t, historyRevisions(t, h), 2)
 			assert.Zero(t, countActions(s.client.Actions(), "delete"))
 		})
 	}

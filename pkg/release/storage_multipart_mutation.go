@@ -21,15 +21,12 @@ type updateRevisionStateOptions struct {
 	FullRelease helmrel.Accessor
 	// Release supplies the desired lifecycle fields. The stored revision supplies the payload.
 	Release helmrel.Accessor
-
-	readLive bool
 }
 
 type revisionMetadataUpdate struct {
-	full     helmrel.Accessor
-	labels   map[string]string
-	readLive bool
-	state    *RevisionState
+	full   helmrel.Accessor
+	labels map[string]string
+	state  *RevisionState
 }
 
 func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revision, state RevisionState, metadata *historyMetadata, opts updateRevisionStateOptions) error {
@@ -61,7 +58,7 @@ func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revis
 		state.FirstDeployed, state.LastDeployed = opts.DeployedAt, opts.DeployedAt
 	}
 
-	update := revisionMetadataUpdate{full: opts.FullRelease, readLive: opts.readLive, state: &state}
+	update := revisionMetadataUpdate{full: opts.FullRelease, state: &state}
 	if err := s.updateRevisionMetadata(ctx, revision, update, metadata); err != nil {
 		return fmt.Errorf("update metadata for revision %d: %w", revision.Version, err)
 	}
@@ -257,7 +254,7 @@ func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name
 			metadata.deleteRevision(version)
 
 			if state != nil {
-				if err := metadata.recordState(state, nil, false); err != nil {
+				if err := metadata.recordState(state, nil); err != nil {
 					return fmt.Errorf("%w: record state after deleting revision head: %w", errUnconfirmedHistoryMutation, err)
 				}
 			}
@@ -387,18 +384,13 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		return errors.New("release name differs from history")
 	}
 
-	snapshot := metadata
-	if update.readLive {
-		snapshot = nil
-	}
-
 	var (
 		head *storedObject
 		full helmrel.Accessor
 	)
 
 	backend, kubernetes := s.backend.(*kubeStorageBackend)
-	if entry := snapshot.entry(revision.Version); kubernetes && entry != nil && entry.head != nil {
+	if entry := metadata.entry(revision.Version); kubernetes && entry != nil && entry.head != nil {
 		switch {
 		case update.full != nil && entry.ordinaryObserved && !entry.ordinaryPayloadChanged && !entry.revision.Multipart:
 			head, full = entry.head, update.full
@@ -420,7 +412,7 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 			return ErrReleaseNotFound
 		}
 
-		obj, stored, err := backend.loadHistoryState(ctx, head, revision, snapshot)
+		obj, stored, err := backend.loadHistoryState(ctx, head, revision, metadata)
 		if err != nil {
 			return fmt.Errorf("read state before updating revision metadata: %w", err)
 		}
@@ -463,7 +455,7 @@ func (b *kubeStorageBackend) updateMultipartRevisionMetadata(ctx context.Context
 	}
 
 	if metadata != nil {
-		if err := metadata.recordState(next, stored, true); err != nil {
+		if err := metadata.recordState(next, stored); err != nil {
 			return fmt.Errorf("%w: record updated multipart state: %w", errUnconfirmedHistoryMutation, err)
 		}
 	}

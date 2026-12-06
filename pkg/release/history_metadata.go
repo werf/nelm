@@ -17,6 +17,7 @@ type historyMetadata struct {
 	entries         []*historyEntry
 	readOnly        bool
 	mutationChecked bool
+	stale           bool
 }
 
 type historyEntry struct {
@@ -35,7 +36,6 @@ type historyState struct {
 	object          *storedObject
 	decoded         *multipartState
 	pinnedForRescue bool
-	unresolvedHead  bool
 }
 
 func (m *historyMetadata) require(name string) error {
@@ -110,7 +110,7 @@ func newHistoryMetadata(name string, objects, orphans []*storedObject) (*history
 	}
 
 	for _, obj := range orphans {
-		if err := m.recordState(obj, nil, false); err != nil {
+		if err := m.recordState(obj, nil); err != nil {
 			return nil, fmt.Errorf("record orphan state %q: %w", obj.Key, err)
 		}
 	}
@@ -139,7 +139,7 @@ func (m *historyMetadata) objects() []*storedObject {
 func (m *historyMetadata) orphans() []*storedObject {
 	var orphans []*storedObject
 	for _, entry := range m.entries {
-		if entry.state == nil || entry.state.object.head != nil || entry.state.unresolvedHead {
+		if entry.state == nil || entry.state.object.head != nil {
 			continue
 		}
 
@@ -188,7 +188,7 @@ func (m *historyMetadata) revisionObjects(namespace string, version int) (*store
 	return entry.head, nil
 }
 
-func (m *historyMetadata) recordState(obj *storedObject, decoded *multipartState, unresolvedHead bool) error {
+func (m *historyMetadata) recordState(obj *storedObject, decoded *multipartState) error {
 	version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
 	if err != nil {
 		return fmt.Errorf("parse revision of state %q: %w", obj.Key, err)
@@ -197,7 +197,7 @@ func (m *historyMetadata) recordState(obj *storedObject, decoded *multipartState
 	entry := m.ensureEntry(version)
 	previous := entry.state
 
-	entry.state = &historyState{object: historyObjectMetadata(obj), decoded: decoded, unresolvedHead: unresolvedHead}
+	entry.state = &historyState{object: historyObjectMetadata(obj), decoded: decoded}
 	if previous != nil && previous.object.UID == obj.UID {
 		entry.state.pinnedForRescue = previous.pinnedForRescue
 		if decoded == nil && sameHistoryObject(previous.object, obj) {
@@ -205,7 +205,7 @@ func (m *historyMetadata) recordState(obj *storedObject, decoded *multipartState
 		}
 	}
 
-	if !unresolvedHead && entry.head != nil && linkedMultipartHead(entry.head, obj) {
+	if entry.head != nil && linkedMultipartHead(entry.head, obj) {
 		entry.state.object.head = entry.head
 	}
 
@@ -223,7 +223,7 @@ func (m *historyMetadata) recordRevision(head, state *storedObject) error {
 	}
 
 	if state != nil {
-		if err := m.recordState(state, nil, false); err != nil {
+		if err := m.recordState(state, nil); err != nil {
 			return fmt.Errorf("record state for revision %d: %w", revision.Version, err)
 		}
 	}
@@ -234,7 +234,7 @@ func (m *historyMetadata) recordRevision(head, state *storedObject) error {
 	obj := entry.head
 	if entry.state != nil {
 		entry.state.object.head = nil
-		if !entry.state.unresolvedHead && linkedMultipartHead(entry.head, entry.state.object) {
+		if linkedMultipartHead(entry.head, entry.state.object) {
 			entry.state.object.head = entry.head
 			obj = entry.state.object
 		}

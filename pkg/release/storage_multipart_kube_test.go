@@ -399,7 +399,7 @@ func TestMultipartDelayedPlaceholder(t *testing.T) {
 			require.NoError(t, s.backend.create(ctx, delayed))
 			h, err := BuildHistory(ctx, rel.Name, s.storage)
 			require.NoError(t, err)
-			require.Empty(t, h.Revisions())
+			require.Empty(t, historyRevisions(t, h))
 			_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 			require.NoError(t, err)
 			require.NoError(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)))

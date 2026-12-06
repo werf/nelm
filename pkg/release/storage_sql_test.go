@@ -200,7 +200,7 @@ func TestSQLStorageBackend_CreateLegacyWithoutAnnotations(t *testing.T) {
 	require.NoError(t, backend.create(context.Background(), obj))
 }
 
-func TestSQLHistoryStopsAfterUnconfirmedCommit(t *testing.T) {
+func TestSQLHistoryRefreshesAfterUnconfirmedCommit(t *testing.T) {
 	ctx := t.Context()
 	backend, mock := newTestSQLBackend(t)
 	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
@@ -218,8 +218,24 @@ func TestSQLHistoryStopsAfterUnconfirmedCommit(t *testing.T) {
 	err = history.CreateRelease(ctx, newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusPendingInstall))
 	require.ErrorIs(t, err, errUnconfirmedHistoryMutation)
 	require.ErrorIs(t, err, assert.AnError)
-	require.ErrorContains(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, "myrel", 2, helmreleasecommon.StatusPendingUpgrade)), "retry the command")
-	assert.Empty(t, history.Revisions())
+
+	listErr := errors.New("list unavailable")
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+		WithArgs("helm", testNamespace, "myrel").
+		WillReturnError(listErr)
+
+	_, err = history.Revisions(ctx)
+	require.ErrorIs(t, err, listErr)
+
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+		WithArgs("helm", testNamespace, "myrel").
+		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
+			AddRow(storageKey("myrel", 1), testNamespace, "myrel", 1, "pending-install", "helm", 100, 0))
+
+	revisions := historyRevisions(t, history)
+	require.Len(t, revisions, 1)
+	assert.Equal(t, 1, revisions[0].Version)
+	assert.Equal(t, revisions, historyRevisions(t, history), "refreshed metadata is cached again")
 }
 
 func TestSQLStorageBackend_CreateReusesHistory(t *testing.T) {

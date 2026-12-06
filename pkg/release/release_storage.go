@@ -504,7 +504,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 			metadata.deleteRevision(entry.version)
 
 			if entry.state != nil && entry.state.object.Labels[multipartGenerationLabel] != attempt {
-				if err := metadata.recordState(entry.state.object, nil, false); err != nil {
+				if err := metadata.recordState(entry.state.object, nil); err != nil {
 					return fmt.Errorf("%w: record state after discarding placeholder: %w", errUnconfirmedHistoryMutation, err)
 				}
 			}

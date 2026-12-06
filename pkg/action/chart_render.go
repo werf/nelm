@@ -289,7 +289,10 @@ func ChartRender(ctx context.Context, opts ChartRenderOptions) (*ChartRenderResu
 		}
 	}
 
-	revisions := history.Revisions()
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get release revisions: %w", err)
+	}
 
 	newRevision, deployType := resolveDeployState(revisions)
 

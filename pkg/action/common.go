@@ -336,11 +336,16 @@ var _ revisionLoader = (*release.History)(nil)
 
 type revisionLoader interface {
 	LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error)
-	Revisions() []release.Revision
+	Revisions(ctx context.Context) ([]release.Revision, error)
 }
 
 func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader, preloaded []helmrel.Accessor, opts previousReleaseOptions) ([]helmrel.Accessor, error) {
-	revisions := lo.Filter(history.Revisions(), func(r release.Revision, _ int) bool {
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get release revisions: %w", err)
+	}
+
+	revisions = lo.Filter(revisions, func(r release.Revision, _ int) bool {
 		status := helmreleasestatus.Status(r.Status)
 
 		return !r.PayloadAbsent && !r.Deleting && (status == helmreleasestatus.StatusDeployed || status.IsPending())

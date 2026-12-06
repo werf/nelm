@@ -134,3 +134,18 @@ func newTestReleaseAccessorForAction(name string, version int, status helmreleas
 
 	return acc, nil
 }
+
+func TestLoadDeployedAndPendingReleases_PropagatesRevisionsError(t *testing.T) {
+	ctx := context.Background()
+
+	storage := &fakeRevisionLoader{
+		revisionsErr: assert.AnError,
+		revisions: []release.Revision{
+			newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusDeployed),
+		},
+	}
+
+	_, err := loadDeployedAndPendingReleases(ctx, storage, nil, previousReleaseOptions{})
+	require.ErrorIs(t, err, assert.AnError)
+	assert.Empty(t, storage.gets)
+}

@@ -208,7 +208,11 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("check release history: %w", err)
 	}
 
-	revisions := history.Revisions()
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return fmt.Errorf("get release revisions: %w", err)
+	}
+
 	if len(revisions) == 0 {
 		return fmt.Errorf("not found release %q (namespace: %q)", releaseName, releaseNamespace)
 	}
@@ -246,7 +250,12 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("assemble previous release: %w", err)
 	}
 
-	deployedRevisions := release.DeployedRevisions(history.Revisions())
+	currentRevisions, err := history.Revisions(ctx)
+	if err != nil {
+		return fmt.Errorf("get release revisions: %w", err)
+	}
+
+	deployedRevisions := release.DeployedRevisions(currentRevisions)
 	lastRevision, _ := lo.Last(revisions)
 	lastDeployedRevision, lastDeployedFound := lo.Last(deployedRevisions)
 

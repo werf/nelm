@@ -264,7 +264,11 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("load release predecessors: %w", err)
 	}
 
-	revisions := history.Revisions()
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return fmt.Errorf("get release revisions: %w", err)
+	}
+
 	newRevision, deployType := resolveDeployState(revisions)
 	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
 	chartTreeOptions := chart.RenderChartOptions{

@@ -1119,6 +1119,7 @@ type fakeRevisionLoader struct {
 	gets           []int
 	prunedSet      map[int]bool
 	revisions      []release.Revision
+	revisionsErr   error
 	undecodableSet map[int]bool
 }
 
@@ -1140,8 +1141,12 @@ func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision release.
 	return &release.RevisionData{Revision: revision, Published: true, Loaded: opts, Resources: &release.RevisionResources{}, State: release.RevisionState{Status: helmreleasestatus.Status(revision.Status)}}, nil
 }
 
-func (l *fakeRevisionLoader) Revisions() []release.Revision {
-	return l.revisions
+func (l *fakeRevisionLoader) Revisions(ctx context.Context) ([]release.Revision, error) {
+	if l.revisionsErr != nil {
+		return nil, l.revisionsErr
+	}
+
+	return l.revisions, nil
 }
 
 func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namespace, name string, version int) (helmrelease.Accessor, error) {

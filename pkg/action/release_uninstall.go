@@ -260,7 +260,11 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return fmt.Errorf("check release history: %w", err)
 		}
 
-		revisions := history.Revisions()
+		revisions, err := history.Revisions(ctx)
+		if err != nil {
+			return fmt.Errorf("get release revisions: %w", err)
+		}
+
 		if len(revisions) == 0 {
 			if err := releaseStorage.FinalizeUninstall(ctx, releaseName); err != nil {
 				return fmt.Errorf("clean up release storage: %w", err)
@@ -280,7 +284,11 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return fmt.Errorf("get last release: %w", err)
 		}
 
-		revisions = history.Revisions()
+		revisions, err = history.Revisions(ctx)
+		if err != nil {
+			return fmt.Errorf("get release revisions: %w", err)
+		}
+
 		if !publishedFound {
 			for _, revision := range revisions {
 				if err := history.DeleteRelease(ctx, releaseName, revision.Version); err != nil {

@@ -107,7 +107,7 @@ func (s *ReleaseStorage) handleFailedHelmOperations(ctx context.Context, name st
 			continue
 		}
 
-		diagnostic, err := b.readHelmRollbackHead(ctx, head)
+		diagnostic, err := readHelmHeadDiagnostic(ctx, b, head)
 		if err != nil {
 			return result, fmt.Errorf("inspect rollback revision %d: %w", rollbackVersion, err)
 		}
@@ -174,7 +174,7 @@ func (b *kubeStorageBackend) discardHelmRollbackTail(ctx context.Context, metada
 		}
 
 		if sources[previous] == nil {
-			diagnostic, err := b.readHelmRollbackHead(ctx, head)
+			diagnostic, err := readHelmHeadDiagnostic(ctx, b, head)
 			if err != nil {
 				return fmt.Errorf("inspect interrupted rollback revision %d: %w", latest, err)
 			}
@@ -195,7 +195,7 @@ func (b *kubeStorageBackend) discardHelmRollbackTail(ctx context.Context, metada
 			metadata.deleteRevision(latest)
 
 			if state != nil {
-				if err := metadata.recordState(state, nil, false); err != nil {
+				if err := metadata.recordState(state, nil); err != nil {
 					return fmt.Errorf("%w: record state after deleting Helm rollback revision: %w", errUnconfirmedHistoryMutation, err)
 				}
 			}
@@ -220,19 +220,19 @@ func (d *helmHeadDiagnostic) isCopiedMultipartRollback(name, namespace string, v
 	return err == nil && origin.Attempt == "" && origin.Name == name && origin.Namespace == namespace && origin.Revision < version
 }
 
-func (b *kubeStorageBackend) readHelmRollbackHead(ctx context.Context, head *storedObject) (*helmHeadDiagnostic, error) {
+func readHelmHeadDiagnostic(ctx context.Context, b storageBackend, head *storedObject) (*helmHeadDiagnostic, error) {
 	body, err := b.get(ctx, head.Namespace, head.Key)
 	if err != nil {
-		return nil, fmt.Errorf("inspect Helm rollback head %q: %w", head.Key, err)
+		return nil, fmt.Errorf("inspect Helm head %q: %w", head.Key, err)
 	}
 
 	if !sameHistoryObject(body, head) {
-		return nil, fmt.Errorf("rollback head %q changed since the history was read; retry the command", head.Key)
+		return nil, fmt.Errorf("release head %q changed since the history was read; retry the command", head.Key)
 	}
 
 	var diagnostic helmHeadDiagnostic
 	if err := decodeReleaseBody(body.Body, &diagnostic); err != nil {
-		return nil, fmt.Errorf("inspect Helm rollback head %q: %w", head.Key, err)
+		return nil, fmt.Errorf("inspect Helm head %q: %w", head.Key, err)
 	}
 
 	return &diagnostic, nil

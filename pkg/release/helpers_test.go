@@ -711,14 +711,21 @@ type instrumentedBackend struct {
 	storageBackend
 
 	deleteErr    error
+	listErr      error
 	lists        int
 	writeCtxErrs []error
+	// writeErr is returned after the write is applied, like a lost response.
+	writeErr error
 }
 
 func (b *instrumentedBackend) create(ctx context.Context, obj *storedObject) error {
 	b.writeCtxErrs = append(b.writeCtxErrs, ctx.Err())
 
-	return b.storageBackend.create(ctx, obj)
+	if err := b.storageBackend.create(ctx, obj); err != nil {
+		return fmt.Errorf("create test storage object: %w", err)
+	}
+
+	return b.writeErr
 }
 
 func (b *instrumentedBackend) delete(ctx context.Context, namespace, key string) error {
@@ -726,11 +733,19 @@ func (b *instrumentedBackend) delete(ctx context.Context, namespace, key string)
 		return b.deleteErr
 	}
 
-	return b.storageBackend.delete(ctx, namespace, key)
+	if err := b.storageBackend.delete(ctx, namespace, key); err != nil {
+		return fmt.Errorf("delete test storage object: %w", err)
+	}
+
+	return b.writeErr
 }
 
 func (b *instrumentedBackend) listMetadata(ctx context.Context, namespace, name string, withAnnotations bool) ([]*storedObject, error) {
 	b.lists++
+
+	if b.listErr != nil {
+		return nil, b.listErr
+	}
 
 	return b.storageBackend.listMetadata(ctx, namespace, name, withAnnotations)
 }
@@ -738,7 +753,11 @@ func (b *instrumentedBackend) listMetadata(ctx context.Context, namespace, name 
 func (b *instrumentedBackend) update(ctx context.Context, obj *storedObject) error {
 	b.writeCtxErrs = append(b.writeCtxErrs, ctx.Err())
 
-	return b.storageBackend.update(ctx, obj)
+	if err := b.storageBackend.update(ctx, obj); err != nil {
+		return fmt.Errorf("update test storage object: %w", err)
+	}
+
+	return b.writeErr
 }
 
 func newTestHistoryOfRevisions(name string, revisions []Revision) *History {
@@ -1031,4 +1050,22 @@ func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespac
 	require.True(t, after.Multipart)
 	require.Equal(t, rel.Config, after.Config)
 	require.Equal(t, state.Description, after.State.Description)
+}
+
+func coldHistoryRevisions(t *testing.T, storage *ReleaseStorage, name string) []Revision {
+	t.Helper()
+
+	history, err := BuildHistory(t.Context(), name, storage)
+	require.NoError(t, err)
+
+	return historyRevisions(t, history)
+}
+
+func historyRevisions(t *testing.T, history *History) []Revision {
+	t.Helper()
+
+	revisions, err := history.Revisions(t.Context())
+	require.NoError(t, err)
+
+	return revisions
 }

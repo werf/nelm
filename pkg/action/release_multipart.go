@@ -23,7 +23,12 @@ type installPredecessorOptions struct {
 func loadInstallPredecessors(ctx context.Context, history *release.History, opts installPredecessorOptions) (helmrel.Accessor, helmrel.Accessor, error) {
 	var revisions []release.Revision
 	if opts.artifact || opts.autoRollback {
-		revisions = history.Revisions()
+		var err error
+
+		revisions, err = history.Revisions(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("get release revisions: %w", err)
+		}
 	}
 
 	groups := release.LoadRevisionOptions{Resources: opts.needDeployed, CompareDeployed: opts.compareConfig}
@@ -61,7 +66,12 @@ func loadInstallPredecessors(ctx context.Context, history *release.History, opts
 		return last, nil, nil
 	}
 
-	deployed, hasDeployed := lo.Last(release.DeployedRevisions(history.Revisions()))
+	revisions, err = history.Revisions(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get release revisions: %w", err)
+	}
+
+	deployed, hasDeployed := lo.Last(release.DeployedRevisions(revisions))
 	if !hasDeployed {
 		return last, nil, nil
 	}

@@ -189,7 +189,8 @@ func TestReleaseInstall_AutoRollbackRestoresPrunedMultipartRevision(t *testing.T
 	history, err := release.BuildHistory(ctx, name, store)
 	require.NoError(t, err)
 	require.NoError(t, history.CreateRelease(ctx, predecessor))
-	revisions := history.Revisions()
+	revisions, err := history.Revisions(ctx)
+	require.NoError(t, err)
 	require.Len(t, revisions, 1)
 	require.True(t, revisions[0].Multipart)
 

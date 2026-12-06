@@ -261,7 +261,7 @@ func TestMultipartOrphanCleanup(t *testing.T) {
 				history, err := BuildHistory(ctx, rls.Name, s.storage)
 				require.NoError(t, err)
 
-				revs := history.Revisions()
+				revs := historyRevisions(t, history)
 				require.Len(t, revs, 1)
 				assert.False(t, revs[0].Multipart)
 
@@ -501,7 +501,7 @@ func TestMultipartDeleteContinuesWhenFinalizerDelaysRemoval(t *testing.T) {
 
 				h, err := BuildHistory(ctx, rls.Name, s.storage)
 				require.NoError(t, err)
-				require.Len(t, h.Revisions(), 1)
+				require.Len(t, historyRevisions(t, h), 1)
 
 				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 				require.NoError(t, err)
@@ -509,7 +509,7 @@ func TestMultipartDeleteContinuesWhenFinalizerDelaysRemoval(t *testing.T) {
 				s.metadataClient.ClearActions()
 				require.NoError(t, h.DeleteRelease(ctx, rls.Name, 1))
 				assert.Zero(t, countActions(s.metadataClient.Actions(), "get"))
-				assert.Empty(t, h.Revisions())
+				assert.Empty(t, historyRevisions(t, h))
 
 				retained, err := s.backend.getObjectMetadata(ctx, testNamespace, targetName)
 				require.NoError(t, err)
@@ -783,15 +783,16 @@ func TestRevisionMetadataRejectsNamespaceMismatch(t *testing.T) {
 
 func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 	for _, test := range []struct {
-		name    string
-		release func(t *testing.T) *helmrelease.Release
-		admit   func(labels map[string]string)
+		name       string
+		release    func(t *testing.T) *helmrelease.Release
+		admit      func(labels map[string]string)
+		refreshErr string
 	}{
 		{name: "ordinary-version-removed", release: func(t *testing.T) *helmrelease.Release {
 			return newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
 		}, admit: func(labels map[string]string) {
 			delete(labels, storageLabelVersion)
-		}},
+		}, refreshErr: "inconsistent version label"},
 		{name: "ordinary-name-removed", release: func(t *testing.T) *helmrelease.Release {
 			return newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusSuperseded)
 		}, admit: func(labels map[string]string) {
@@ -813,7 +814,7 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 				history, err := BuildHistory(ctx, rel.Name, s.storage)
 				require.NoError(t, err)
 
-				before := history.Revisions()
+				before := historyRevisions(t, history)
 				require.Len(t, before, 1)
 
 				s.client.PrependReactor("update", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
@@ -827,7 +828,15 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 				err = history.UpdateReleaseState(ctx, before[0], RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{})
 
 				require.ErrorContains(t, err, "does not match updated revision")
-				assert.Equal(t, before, history.Revisions())
+
+				if test.refreshErr != "" {
+					_, err = history.Revisions(ctx)
+					require.ErrorContains(t, err, test.refreshErr)
+
+					return
+				}
+
+				assert.Equal(t, coldHistoryRevisions(t, s.storage, rel.Name), historyRevisions(t, history))
 			})
 		}
 	}

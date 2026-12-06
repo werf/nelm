@@ -144,7 +144,7 @@ func TestHistoryLastRevisionSeparatesNumberAndPayload(t *testing.T) {
 				}
 			}
 
-			revisions := history.Revisions()
+			revisions := historyRevisions(t, history)
 			require.Len(t, revisions, 2)
 			assert.Equal(t, 2, revisions[1].Version)
 			assert.True(t, revisions[1].PayloadAbsent)
@@ -264,7 +264,7 @@ func TestHistory_ReleaseLoadsBodyOnDemand(t *testing.T) {
 	history, err := BuildHistory(ctx, "myrelease", storage)
 	require.NoError(t, err)
 
-	revisions := history.Revisions()
+	revisions := historyRevisions(t, history)
 	require.Len(t, revisions, 2)
 	assert.Equal(t, 1, revisions[0].Version)
 	assert.Equal(t, 2, revisions[1].Version)
@@ -287,7 +287,7 @@ func TestHistoryLoadRevisionReturnsMetadataError(t *testing.T) {
 	obj.Labels[storageLabelVersion] = "2"
 	require.NoError(t, storage.backend.update(ctx, obj))
 
-	data, err := history.LoadRevision(ctx, history.Revisions()[0], LoadRevisionOptions{})
+	data, err := history.LoadRevision(ctx, historyRevisions(t, history)[0], LoadRevisionOptions{})
 	require.ErrorContains(t, err, "inconsistent version label")
 	assert.Nil(t, data)
 }
@@ -303,7 +303,7 @@ func TestHistory_RevisionsSnapshotSurvivesDelete(t *testing.T) {
 	history, err := BuildHistory(ctx, "myrelease", storage)
 	require.NoError(t, err)
 
-	revisions := history.Revisions()
+	revisions := historyRevisions(t, history)
 	require.Len(t, revisions, 2)
 
 	require.NoError(t, history.DeleteRelease(ctx, "myrelease", 1))
@@ -323,12 +323,12 @@ func TestHistory_RevisionsStayConsistentAfterMutations(t *testing.T) {
 
 	history, err := BuildHistory(ctx, "myrelease", storage)
 	require.NoError(t, err)
-	require.Len(t, history.Revisions(), 1)
+	require.Len(t, historyRevisions(t, history), 1)
 
 	newRel := newTestReleaseAccessor(t, "myrelease", 2, helmreleasecommon.StatusPendingUpgrade)
 	require.NoError(t, history.CreateRelease(ctx, newRel))
 
-	revisions := history.Revisions()
+	revisions := historyRevisions(t, history)
 	require.Len(t, revisions, 2)
 	assert.Equal(t, 2, revisions[1].Version)
 	assert.Equal(t, helmreleasecommon.StatusPendingUpgrade.String(), revisions[1].Status)
@@ -336,14 +336,14 @@ func TestHistory_RevisionsStayConsistentAfterMutations(t *testing.T) {
 	newRel.SetStatus(helmreleasecommon.StatusDeployed)
 	require.NoError(t, history.UpdateReleaseState(ctx, NewRevisionFromAccessor(newRel), RevisionState{Status: helmreleasecommon.StatusDeployed}, UpdateReleaseStateOptions{}))
 
-	revisions = history.Revisions()
+	revisions = historyRevisions(t, history)
 	require.Len(t, revisions, 2)
 	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), revisions[1].Status,
 		"UpdateReleaseState must refresh the cached revision status")
 
 	require.NoError(t, history.DeleteRelease(ctx, "myrelease", 1))
 
-	revisions = history.Revisions()
+	revisions = historyRevisions(t, history)
 	require.Len(t, revisions, 1)
 	assert.Equal(t, 2, revisions[0].Version)
 }
@@ -383,10 +383,10 @@ func TestHistoryReusesRevisionMetadataAcrossCreate(t *testing.T) {
 			require.NoError(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, name, 2, helmreleasecommon.StatusPendingUpgrade)))
 			assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"), "one list per owner without pruning")
 
-			v2 := h.Revisions()[1]
+			v2 := historyRevisions(t, h)[1]
 			require.NoError(t, h.UpdateReleaseState(ctx, v2, RevisionState{Status: helmreleasecommon.StatusDeployed}, UpdateReleaseStateOptions{}))
 			require.NoError(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingUpgrade)))
-			revisions := h.Revisions()
+			revisions := historyRevisions(t, h)
 			require.Len(t, revisions, 2)
 			assert.Equal(t, []int{2, 3}, []int{revisions[0].Version, revisions[1].Version})
 			assert.Equal(t, 3, countActions(s.metadataClient.Actions(), "list"), "the only additional list is for objects of the pruned revision")
@@ -424,7 +424,7 @@ func TestHistoryPruningStopsWhenRevisionIsReplaced(t *testing.T) {
 			assert.Equal(t, 3, countActions(s.metadataClient.Actions(), "list"), "one inventory for both pruning candidates")
 			assert.Zero(t, countActions(s.client.Actions(), "create"))
 
-			revisions := h.Revisions()
+			revisions := historyRevisions(t, h)
 			require.Len(t, revisions, 2)
 			assert.Equal(t, []int{2, 3}, []int{revisions[0].Version, revisions[1].Version})
 
@@ -434,11 +434,17 @@ func TestHistoryPruningStopsWhenRevisionIsReplaced(t *testing.T) {
 
 			_, err = s.backend.getObjectMetadata(ctx, testNamespace, storageKey(name, 3))
 			require.NoError(t, err)
+
+			s.metadataClient.ClearActions()
+			require.NoError(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, name, 4, helmreleasecommon.StatusPendingUpgrade)), "the retry prunes by reread heads")
+			revisions = historyRevisions(t, h)
+			assert.Equal(t, 4, revisions[len(revisions)-1].Version)
+			assert.Equal(t, coldHistoryRevisions(t, s.storage, name), revisions)
 		})
 	}
 }
 
-func TestHistoryStopsCreateAfterUnconfirmedMultipartHead(t *testing.T) {
+func TestHistoryRefreshesAfterUnconfirmedMultipartHead(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -455,14 +461,13 @@ func TestHistoryStopsCreateAfterUnconfirmedMultipartHead(t *testing.T) {
 				return false, nil, nil
 			})
 			require.ErrorContains(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)), "finalize multipart release")
-			assert.Empty(t, h.Revisions())
 			s.client.ClearActions()
 			s.metadataClient.ClearActions()
 
 			rollback := newTestReleaseAccessor(t, rel.Name, 2, helmreleasecommon.StatusPendingRollback)
-			require.ErrorContains(t, h.CreateRelease(ctx, rollback), "retry the command")
-			assert.Empty(t, s.client.Actions())
-			assert.Empty(t, s.metadataClient.Actions())
+			require.NoError(t, h.CreateRelease(ctx, rollback))
+			assert.NotZero(t, countActions(s.metadataClient.Actions(), "list"), "the next create rereads history")
+			assert.Equal(t, coldHistoryRevisions(t, s.storage, rel.Name), historyRevisions(t, h))
 			obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
 			require.NoError(t, err)
 			_, err = s.backend.loadMultipartData(ctx, obj, state, LoadRevisionOptions{Resources: true, Archive: true, Config: true, Defaults: true})
@@ -488,7 +493,7 @@ func TestHistoryMultipartStatusPreservesObservedHeadMetadata(t *testing.T) {
 			history, err := BuildHistory(ctx, rel.Name, s.storage)
 			require.NoError(t, err)
 
-			revision := history.Revisions()[0]
+			revision := historyRevisions(t, history)[0]
 			_, err = history.LoadRevision(ctx, revision, LoadRevisionOptions{})
 			require.NoError(t, err)
 			s.client.ClearActions()
@@ -539,26 +544,17 @@ func TestHistoryRecordsPartialMultipartCreateAfterPruning(t *testing.T) {
 				})
 
 				err = history.CreateRelease(ctx, multipartTestAccessor(t, rel))
-				assert.Nil(t, history.snapshot.entry(1), "confirmed pruning survives a later error")
-				entry := history.snapshot.entry(2)
-				require.NotNil(t, entry)
-				require.NotNil(t, entry.state)
-				require.NotNil(t, entry.state.decoded)
+				_, pruneErr := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rel.Name, 1))
+				require.ErrorIs(t, pruneErr, ErrReleaseNotFound, "confirmed pruning survives a later error")
 
 				if committed {
 					require.NoError(t, err)
-					require.Len(t, history.Revisions(), 1)
-					assert.False(t, entry.state.unresolvedHead)
+					require.Len(t, historyRevisions(t, history), 1)
 				} else {
 					require.ErrorContains(t, err, "finalize multipart release")
-					assert.Empty(t, history.Revisions())
-					assert.True(t, entry.state.unresolvedHead)
-					assert.Empty(t, history.snapshot.orphans())
-					s.client.ClearActions()
-					s.metadataClient.ClearActions()
-					require.ErrorContains(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, rel.Name, 3, helmreleasecommon.StatusPendingRollback)), "retry the command")
-					assert.Empty(t, s.client.Actions())
-					assert.Empty(t, s.metadataClient.Actions())
+					assert.Equal(t, coldHistoryRevisions(t, s.storage, rel.Name), historyRevisions(t, history))
+					require.NoError(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, rel.Name, 3, helmreleasecommon.StatusPendingRollback)))
+					assert.Equal(t, coldHistoryRevisions(t, s.storage, rel.Name), historyRevisions(t, history))
 				}
 			})
 		}
@@ -587,7 +583,7 @@ func TestHistoryCreateChecksOccupiedDestinationBeforePruning(t *testing.T) {
 	assert.Zero(t, countActions(s.metadataClient.Actions(), "list"))
 }
 
-func TestHistoryStopsCreateAfterPartialMultipartStateUpdate(t *testing.T) {
+func TestHistoryRefreshesAfterPartialMultipartStateUpdate(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rel := multipartTestRelease(t, 1)
@@ -604,14 +600,13 @@ func TestHistoryStopsCreateAfterPartialMultipartStateUpdate(t *testing.T) {
 		return false, nil, nil
 	})
 
-	revision := h.Revisions()[0]
+	revision := historyRevisions(t, h)[0]
 	require.ErrorContains(t, h.UpdateReleaseState(ctx, revision, RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{}), "Helm projection is incomplete")
-	s.client.ClearActions()
 	s.metadataClient.ClearActions()
 
-	require.ErrorContains(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, rel.Name, 2, helmreleasecommon.StatusPendingRollback)), "retry the command")
-	assert.Empty(t, s.client.Actions())
-	assert.Empty(t, s.metadataClient.Actions())
+	require.NoError(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, rel.Name, 2, helmreleasecommon.StatusPendingRollback)))
+	assert.NotZero(t, countActions(s.metadataClient.Actions(), "list"), "the next create rereads history")
+	assert.Equal(t, coldHistoryRevisions(t, s.storage, rel.Name), historyRevisions(t, h))
 }
 
 func TestHistoryRejectsMultipartProjectionWithoutStateLink(t *testing.T) {
@@ -633,7 +628,7 @@ func TestHistoryRejectsMultipartProjectionWithoutStateLink(t *testing.T) {
 		return false, nil, nil
 	})
 	require.ErrorContains(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)), "not linked to its state")
-	assert.Empty(t, h.Revisions())
+	assert.Equal(t, coldHistoryRevisions(t, s.storage, rel.Name), historyRevisions(t, h))
 
 	_, _, err = s.backend.readMultipartState(ctx, revisionFromRelease(rel))
 	require.NoError(t, err)
@@ -648,7 +643,7 @@ func TestRevisionSnapshotBelongsToOneHistory(t *testing.T) {
 
 	h, err := BuildHistory(ctx, name, s.storage)
 	require.NoError(t, err)
-	require.Len(t, h.Revisions(), 1)
+	require.Len(t, historyRevisions(t, h), 1)
 
 	nextCommand := newReleaseStorage(testNamespace, s.backend, 0)
 	require.NoError(t, createTestRevision(ctx, t, nextCommand, newTestReleaseAccessor(t, name, 2, helmreleasecommon.StatusPendingUpgrade)))
@@ -656,12 +651,12 @@ func TestRevisionSnapshotBelongsToOneHistory(t *testing.T) {
 
 	s.metadataClient.ClearActions()
 
-	require.Len(t, h.Revisions(), 1)
+	require.Len(t, historyRevisions(t, h), 1)
 	assert.Zero(t, countActions(s.metadataClient.Actions(), "list"))
 
 	later, err := BuildHistory(ctx, name, s.storage)
 	require.NoError(t, err)
-	require.Len(t, later.Revisions(), 2)
+	require.Len(t, historyRevisions(t, later), 2)
 	assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"))
 
 	revisions, err := s.storage.Revisions(ctx, otherName)
@@ -715,8 +710,8 @@ func TestHistoryRejectsInvalidRevisionBeforePruning(t *testing.T) {
 	require.ErrorContains(t, err, "positive revision")
 	assert.Empty(t, s.client.Actions())
 	assert.Empty(t, s.metadataClient.Actions())
-	require.Len(t, h.Revisions(), 1)
-	assert.Equal(t, 1, h.Revisions()[0].Version)
+	require.Len(t, historyRevisions(t, h), 1)
+	assert.Equal(t, 1, historyRevisions(t, h)[0].Version)
 }
 
 func TestMemoryHistoryReusesSnapshotAcrossMutations(t *testing.T) {
@@ -728,7 +723,7 @@ func TestMemoryHistoryReusesSnapshotAcrossMutations(t *testing.T) {
 	storage := newReleaseStorage(testNamespace, backend, 2)
 	history, err := BuildHistory(ctx, name, storage)
 	require.NoError(t, err)
-	require.Empty(t, history.Revisions())
+	require.Empty(t, historyRevisions(t, history))
 	_, err = history.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 	require.NoError(t, err)
 
@@ -739,12 +734,12 @@ func TestMemoryHistoryReusesSnapshotAcrossMutations(t *testing.T) {
 	latest, err := history.Release(ctx, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 3, latest.Version())
-	require.Len(t, history.Revisions(), 2)
-	assert.Equal(t, 2, history.Revisions()[0].Version)
-	require.NoError(t, history.UpdateReleaseState(ctx, history.Revisions()[1], RevisionState{Status: helmreleasecommon.StatusDeployed}, UpdateReleaseStateOptions{}))
-	assert.Equal(t, "deployed", history.Revisions()[1].Status)
+	require.Len(t, historyRevisions(t, history), 2)
+	assert.Equal(t, 2, historyRevisions(t, history)[0].Version)
+	require.NoError(t, history.UpdateReleaseState(ctx, historyRevisions(t, history)[1], RevisionState{Status: helmreleasecommon.StatusDeployed}, UpdateReleaseStateOptions{}))
+	assert.Equal(t, "deployed", historyRevisions(t, history)[1].Status)
 	require.NoError(t, history.DeleteRelease(ctx, name, 2))
-	require.Len(t, history.Revisions(), 1)
+	require.Len(t, historyRevisions(t, history), 1)
 	assert.Equal(t, 1, backend.lists)
 }
 
@@ -759,36 +754,68 @@ func TestMemoryHistoryStatusPreservesCurrentPayload(t *testing.T) {
 
 	rel.Manifest = "changed"
 	require.NoError(t, writeTestOrdinaryRelease(ctx, t, storage, rel))
-	require.NoError(t, history.UpdateReleaseState(ctx, history.Revisions()[0], RevisionState{Status: helmreleasecommon.StatusSuperseded}, UpdateReleaseStateOptions{FullRelease: initial}))
+	require.NoError(t, history.UpdateReleaseState(ctx, historyRevisions(t, history)[0], RevisionState{Status: helmreleasecommon.StatusSuperseded}, UpdateReleaseStateOptions{FullRelease: initial}))
 	stored, err := history.Release(ctx, 1)
 	require.NoError(t, err)
 	assert.Equal(t, "changed", stored.Manifest())
 }
 
 func TestHistoryPruningKeepsLastDeployedWithUnpublishedTail(t *testing.T) {
-	ctx := logboek.NewContext(t.Context(), logboek.NewLogger(io.Discard, io.Discard))
-	s := newTestMultipartStorage(t, kubeStorageKindSecret)
-	rel := multipartTestRelease(t, 1)
-	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-	head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
-	require.NoError(t, err)
-	stub, err := decodeStoredObject(head)
-	require.NoError(t, err)
+	for _, interrupted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("interrupted=%t", interrupted), func(t *testing.T) {
+			ctx := logboek.NewContext(t.Context(), logboek.NewLogger(io.Discard, io.Discard))
+			s := newTestMultipartStorage(t, kubeStorageKindSecret)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+			require.NoError(t, err)
+			stub, err := decodeStoredObject(head)
+			require.NoError(t, err)
 
-	stub.Version = 2
-	require.NoError(t, s.backend.create(ctx, newTestStoredObject(t, stub)))
+			stub.Version = 2
+			require.NoError(t, s.backend.create(ctx, newTestStoredObject(t, stub)))
 
-	s.storage.historyLimit = 2
-	history, err := BuildHistory(ctx, rel.Name, s.storage)
-	require.NoError(t, err)
-	_, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
-	require.NoError(t, err)
-	require.True(t, found)
-	require.True(t, history.Revisions()[1].PayloadAbsent)
-	require.NoError(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, rel.Name, 3, helmreleasecommon.StatusPendingUpgrade)))
-	require.Len(t, history.Revisions(), 2)
-	assert.Equal(t, 1, history.Revisions()[0].Version)
-	assert.Equal(t, 3, history.Revisions()[1].Version)
+			s.storage.historyLimit = 2
+			history, err := BuildHistory(ctx, rel.Name, s.storage)
+			require.NoError(t, err)
+			_, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
+			require.NoError(t, err)
+			require.True(t, found)
+			require.True(t, historyRevisions(t, history)[1].PayloadAbsent)
+
+			next := newTestReleaseAccessor(t, rel.Name, 3, helmreleasecommon.StatusPendingUpgrade)
+			if interrupted {
+				failed := false
+				s.metadataClient.PrependReactor("get", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if !failed && action.(k8stesting.GetAction).GetName() == storageKey(rel.Name, 3) {
+						failed = true
+
+						return true, nil, apierrors.NewTooManyRequests("retry metadata read", 1)
+					}
+
+					return false, nil, nil
+				})
+				require.Error(t, history.CreateRelease(ctx, next))
+				require.True(t, failed)
+
+				stubHead, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 2))
+				require.NoError(t, err)
+
+				stubHead.Labels["edited"] = "true"
+				require.NoError(t, s.backend.update(ctx, stubHead))
+
+				revisions := historyRevisions(t, history)
+				require.Len(t, revisions, 2)
+				require.True(t, revisions[1].PayloadAbsent, "refreshed metadata keeps the observed missing payload")
+			}
+
+			require.NoError(t, history.CreateRelease(ctx, next))
+			revisions := historyRevisions(t, history)
+			require.Len(t, revisions, 2)
+			assert.Equal(t, 1, revisions[0].Version)
+			assert.Equal(t, 3, revisions[1].Version)
+		})
+	}
 }
 
 func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
@@ -935,7 +962,7 @@ func TestHistoryReadsMultipartStateOncePerUpgrade(t *testing.T) {
 			history, err := BuildHistory(ctx, rel.Name, s.storage)
 			require.NoError(t, err)
 
-			revisions := history.Revisions()
+			revisions := historyRevisions(t, history)
 			require.Len(t, revisions, 1)
 			s.client.ClearActions()
 
@@ -957,7 +984,7 @@ func TestHistoryReadsMultipartStateOncePerUpgrade(t *testing.T) {
 			assert.Equal(t, 1, stateReads)
 			s.client.ClearActions()
 			require.NoError(t, history.UpdateReleaseState(ctx, revision, state, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
-			assert.Equal(t, state.Status.String(), history.Revisions()[0].Status)
+			assert.Equal(t, state.Status.String(), historyRevisions(t, history)[0].Status)
 
 			for _, action := range s.client.Actions() {
 				if get, ok := action.(k8stesting.GetAction); ok {
@@ -991,8 +1018,8 @@ func TestMultipartUpgradeOnlyReadsPredecessorData(t *testing.T) {
 			require.NotNil(t, data.Resources)
 			assert.Equal(t, rel.Config, data.Config)
 			require.NoError(t, history.CreateRelease(ctx, multipartTestAccessor(t, multipartTestRelease(t, 2))))
-			require.NoError(t, history.UpdateReleaseState(ctx, history.Revisions()[0], RevisionState{Status: helmreleasecommon.StatusSuperseded}, UpdateReleaseStateOptions{}))
-			require.NoError(t, history.UpdateReleaseState(ctx, history.Revisions()[1], RevisionState{Status: helmreleasecommon.StatusDeployed}, UpdateReleaseStateOptions{}))
+			require.NoError(t, history.UpdateReleaseState(ctx, historyRevisions(t, history)[0], RevisionState{Status: helmreleasecommon.StatusSuperseded}, UpdateReleaseStateOptions{}))
+			require.NoError(t, history.UpdateReleaseState(ctx, historyRevisions(t, history)[1], RevisionState{Status: helmreleasecommon.StatusDeployed}, UpdateReleaseStateOptions{}))
 
 			assert.Zero(t, countActions(s.metadataClient.Actions(), "get"))
 
@@ -1027,7 +1054,7 @@ func TestNonMutatingHistoryStillReadsLiveMultipartHead(t *testing.T) {
 
 			s.metadataClient.ClearActions()
 
-			_, err = history.LoadRevision(ctx, history.Revisions()[0], LoadRevisionOptions{})
+			_, err = history.LoadRevision(ctx, historyRevisions(t, history)[0], LoadRevisionOptions{})
 			require.NoError(t, err)
 			assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "get"))
 		})
@@ -1044,7 +1071,7 @@ func TestHistoryDoesNotReuseHeadAfterDeletionReadbackError(t *testing.T) {
 	_, err = history.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 	require.NoError(t, err)
 
-	revision := history.Revisions()[0]
+	revision := historyRevisions(t, history)[0]
 	_, err = history.LoadRevision(ctx, revision, LoadRevisionOptions{})
 	require.NoError(t, err)
 
@@ -1093,7 +1120,7 @@ func TestMultipartHistoryKeepsCreatedRevisionIdentity(t *testing.T) {
 	history, err := BuildHistory(ctx, rls.Name, s.storage)
 	require.NoError(t, err)
 	require.NoError(t, history.CreateRelease(ctx, multipartTestAccessor(t, rls)))
-	revisions := history.Revisions()
+	revisions := historyRevisions(t, history)
 	require.Len(t, revisions, 1)
 	assert.True(t, revisions[0].Multipart)
 }
@@ -1107,7 +1134,7 @@ func TestOrdinaryHistoryDoesNotReusePayloadRewrittenOnUpdate(t *testing.T) {
 	history, err := BuildHistory(ctx, rel.Name, s.storage)
 	require.NoError(t, err)
 	require.NoError(t, history.CreateRelease(ctx, full))
-	revision := history.Revisions()[0]
+	revision := historyRevisions(t, history)[0]
 
 	s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 		object := action.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap)
@@ -1133,4 +1160,65 @@ func TestOrdinaryHistoryDoesNotReusePayloadRewrittenOnUpdate(t *testing.T) {
 	stored, err := getTestRelease(ctx, s.storage, rel.Name, 1)
 	require.NoError(t, err)
 	assert.Equal(t, "server rewrite", stored.Manifest())
+}
+
+func TestHistoryRefreshesMetadataAfterMutationError(t *testing.T) {
+	const name = "app"
+
+	for _, test := range []struct {
+		name   string
+		mutate func(ctx context.Context, h *History) error
+		want   map[int]string
+	}{
+		{
+			name: "create",
+			mutate: func(ctx context.Context, h *History) error {
+				return h.CreateRelease(ctx, newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingUpgrade))
+			},
+			want: map[int]string{1: "superseded", 2: "deployed", 3: "pending-upgrade"},
+		},
+		{
+			name: "update",
+			mutate: func(ctx context.Context, h *History) error {
+				return h.UpdateReleaseState(ctx, Revision{Name: name, Namespace: testNamespace, Version: 2}, RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{})
+			},
+			want: map[int]string{1: "superseded", 2: "failed"},
+		},
+		{
+			name:   "delete",
+			mutate: func(ctx context.Context, h *History) error { return h.DeleteRelease(ctx, name, 1) },
+			want:   map[int]string{2: "deployed"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			backend := &instrumentedBackend{storageBackend: newMemoryStorageBackend()}
+			require.NoError(t, backend.create(ctx, newTestStoredObject(t, newTestReleaseWithStatus(name, 1, helmreleasecommon.StatusSuperseded))))
+			require.NoError(t, backend.create(ctx, newTestStoredObject(t, newTestReleaseWithStatus(name, 2, helmreleasecommon.StatusDeployed))))
+
+			h, err := BuildHistory(ctx, name, newReleaseStorage(testNamespace, backend, 0))
+			require.NoError(t, err)
+
+			backend.writeErr = errors.New("write response lost")
+			require.ErrorIs(t, test.mutate(ctx, h), backend.writeErr)
+			backend.writeErr = nil
+			assert.Equal(t, 1, backend.lists, "the failed write itself does not reread history")
+
+			backend.listErr = errors.New("list unavailable")
+			_, err = h.Revisions(ctx)
+			require.ErrorIs(t, err, backend.listErr)
+			backend.listErr = nil
+
+			got := map[int]string{}
+			for _, revision := range historyRevisions(t, h) {
+				got[revision.Version] = revision.Status
+			}
+
+			assert.Equal(t, test.want, got)
+			assert.Equal(t, 3, backend.lists)
+
+			historyRevisions(t, h)
+			assert.Equal(t, 3, backend.lists, "refreshed metadata is cached again")
+		})
+	}
 }

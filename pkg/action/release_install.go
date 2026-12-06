@@ -436,7 +436,11 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		return nil, fmt.Errorf("load release predecessors: %w", err)
 	}
 
-	revisions := history.Revisions()
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get release revisions: %w", err)
+	}
+
 	newRevision, deployType := resolveDeployState(revisions)
 
 	// Like release rollback, auto-rollback uses the caller's options, without the ones from the
