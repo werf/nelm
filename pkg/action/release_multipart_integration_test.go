@@ -466,7 +466,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				prev, err := release.ReleaserToV1Release(original.Releaser())
 				require.NoError(t, err)
 
-				history, err := release.BuildHistory(ctx, "probe", store)
+				history, err := release.BuildHistory(ctx, "probe", store, release.BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 
 				for i, status := range []helmreleasecommon.Status{helmreleasecommon.StatusPendingUpgrade, helmreleasecommon.StatusDeployed, helmreleasecommon.StatusFailed} {
@@ -481,7 +481,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 						<-events
 					}
 
-					history, err := release.BuildHistory(ctx, "probe", store)
+					history, err := release.BuildHistory(ctx, "probe", store, release.BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 					require.NoError(t, err)
 					last, deployed, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{compareConfig: true, needDeployed: !autoRollback, autoRollback: autoRollback})
 					require.NoError(t, err)

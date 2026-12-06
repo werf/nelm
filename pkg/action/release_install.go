@@ -422,13 +422,9 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 	log.Default.Debug(ctx, "Build release history")
 
-	history, err := release.BuildHistory(ctx, releaseName, releaseStorage)
+	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("build release history: %w", err)
-	}
-
-	if _, err := history.HandleFailedHelmOperations(ctx, release.HandleFailedHelmOperationsOptions{}); err != nil {
-		return nil, fmt.Errorf("check release history: %w", err)
 	}
 
 	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{compareConfig: true, autoRollback: opts.AutoRollback, needDeployed: !usePlan})

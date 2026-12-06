@@ -9,11 +9,10 @@ import (
 )
 
 type historyMetadata struct {
-	name            string
-	entries         []*historyEntry
-	readOnly        bool
-	mutationChecked bool
-	stale           bool
+	name     string
+	entries  []*historyEntry
+	readOnly bool
+	stale    bool
 }
 
 type historyEntry struct {

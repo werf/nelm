@@ -56,7 +56,7 @@ func TestRollbackWithUnavailablePredecessorArchive(t *testing.T) {
 	rel.Config = map[string]any{"large": base64.StdEncoding.EncodeToString(noise), "exact": exact}
 	rel.Chart.Values = map[string]any{"exact": exact}
 
-	history, err := release.BuildHistory(ctx, name, store)
+	history, err := release.BuildHistory(ctx, name, store, release.BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	require.NoError(t, history.CreateRelease(ctx, acc))
 
@@ -113,7 +113,7 @@ func TestMultipartRescueRollbackReadsSourceGroupsOnce(t *testing.T) {
 			rel.Config = map[string]any{"large": base64.StdEncoding.EncodeToString(noise), "exact": exact}
 			rel.Chart.Values = map[string]any{"exact": exact}
 
-			history, err := release.BuildHistory(ctx, name, store)
+			history, err := release.BuildHistory(ctx, name, store, release.BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 			require.NoError(t, history.CreateRelease(ctx, acc))
 			_, err = history.HandleFailedHelmOperations(ctx, release.HandleFailedHelmOperationsOptions{ReadOnly: true})
@@ -186,7 +186,7 @@ func TestReleaseInstall_AutoRollbackRestoresPrunedMultipartRevision(t *testing.T
 		Manifest: manifest,
 	})
 	require.NoError(t, err)
-	history, err := release.BuildHistory(ctx, name, store)
+	history, err := release.BuildHistory(ctx, name, store, release.BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	require.NoError(t, history.CreateRelease(ctx, predecessor))
 	revisions, err := history.Revisions(ctx)

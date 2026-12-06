@@ -63,7 +63,6 @@ func (h *History) HandleFailedHelmOperations(ctx context.Context, opts HandleFai
 	}
 
 	h.snapshot.pinRescue(result.rescueState)
-	h.snapshot.mutationChecked = !opts.ReadOnly
 
 	return result.recoverySource, nil
 }
@@ -282,9 +281,21 @@ type HandleFailedHelmOperationsOptions struct {
 	RollbackRevision int
 }
 
-func BuildHistory(ctx context.Context, releaseName string, storage *ReleaseStorage) (*History, error) {
+type BuildHistoryOptions struct {
+	HandleFailedHelmOperationsOptions
+
+	// Skip recovery when the caller needs the unmodified snapshot or the rollback source
+	// returned by HandleFailedHelmOperations.
+	SkipHandleFailedHelmOperations bool
+}
+
+func BuildHistory(ctx context.Context, releaseName string, storage *ReleaseStorage, opts BuildHistoryOptions) (*History, error) {
 	h := &History{releaseName: releaseName, storage: storage}
-	if err := h.loadSnapshot(ctx); err != nil {
+	if !opts.SkipHandleFailedHelmOperations {
+		if _, err := h.HandleFailedHelmOperations(ctx, opts.HandleFailedHelmOperationsOptions); err != nil {
+			return nil, fmt.Errorf("build history for release %q: %w", releaseName, err)
+		}
+	} else if err := h.loadSnapshot(ctx); err != nil {
 		return nil, fmt.Errorf("build history for release %q: %w", releaseName, err)
 	}
 

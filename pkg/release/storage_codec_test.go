@@ -192,7 +192,7 @@ func TestOrdinaryStorageReadsExactNumbers(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, rls.Config, ordinary.Config())
 
-			history, err := BuildHistory(ctx, rls.Name, s.storage)
+			history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 			fromHistory, err := history.Release(ctx, rls.Version)
 			require.NoError(t, err)

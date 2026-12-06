@@ -258,7 +258,7 @@ func TestMultipartOrphanCleanup(t *testing.T) {
 				replacement.UID, replacement.ResourceVersion = head.UID, head.ResourceVersion
 				replacement.Labels["werf.io/nelm-storage-state-uid"] = "different"
 				require.NoError(t, s.backend.update(ctx, replacement))
-				history, err := BuildHistory(ctx, rls.Name, s.storage)
+				history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 
 				revs := historyRevisions(t, history)
@@ -499,7 +499,7 @@ func TestMultipartDeleteContinuesWhenFinalizerDelaysRemoval(t *testing.T) {
 				})
 				require.NoError(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "new"}))
 
-				h, err := BuildHistory(ctx, rls.Name, s.storage)
+				h, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 				require.Len(t, historyRevisions(t, h), 1)
 
@@ -811,7 +811,7 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 				rel := test.release(t)
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
-				history, err := BuildHistory(ctx, rel.Name, s.storage)
+				history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 
 				before := historyRevisions(t, history)

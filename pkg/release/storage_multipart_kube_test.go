@@ -396,7 +396,7 @@ func TestMultipartDelayedPlaceholder(t *testing.T) {
 			s.client.ReactionChain = s.client.ReactionChain[1:]
 			require.NoError(t, s.storage.FinalizeUninstall(ctx, rel.Name))
 			require.NoError(t, s.backend.create(ctx, delayed))
-			h, err := BuildHistory(ctx, rel.Name, s.storage)
+			h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 			require.Empty(t, historyRevisions(t, h))
 			_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})

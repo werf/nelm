@@ -198,7 +198,9 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Build release history")
 
-	history, err := release.BuildHistory(ctx, releaseName, releaseStorage)
+	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{
+		SkipHandleFailedHelmOperations: true,
+	})
 	if err != nil {
 		return fmt.Errorf("build release history: %w", err)
 	}

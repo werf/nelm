@@ -34,7 +34,7 @@ func TestDeleteRelease_ErrorIncludesNameAndRevision(t *testing.T) {
 	backend := &instrumentedBackend{storageBackend: newMemoryStorageBackend(), deleteErr: errors.New("kube delete failed")}
 	require.NoError(t, backend.create(ctx, newTestStoredObject(t, newTestReleaseWithStatus("myrelease", 3, helmreleasecommon.StatusDeployed))))
 
-	history, err := BuildHistory(ctx, "myrelease", newReleaseStorage(testNamespace, backend, 0))
+	history, err := BuildHistory(ctx, "myrelease", newReleaseStorage(testNamespace, backend, 0), BuildHistoryOptions{})
 	require.NoError(t, err)
 
 	delErr := history.DeleteRelease(ctx, "myrelease", 3)
@@ -52,9 +52,7 @@ func TestHistoryAllowsExternalSuccessAfterFailedMultipart(t *testing.T) {
 	head := newTestStoredObject(t, newTestReleaseWithStatus(source.Name, 2, helmreleasecommon.StatusDeployed))
 	head.Annotations = nil
 	require.NoError(t, s.backend.create(ctx, head))
-	history, err := BuildHistory(ctx, source.Name, s.storage)
-	require.NoError(t, err)
-	_, err = history.HandleFailedHelmOperations(context.Background(), HandleFailedHelmOperationsOptions{})
+	_, err := BuildHistory(ctx, source.Name, s.storage, BuildHistoryOptions{})
 	require.NoError(t, err)
 }
 
@@ -70,7 +68,7 @@ func TestHistoryLastRevisionDoesNotSkipCorruption(t *testing.T) {
 
 	part := multipartPartName(state, "archive", state.Groups["archive"].Generation, 0)
 	require.NoError(t, s.client.Tracker().Delete(s.backend.gvr(), testNamespace, part))
-	history, err := BuildHistory(ctx, rls.Name, s.storage)
+	history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
 	require.NoError(t, err)
@@ -104,7 +102,7 @@ func TestHistoryLastRevisionIgnoresOrphanReservation(t *testing.T) {
 		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, key, assert.AnError)
 	})
 	require.Error(t, deleteTestRevision(ctx, t, s.storage, rls.Name, 2))
-	history, err := BuildHistory(ctx, rls.Name, s.storage)
+	history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
 	require.NoError(t, err)
@@ -122,7 +120,7 @@ func TestHistoryLastRevisionSeparatesNumberAndPayload(t *testing.T) {
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			putTestCopiedMultipartHead(t, s, rls.Name, 1, 2)
 			s.client.ClearActions()
-			history, err := BuildHistory(ctx, rls.Name, s.storage)
+			history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 			assert.Empty(t, s.client.Actions())
 
@@ -191,11 +189,11 @@ func TestHistoryPersistedSnapshot(t *testing.T) {
 		rel.Hooks = []*helmrelease.Hook{}
 		rel.Info.Resources = map[string][]runtime.Object{}
 
-		h, err := BuildHistory(ctx, rel.Name, storage)
+		h, err := BuildHistory(ctx, rel.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 		require.NoError(t, err)
 		require.NoError(t, h.CreateRelease(ctx, multipartTestAccessor(t, rel)))
 
-		cold, err := BuildHistory(ctx, rel.Name, newReleaseStorage(storage.namespace, storage.backend, storage.historyLimit))
+		cold, err := BuildHistory(ctx, rel.Name, newReleaseStorage(storage.namespace, storage.backend, storage.historyLimit), BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 		require.NoError(t, err)
 		want, err := cold.Release(ctx, 1)
 		require.NoError(t, err)
@@ -261,7 +259,7 @@ func TestHistory_ReleaseLoadsBodyOnDemand(t *testing.T) {
 		newTestReleaseWithStatus("myrelease", 2, helmreleasecommon.StatusDeployed),
 	)
 
-	history, err := BuildHistory(ctx, "myrelease", storage)
+	history, err := BuildHistory(ctx, "myrelease", storage, BuildHistoryOptions{})
 	require.NoError(t, err)
 
 	revisions := historyRevisions(t, history)
@@ -282,7 +280,7 @@ func TestHistoryRelistsAfterLoadRevisionMetadataError(t *testing.T) {
 	rel := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
 	require.NoError(t, backend.create(ctx, newTestStoredObject(t, rel)))
 
-	history, err := BuildHistory(ctx, rel.Name, newReleaseStorage(testNamespace, backend, 0))
+	history, err := BuildHistory(ctx, rel.Name, newReleaseStorage(testNamespace, backend, 0), BuildHistoryOptions{})
 	require.NoError(t, err)
 	revision := historyRevisions(t, history)[0]
 
@@ -310,7 +308,7 @@ func TestHistory_RevisionsSnapshotSurvivesDelete(t *testing.T) {
 		newTestReleaseWithStatus("myrelease", 2, helmreleasecommon.StatusDeployed),
 	)
 
-	history, err := BuildHistory(ctx, "myrelease", storage)
+	history, err := BuildHistory(ctx, "myrelease", storage, BuildHistoryOptions{})
 	require.NoError(t, err)
 
 	revisions := historyRevisions(t, history)
@@ -331,7 +329,7 @@ func TestHistory_RevisionsStayConsistentAfterMutations(t *testing.T) {
 		newTestReleaseWithStatus("myrelease", 1, helmreleasecommon.StatusDeployed),
 	)
 
-	history, err := BuildHistory(ctx, "myrelease", storage)
+	history, err := BuildHistory(ctx, "myrelease", storage, BuildHistoryOptions{})
 	require.NoError(t, err)
 	require.Len(t, historyRevisions(t, history), 1)
 
@@ -362,7 +360,7 @@ func TestHistory_WritesAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	backend := &instrumentedBackend{storageBackend: newMemoryStorageBackend()}
 
-	history, err := BuildHistory(ctx, "myrelease", newReleaseStorage(testNamespace, backend, 0))
+	history, err := BuildHistory(ctx, "myrelease", newReleaseStorage(testNamespace, backend, 0), BuildHistoryOptions{})
 	require.NoError(t, err)
 
 	cancel()
@@ -386,10 +384,9 @@ func TestHistoryReusesRevisionMetadataAcrossCreate(t *testing.T) {
 
 			s.metadataClient.ClearActions()
 
-			h, err := BuildHistory(ctx, name, s.storage)
+			h, err := BuildHistory(ctx, name, s.storage, BuildHistoryOptions{})
 			require.NoError(t, err)
-			_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
-			require.NoError(t, err)
+
 			require.NoError(t, h.CreateRelease(ctx, newTestReleaseAccessor(t, name, 2, helmreleasecommon.StatusPendingUpgrade)))
 			assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"), "one list per owner without pruning")
 
@@ -420,7 +417,7 @@ func TestHistoryPruningStopsWhenRevisionIsReplaced(t *testing.T) {
 			s.storage.historyLimit = 1
 
 			s.metadataClient.ClearActions()
-			h, err := BuildHistory(ctx, name, s.storage)
+			h, err := BuildHistory(ctx, name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 
 			key := storageKey(name, 2)
@@ -461,7 +458,7 @@ func TestHistoryRefreshesAfterUnconfirmedMultipartHead(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
 
-			h, err := BuildHistory(ctx, rel.Name, s.storage)
+			h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 			s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 				if multipartActionObject(t, kind, action).Key == storageKey(rel.Name, 1) {
@@ -500,7 +497,7 @@ func TestHistoryMultipartStatusPreservesObservedHeadMetadata(t *testing.T) {
 			head.kubeMeta.OwnerReferences = []metav1.OwnerReference{{Name: "owner", UID: "owner"}}
 			require.NoError(t, s.backend.update(ctx, head))
 
-			history, err := BuildHistory(ctx, rel.Name, s.storage)
+			history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 
 			revision := historyRevisions(t, history)[0]
@@ -528,7 +525,7 @@ func TestHistoryRecordsPartialMultipartCreateAfterPruning(t *testing.T) {
 				rel := multipartTestRelease(t, 2)
 				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, rel.Name, 1, helmreleasecommon.StatusSuperseded)))
 				s.storage.historyLimit = 1
-				history, err := BuildHistory(ctx, rel.Name, s.storage)
+				history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 
 				reactors := slices.Clone(s.client.ReactionChain)
@@ -578,7 +575,7 @@ func TestHistoryCreateChecksOccupiedDestinationBeforePruning(t *testing.T) {
 	const name = "app"
 	require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 1, helmreleasecommon.StatusSuperseded)))
 
-	h, err := BuildHistory(ctx, name, s.storage)
+	h, err := BuildHistory(ctx, name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
 	other := newReleaseStorage(testNamespace, s.backend, 0)
@@ -599,7 +596,7 @@ func TestHistoryRefreshesAfterPartialMultipartStateUpdate(t *testing.T) {
 	rel := multipartTestRelease(t, 1)
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
-	h, err := BuildHistory(ctx, rel.Name, s.storage)
+	h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
 	s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -624,7 +621,7 @@ func TestHistoryRejectsMultipartProjectionWithoutStateLink(t *testing.T) {
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rel := multipartTestRelease(t, 1)
 
-	h, err := BuildHistory(ctx, rel.Name, s.storage)
+	h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
 	s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -651,7 +648,7 @@ func TestRevisionSnapshotBelongsToOneHistory(t *testing.T) {
 	const name, otherName = "app", "other"
 	require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 1, helmreleasecommon.StatusDeployed)))
 
-	h, err := BuildHistory(ctx, name, s.storage)
+	h, err := BuildHistory(ctx, name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	require.Len(t, historyRevisions(t, h), 1)
 
@@ -664,7 +661,7 @@ func TestRevisionSnapshotBelongsToOneHistory(t *testing.T) {
 	require.Len(t, historyRevisions(t, h), 1)
 	assert.Zero(t, countActions(s.metadataClient.Actions(), "list"))
 
-	later, err := BuildHistory(ctx, name, s.storage)
+	later, err := BuildHistory(ctx, name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	require.Len(t, historyRevisions(t, later), 2)
 	assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"))
@@ -711,7 +708,7 @@ func TestHistoryRejectsInvalidRevisionBeforePruning(t *testing.T) {
 	require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 1, helmreleasecommon.StatusSuperseded)))
 	s.storage.historyLimit = 1
 
-	h, err := BuildHistory(ctx, name, s.storage)
+	h, err := BuildHistory(ctx, name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	s.client.ClearActions()
 	s.metadataClient.ClearActions()
@@ -731,7 +728,7 @@ func TestMemoryHistoryReusesSnapshotAcrossMutations(t *testing.T) {
 
 	backend := &instrumentedBackend{storageBackend: newMemoryStorageBackend()}
 	storage := newReleaseStorage(testNamespace, backend, 2)
-	history, err := BuildHistory(ctx, name, storage)
+	history, err := BuildHistory(ctx, name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	require.Empty(t, historyRevisions(t, history))
 	_, err = history.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
@@ -757,7 +754,7 @@ func TestMemoryHistoryStatusPreservesCurrentPayload(t *testing.T) {
 	ctx := t.Context()
 	rel := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
 	storage := newMemoryReleaseStorage(t, rel)
-	history, err := BuildHistory(ctx, rel.Name, storage)
+	history, err := BuildHistory(ctx, rel.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	initial, err := history.Release(ctx, 1)
 	require.NoError(t, err)
@@ -786,7 +783,7 @@ func TestHistoryPruningKeepsLastDeployedWithUnpublishedTail(t *testing.T) {
 			require.NoError(t, s.backend.create(ctx, newTestStoredObject(t, stub)))
 
 			s.storage.historyLimit = 2
-			history, err := BuildHistory(ctx, rel.Name, s.storage)
+			history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 			_, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
@@ -838,7 +835,7 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 				rel := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
 				rel.Config = map[string]any{"exact": json.Number("9007199254740993")}
 
-				h, err := BuildHistory(ctx, rel.Name, s.storage)
+				h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 
 				s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -855,7 +852,7 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 				require.NoError(t, h.CreateRelease(ctx, full))
 
 				if operation != "create" {
-					h, err = BuildHistory(ctx, rel.Name, newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit))
+					h, err = BuildHistory(ctx, rel.Name, newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit), BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 					require.NoError(t, err)
 
 					if operation != "unseen" {
@@ -936,7 +933,7 @@ func TestOrdinaryHistoryStateUpdateRejectsStaleFullRelease(t *testing.T) {
 				rel := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
 				rel.Config = map[string]any{"large": payload[:900000]}
 				full := multipartTestAccessor(t, rel)
-				history, err := BuildHistory(ctx, rel.Name, s.storage)
+				history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 				require.NoError(t, history.CreateRelease(ctx, full))
 
@@ -969,7 +966,7 @@ func TestHistoryReadsMultipartStateOncePerUpgrade(t *testing.T) {
 			rel := multipartTestRelease(t, 1)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
-			history, err := BuildHistory(ctx, rel.Name, s.storage)
+			history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 
 			revisions := historyRevisions(t, history)
@@ -1018,10 +1015,9 @@ func TestMultipartUpgradeOnlyReadsPredecessorData(t *testing.T) {
 			s.client.ClearActions()
 			s.metadataClient.ClearActions()
 
-			history, err := BuildHistory(ctx, rel.Name, s.storage)
+			history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{})
 			require.NoError(t, err)
-			_, err = history.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
-			require.NoError(t, err)
+
 			data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, CompareDeployed: true})
 			require.NoError(t, err)
 			require.True(t, found)
@@ -1047,26 +1043,24 @@ func TestMultipartUpgradeOnlyReadsPredecessorData(t *testing.T) {
 	}
 }
 
-func TestNonMutatingHistoryStillReadsLiveMultipartHead(t *testing.T) {
+func TestHistoryReusesLinkedMultipartHead(t *testing.T) {
 	for _, checked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("readOnlyCheck=%t", checked), func(t *testing.T) {
 			ctx := t.Context()
 			s := newTestMultipartStorage(t, kubeStorageKindSecret)
 			rel := multipartTestRelease(t, 1)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-			history, err := BuildHistory(ctx, rel.Name, s.storage)
+
+			opts := BuildHistoryOptions{SkipHandleFailedHelmOperations: !checked}
+			opts.ReadOnly = checked
+
+			history, err := BuildHistory(ctx, rel.Name, s.storage, opts)
 			require.NoError(t, err)
-
-			if checked {
-				_, err = history.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{ReadOnly: true})
-				require.NoError(t, err)
-			}
-
 			s.metadataClient.ClearActions()
 
 			_, err = history.LoadRevision(ctx, historyRevisions(t, history)[0], LoadRevisionOptions{})
 			require.NoError(t, err)
-			assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "get"))
+			assert.Zero(t, countActions(s.metadataClient.Actions(), "get"))
 		})
 	}
 }
@@ -1076,9 +1070,7 @@ func TestHistoryDoesNotReuseHeadAfterDeletionReadbackError(t *testing.T) {
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rel := multipartTestRelease(t, 1)
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-	history, err := BuildHistory(ctx, rel.Name, s.storage)
-	require.NoError(t, err)
-	_, err = history.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
+	history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{})
 	require.NoError(t, err)
 
 	revision := historyRevisions(t, history)[0]
@@ -1126,7 +1118,7 @@ func TestMultipartHistoryKeepsCreatedRevisionIdentity(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := multipartTestRelease(t, 1)
-	history, err := BuildHistory(ctx, rls.Name, s.storage)
+	history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	require.NoError(t, history.CreateRelease(ctx, multipartTestAccessor(t, rls)))
 	revisions := historyRevisions(t, history)
@@ -1140,7 +1132,7 @@ func TestOrdinaryHistoryDoesNotReusePayloadRewrittenOnUpdate(t *testing.T) {
 	rel := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
 	rel.Manifest = "original"
 	full := multipartTestAccessor(t, rel)
-	history, err := BuildHistory(ctx, rel.Name, s.storage)
+	history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	require.NoError(t, history.CreateRelease(ctx, full))
 	revision := historyRevisions(t, history)[0]
@@ -1205,7 +1197,7 @@ func TestHistoryRefreshesMetadataAfterMutationError(t *testing.T) {
 			require.NoError(t, backend.create(ctx, newTestStoredObject(t, newTestReleaseWithStatus(name, 1, helmreleasecommon.StatusSuperseded))))
 			require.NoError(t, backend.create(ctx, newTestStoredObject(t, newTestReleaseWithStatus(name, 2, helmreleasecommon.StatusDeployed))))
 
-			h, err := BuildHistory(ctx, name, newReleaseStorage(testNamespace, backend, 0))
+			h, err := BuildHistory(ctx, name, newReleaseStorage(testNamespace, backend, 0), BuildHistoryOptions{})
 			require.NoError(t, err)
 
 			backend.writeErr = errors.New("write response lost")

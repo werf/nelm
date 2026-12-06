@@ -206,7 +206,7 @@ func TestSQLHistoryRefreshesAfterUnconfirmedCommit(t *testing.T) {
 	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
 		WithArgs("helm", testNamespace, "myrel").
 		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}))
-	history, err := BuildHistory(ctx, "myrel", newReleaseStorage(testNamespace, backend, 0))
+	history, err := BuildHistory(ctx, "myrel", newReleaseStorage(testNamespace, backend, 0), BuildHistoryOptions{})
 	require.NoError(t, err)
 
 	mock.ExpectBegin()

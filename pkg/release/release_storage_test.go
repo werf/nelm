@@ -709,7 +709,7 @@ func TestMultipartCreateRejectsGuardBeforeCleanup(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, s.backend.delete(ctx, testNamespace, head.Key))
 
-			history, err := BuildHistory(ctx, rel.Name, s.storage)
+			history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 
 			guard.Version++
@@ -866,7 +866,7 @@ func TestKubeStorageRequiresMetadata(t *testing.T) {
 func TestCreateRejectsNonPositiveRevisionOnEveryDriver(t *testing.T) {
 	ctx := t.Context()
 	storage := newReleaseStorage(testNamespace, newMemoryStorageBackend(), 0)
-	history, err := BuildHistory(ctx, "app", storage)
+	history, err := BuildHistory(ctx, "app", storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
 	require.ErrorContains(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, "app", 0, helmreleasecommon.StatusPendingInstall)), "positive revision is required")

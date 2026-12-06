@@ -57,7 +57,7 @@ func TestMultipartRescueRetainsSourceThroughReservationFailure(t *testing.T) {
 				}
 
 				if headKind != "linked" {
-					h, err := BuildHistory(ctx, source.Name, s.storage)
+					h, err := BuildHistory(ctx, source.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 					require.NoError(t, err)
 					rescue, err := h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{RollbackRevision: 2})
 					require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestMultipartRescueRetainsSourceThroughReservationFailure(t *testing.T) {
 				s.storage.historyLimit = 1
 
 				next := multipartTestRelease(t, 5)
-				h, err := BuildHistory(ctx, source.Name, newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit))
+				h, err := BuildHistory(ctx, source.Name, newReleaseStorage(testNamespace, s.backend, s.storage.historyLimit), BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{ReadOnly: true})
 				require.ErrorContains(t, err, "explicitly to revision 2")
@@ -132,7 +132,7 @@ func TestPhysicallyDeletingRevision(t *testing.T) {
 				now := metav1.Now()
 				obj.kubeMeta.DeletionTimestamp = &now
 				require.NoError(t, s.backend.update(ctx, obj))
-				h, err := BuildHistory(ctx, rel.Name, s.storage)
+				h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 				require.True(t, historyRevisions(t, h)[0].Deleting)
 				latest, _, err := lastTestRelease(ctx, h)
@@ -164,7 +164,7 @@ func TestPreparingMultipartCannotAuthorizeTailCleanup(t *testing.T) {
 			require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			s.client.ReactionChain = s.client.ReactionChain[1:]
 			putTestCopiedMultipartHead(t, s, rel.Name, 1, 2)
-			h, err := BuildHistory(ctx, rel.Name, s.storage)
+			h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 			_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
 			require.NoError(t, err)
@@ -239,12 +239,11 @@ func TestHelmPendingRollbackCleanup(t *testing.T) {
 					require.NoError(t, s.backend.create(ctx, obj))
 				}
 
-				h, err := BuildHistory(ctx, rls.Name, s.storage)
-				require.NoError(t, err)
 				s.client.ClearActions()
 				s.metadataClient.ClearActions()
-
-				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{ReadOnly: true})
+				h, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{
+					HandleFailedHelmOperationsOptions: HandleFailedHelmOperationsOptions{ReadOnly: true},
+				})
 				require.NoError(t, err)
 				assert.Len(t, historyRevisions(t, h), 1)
 				assert.Empty(t, s.client.Actions())
@@ -312,7 +311,7 @@ func TestHelmCopiedRollbackTailAfterOrdinaryRevision(t *testing.T) {
 				putTestCopiedMultipartHead(t, s, source.Name, 1, 4)
 				require.NoError(t, s.backend.delete(ctx, source.Namespace, storageKey(source.Name, 1)))
 
-				h, err := BuildHistory(ctx, source.Name, s.storage)
+				h, err := BuildHistory(ctx, source.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 				s.client.ClearActions()
 
@@ -322,7 +321,7 @@ func TestHelmCopiedRollbackTailAfterOrdinaryRevision(t *testing.T) {
 				assert.Equal(t, 2, historyRevisions(t, h)[0].Version)
 				assert.Zero(t, countActions(s.client.Actions(), "delete"))
 
-				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
+				_, err = BuildHistory(ctx, source.Name, s.storage, BuildHistoryOptions{})
 				require.NoError(t, err)
 
 				var deleted []string
@@ -339,7 +338,7 @@ func TestHelmCopiedRollbackTailAfterOrdinaryRevision(t *testing.T) {
 
 				assert.Equal(t, []string{storageKey(source.Name, 4), storageKey(source.Name, 3)}, deleted)
 
-				h, err = BuildHistory(ctx, source.Name, s.storage)
+				h, err = BuildHistory(ctx, source.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 				require.Len(t, historyRevisions(t, h), 1)
 				assert.Equal(t, 2, historyRevisions(t, h)[0].Version)
@@ -359,7 +358,7 @@ func TestHelmPendingRollbackCleanupRejectsUpdatedTail(t *testing.T) {
 			tail := newTestStoredObject(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusPendingRollback))
 			tail.Annotations = nil
 			require.NoError(t, s.backend.create(ctx, tail))
-			h, err := BuildHistory(ctx, rls.Name, s.storage)
+			h, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 
 			tail.Labels[storageLabelStatus] = helmreleasecommon.StatusFailed.String()
@@ -435,7 +434,7 @@ func TestHelmRollbackHistory(t *testing.T) {
 					require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(rls.Name, 1)))
 				}
 
-				h, err := BuildHistory(ctx, rls.Name, s.storage)
+				h, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 				s.client.ClearActions()
 
@@ -476,7 +475,7 @@ func TestHelmUninstallUsesLinkedState(t *testing.T) {
 
 			head.Labels[storageLabelStatus] = "uninstalling"
 			require.NoError(t, s.backend.update(ctx, head))
-			h, err := BuildHistory(ctx, rls.Name, s.storage)
+			h, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 			s.client.ClearActions()
 
@@ -500,7 +499,7 @@ func TestHandleFailedHelmOperationsKeepsPendingRollbackWrittenByNelm(t *testing.
 			head.Annotations = map[string]string{storageAnnotationReleaseVersion: "v2"}
 			require.NoError(t, s.backend.create(ctx, head))
 
-			h, err := BuildHistory(ctx, rls.Name, s.storage)
+			h, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 			s.client.ClearActions()
 
@@ -546,7 +545,7 @@ func TestHelmRollbackAfterMultipartPlaceholder(t *testing.T) {
 					require.NoError(t, s.backend.create(ctx, next))
 				}
 
-				h, err := BuildHistory(ctx, source.Name, s.storage)
+				h, err := BuildHistory(ctx, source.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
 
 				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{ReadOnly: true})

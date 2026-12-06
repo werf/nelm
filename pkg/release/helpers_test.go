@@ -775,7 +775,7 @@ func newTestHistoryOfRevisions(name string, revisions []Revision) *History {
 func createTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStorage, rel helmrel.Accessor) error {
 	t.Helper()
 
-	history, err := BuildHistory(ctx, rel.Name(), storage)
+	history, err := BuildHistory(ctx, rel.Name(), storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
 	if err := storage.createRevision(ctx, rel, &history.snapshot); err != nil {
@@ -788,7 +788,7 @@ func createTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStora
 func deleteTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStorage, name string, version int) error {
 	t.Helper()
 
-	history, err := BuildHistory(ctx, name, storage)
+	history, err := BuildHistory(ctx, name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
 	if err := storage.removeRevision(ctx, name, version, &history.snapshot); err != nil {
@@ -801,7 +801,7 @@ func deleteTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStora
 func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state RevisionState, opts updateRevisionStateOptions) error {
 	t.Helper()
 
-	history, err := BuildHistory(ctx, revision.Name, storage)
+	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
 	if err := storage.updateRevisionState(ctx, revision, state, &history.snapshot, opts); err != nil {
@@ -814,7 +814,7 @@ func updateTestRevisionState(ctx context.Context, t *testing.T, storage *Release
 func handleTestFailedHelmOperations(ctx context.Context, t *testing.T, storage *ReleaseStorage, name string, opts HandleFailedHelmOperationsOptions) (handleFailedHelmOperationsResult, error) {
 	t.Helper()
 
-	history, err := BuildHistory(ctx, name, storage)
+	history, err := BuildHistory(ctx, name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
 	result, err := storage.handleFailedHelmOperations(ctx, name, &history.snapshot, opts)
@@ -1055,7 +1055,7 @@ func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespac
 func coldHistoryRevisions(t *testing.T, storage *ReleaseStorage, name string) []Revision {
 	t.Helper()
 
-	history, err := BuildHistory(t.Context(), name, storage)
+	history, err := BuildHistory(t.Context(), name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
 	return historyRevisions(t, history)

@@ -491,7 +491,7 @@ func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T
 				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, action.(k8stesting.DeleteAction).GetName(), assert.AnError)
 			})
 			require.Error(t, deleteTestRevision(ctx, t, s.storage, rls.Name, 1))
-			history, err := BuildHistory(ctx, rls.Name, s.storage)
+			history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 			data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)

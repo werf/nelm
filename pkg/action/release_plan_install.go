@@ -245,13 +245,11 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build release history")
 
-	history, err := release.BuildHistory(ctx, releaseName, releaseStorage)
+	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{
+		HandleFailedHelmOperationsOptions: release.HandleFailedHelmOperationsOptions{ReadOnly: true},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("build release history: %w", err)
-	}
-
-	if _, err := history.HandleFailedHelmOperations(ctx, release.HandleFailedHelmOperationsOptions{ReadOnly: true}); err != nil {
-		return nil, fmt.Errorf("check release history: %w", err)
 	}
 
 	needArtifact := !opts.SkipPlanArtifact || opts.PlanArtifactPath != ""
