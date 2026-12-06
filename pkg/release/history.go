@@ -145,7 +145,7 @@ func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions
 			}
 
 			if err != nil && !errors.Is(err, ErrRevisionUnpublished) {
-				return nil, false, err
+				return nil, false, fmt.Errorf("load latest published revision of release %q: %w", h.releaseName, err)
 			}
 
 			h.updateLock.Lock()
@@ -186,7 +186,7 @@ func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, e
 
 	data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load revision %d of release %q: %w", version, h.releaseName, err)
 	}
 
 	return FullRevisionAccessor(ctx, data)

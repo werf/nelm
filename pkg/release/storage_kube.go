@@ -206,7 +206,7 @@ func (b *kubeStorageBackend) listBodies(ctx context.Context, namespace, selector
 func (b *kubeStorageBackend) listMetadata(ctx context.Context, namespace, releaseName string, withAnnotations bool) ([]*storedObject, error) {
 	selector, err := kubeStorageSelector(storageOwner, releaseName, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build release metadata selector: %w", err)
 	}
 
 	var objects []*storedObject
@@ -243,7 +243,7 @@ func (b *kubeStorageBackend) listMetadataPages(ctx context.Context, namespace, s
 			}
 
 			if err := fn(storedObjectFromKubeMeta(&item.ObjectMeta)); err != nil {
-				return err
+				return fmt.Errorf("process metadata of %s %q: %w", b.kind, item.Name, err)
 			}
 		}
 
@@ -262,7 +262,7 @@ func (b *kubeStorageBackend) listMetadataPages(ctx context.Context, namespace, s
 func (b *kubeStorageBackend) listWithBodies(ctx context.Context, namespace, releaseName string, versions []int, fn func(obj *storedObject) error) error {
 	selector, err := kubeStorageSelector(storageOwner, releaseName, versions)
 	if err != nil {
-		return err
+		return fmt.Errorf("build release body selector: %w", err)
 	}
 
 	return b.listBodies(ctx, namespace, selector, fn)

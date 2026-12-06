@@ -37,8 +37,12 @@ func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedO
 	}
 
 	obj, state, err := b.linkedMultipartState(ctx, head, revision)
-	if err != nil || state == nil {
-		return obj, state, err
+	if err != nil {
+		return obj, state, fmt.Errorf("read multipart state linked to head %q: %w", head.Key, err)
+	}
+
+	if state == nil {
+		return obj, nil, nil
 	}
 
 	if entry != nil && entry.state != nil && cachedObjectMatches(head, entry.head) && entry.state.object.UID != obj.UID {

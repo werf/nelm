@@ -158,7 +158,7 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 
 	result, err := buildReleaseGetProjectionResult(ctx, projection, releaseNamespace, !opts.SkipValues)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build release result: %w", err)
 	}
 
 	if opts.OutputNoPrint {
@@ -248,7 +248,7 @@ func applyReleaseGetOptionsDefaults(opts ReleaseGetOptions, homeDir string) (Rel
 func buildReleaseGetProjectionResult(ctx context.Context, data *release.RevisionData, namespace string, withValues bool) (*ReleaseGetResultV3, error) {
 	specs, err := revisionDataResourceSpecs(ctx, data, namespace)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build release resource specs: %w", err)
 	}
 
 	chart := &ReleaseGetResultChart{}

@@ -101,7 +101,7 @@ func newStoredObject(namespace string, rls *helmrelease.Release, timestampLabel 
 func decodeRelease(body []byte) (*helmrelease.Release, error) {
 	rls := &helmrelease.Release{}
 	if err := decodeReleaseBody(body, rls); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decode release body: %w", err)
 	}
 
 	return rls, nil

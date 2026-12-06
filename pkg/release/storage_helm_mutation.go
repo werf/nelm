@@ -17,7 +17,7 @@ func (s *ReleaseStorage) handleFailedHelmOperations(ctx context.Context, name st
 	var result handleFailedHelmOperationsResult
 
 	if err := metadata.require(name); err != nil {
-		return result, err
+		return result, fmt.Errorf("check history before Helm rollback recovery: %w", err)
 	}
 
 	metadata.readOnly = opts.ReadOnly
@@ -35,7 +35,7 @@ func (s *ReleaseStorage) handleFailedHelmOperations(ctx context.Context, name st
 	for _, obj := range metadata.objects() {
 		r, valid, err := logicalObjectRevision(obj)
 		if err != nil {
-			return result, err
+			return result, fmt.Errorf("read revision from storage object %q: %w", obj.Key, err)
 		}
 
 		if !valid {
@@ -80,7 +80,7 @@ func (s *ReleaseStorage) handleFailedHelmOperations(ctx context.Context, name st
 
 		rollbackVersion, err := b.previousHelmRevision(ctx, metadata, version)
 		if err != nil {
-			return result, err
+			return result, fmt.Errorf("find rollback revision preceding revision %d: %w", version, err)
 		}
 
 		head := heads[rollbackVersion]
@@ -99,7 +99,7 @@ func (s *ReleaseStorage) handleFailedHelmOperations(ctx context.Context, name st
 
 		sourceVersion, err := b.previousHelmRevision(ctx, metadata, rollbackVersion)
 		if err != nil {
-			return result, err
+			return result, fmt.Errorf("find source of Helm rollback revision %d: %w", rollbackVersion, err)
 		}
 
 		source := sources[sourceVersion]
@@ -109,7 +109,7 @@ func (s *ReleaseStorage) handleFailedHelmOperations(ctx context.Context, name st
 
 		diagnostic, err := b.readHelmRollbackHead(ctx, head)
 		if err != nil {
-			return result, err
+			return result, fmt.Errorf("inspect rollback revision %d: %w", rollbackVersion, err)
 		}
 
 		if diagnostic.MultipartManifest {
@@ -170,13 +170,13 @@ func (b *kubeStorageBackend) discardHelmRollbackTail(ctx context.Context, metada
 
 		previous, err := b.previousHelmRevision(ctx, metadata, latest)
 		if err != nil {
-			return err
+			return fmt.Errorf("find revision preceding interrupted rollback %d: %w", latest, err)
 		}
 
 		if sources[previous] == nil {
 			diagnostic, err := b.readHelmRollbackHead(ctx, head)
 			if err != nil {
-				return err
+				return fmt.Errorf("inspect interrupted rollback revision %d: %w", latest, err)
 			}
 
 			if !diagnostic.isCopiedMultipartRollback(metadata.name, head.Namespace, latest) {
@@ -263,7 +263,7 @@ func (b *kubeStorageBackend) loadRecoverySource(ctx context.Context, source *sto
 
 	data, err := b.loadMultipartData(ctx, obj, state, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read multipart rollback source: %w", err)
 	}
 
 	return FullRevisionAccessor(ctx, data)

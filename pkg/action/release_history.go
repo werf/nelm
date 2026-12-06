@@ -114,7 +114,7 @@ func ReleaseHistory(ctx context.Context, releaseName, releaseNamespace string, o
 
 	result, err := buildReleaseHistoryResult(ctx, releaseStorage, releaseName, releaseNamespace, opts.RevisionsLimit)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build release history result: %w", err)
 	}
 
 	if opts.OutputNoPrint {

@@ -233,7 +233,7 @@ func newMultipartStub(state *multipartState, obj *storedObject, attempt string) 
 
 	stub, err := newStoredObject(obj.Namespace, rls, storageLabelModifiedAt)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build storage object for Helm projection: %w", err)
 	}
 
 	for _, key := range []string{storageLabelCreatedAt, storageLabelModifiedAt} {

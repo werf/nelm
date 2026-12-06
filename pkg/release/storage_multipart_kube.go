@@ -35,12 +35,12 @@ func (b *kubeStorageBackend) changeMultipartState(ctx context.Context, obj *stor
 
 	next, err := multipartStateObject(state, obj)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build updated multipart state: %w", err)
 	}
 
 	submitted := next.Body
 	if err := b.writeMultipartObject(ctx, next, false); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("write multipart state %q: %w", next.Key, err)
 	}
 
 	if !bytes.Equal(submitted, next.Body) {
@@ -130,7 +130,7 @@ func (b *kubeStorageBackend) linkedMultipartState(ctx context.Context, head *sto
 
 	state, err := decodeMultipartState(obj)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("decode linked state for revision %d: %w", revision.Version, err)
 	}
 
 	return obj, state, nil
@@ -146,7 +146,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 	}
 
 	if err := validateMultipartUserLabels(rls.Labels); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("validate labels for multipart release: %w", err)
 	}
 
 	groups, err := splitMultipartRelease(rls)
@@ -190,7 +190,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 				},
 			}
 			if err := b.validateMultipartObject(part); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("validate part %q: %w", part.Key, err)
 			}
 
 			parts = append(parts, part)
@@ -200,17 +200,17 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 
 	nextObject, err := multipartStateObject(&next, ordinary)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build multipart state object: %w", err)
 	}
 
 	nextObject.Labels[multipartGenerationLabel] = next.WriteFence
 
 	if err := b.validateMultipartObject(nextObject); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("validate multipart state object: %w", err)
 	}
 
 	if err := b.validateMultipartProjection(&next, nextObject); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("validate Helm projection before publication: %w", err)
 	}
 
 	return &multipartWrite{object: nextObject, parts: parts, state: &next}, nil
@@ -221,7 +221,7 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 	if head == nil {
 		placeholder, err := newMultipartStub(state, obj, state.WriteFence)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("build multipart placeholder: %w", err)
 		}
 
 		if err := b.writeMultipartObject(ctx, placeholder, true); err != nil {
@@ -289,7 +289,7 @@ func (b *kubeStorageBackend) syncMultipartStub(ctx context.Context, state *multi
 
 	stub, err := newMultipartStub(state, stateObj, "")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build Helm projection for multipart release: %w", err)
 	}
 
 	if sameMultipartContent(head, stub) {
@@ -322,7 +322,7 @@ func (b *kubeStorageBackend) validateMultipartObject(obj *storedObject) error {
 
 func (b *kubeStorageBackend) writeMultipartObject(ctx context.Context, obj *storedObject, creating bool) error {
 	if err := b.validateMultipartObject(obj); err != nil {
-		return err
+		return fmt.Errorf("validate multipart object %q before writing: %w", obj.Key, err)
 	}
 
 	uid, rv := obj.UID, obj.ResourceVersion
@@ -346,7 +346,7 @@ func (b *kubeStorageBackend) writeMultipartObject(ctx context.Context, obj *stor
 	}
 
 	if !creating && apierrors.IsConflict(writeErr) {
-		return writeErr
+		return fmt.Errorf("update multipart object %q: %w", obj.Key, writeErr)
 	}
 
 	observed, err := b.get(ctx, obj.Namespace, obj.Key)

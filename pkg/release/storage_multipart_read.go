@@ -77,7 +77,7 @@ retry:
 	for attempt := 0; ; attempt++ {
 		revisions, err := s.readableRevisions(ctx, revision.Namespace, revision.Name)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("select readable revisions of release %q: %w", revision.Name, err)
 		}
 
 		for _, candidate := range slices.Backward(revisions) {
@@ -90,7 +90,11 @@ retry:
 				continue retry
 			}
 
-			return data, err
+			if err != nil {
+				return data, fmt.Errorf("read candidate revision %d: %w", candidate.Version, err)
+			}
+
+			return data, nil
 		}
 
 		return nil, ErrReleaseNotFound
@@ -132,13 +136,10 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 		}
 	} else {
 		head, err = s.backend.get(ctx, revision.Namespace, key)
-		if err != nil {
-			err = fmt.Errorf("get release object %q (namespace: %q): %w", key, revision.Namespace, err)
-		}
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get release object %q (namespace: %q): %w", key, revision.Namespace, err)
 	}
 
 	if multipartPlaceholderAttempt(head) != "" {
@@ -154,7 +155,7 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	if kubernetes {
 		obj, state, err := backend.loadHistoryState(ctx, head, revision, snapshot)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read stored state for revision %d: %w", revision.Version, err)
 		}
 
 		if state != nil {
@@ -177,12 +178,12 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 
 	rls, err := decodeStoredObject(head)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decode ordinary release object %q: %w", head.Key, err)
 	}
 
 	origin, err := multipartStubOrigin(rls)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("inspect multipart origin of release %q: %w", rls.Name, err)
 	}
 
 	if rls.Manifest == multipartManifest {
@@ -197,7 +198,7 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 		if kubernetes {
 			current, err := backend.getObjectMetadata(ctx, head.Namespace, head.Key)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("recheck head for missing multipart state: %w", err)
 			}
 
 			if current.UID != head.UID {
@@ -281,7 +282,7 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 func (b *kubeStorageBackend) loadMultipartGroup(ctx context.Context, obj *storedObject, state *multipartState, name string, data *RevisionData) error {
 	body, err := b.readMultipartGroup(ctx, obj, state, name)
 	if err != nil {
-		return err
+		return fmt.Errorf("read multipart group data: %w", err)
 	}
 
 	descriptor := state.Groups[name]
@@ -450,7 +451,7 @@ func classifyMultipartHead(diagnostic *helmHeadDiagnostic, obj *storedObject, re
 
 	origin, err := decodeMultipartOrigin(diagnostic.Chart.Metadata.Annotations)
 	if err != nil {
-		return revision, err
+		return revision, fmt.Errorf("read origin of Helm head %q: %w", obj.Key, err)
 	}
 
 	if origin.Name == revision.Name && origin.Namespace == revision.Namespace && origin.Revision == revision.Version {

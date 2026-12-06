@@ -194,12 +194,12 @@ func (c *pagedMetadataClient) Resource(schema.GroupVersionResource) metadata.Get
 func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Revision) (*storedObject, *multipartState, error) {
 	obj, err := b.get(ctx, revision.Namespace, multipartStateName(revision.Name, revision.Version))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("read multipart state object for test revision %d: %w", revision.Version, err)
 	}
 
 	state, err := decodeMultipartState(obj)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("decode test revision state %q: %w", obj.Key, err)
 	}
 
 	return obj, state, nil
@@ -809,7 +809,7 @@ func handleTestFailedHelmOperations(ctx context.Context, t *testing.T, storage *
 func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, version int) (helmrel.Accessor, error) {
 	data, err := storage.LoadRevision(ctx, Revision{Name: name, Namespace: storage.namespace, Version: version}, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load test release %q revision %d: %w", name, version, err)
 	}
 
 	return FullRevisionAccessor(ctx, data)
@@ -817,13 +817,20 @@ func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, v
 
 func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, bool, error) {
 	data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
-	if err != nil || !found {
-		return nil, false, err
+	if err != nil {
+		return nil, false, fmt.Errorf("load latest test revision: %w", err)
+	}
+
+	if !found {
+		return nil, false, nil
 	}
 
 	rel, err := FullRevisionAccessor(ctx, data)
+	if err != nil {
+		return rel, false, fmt.Errorf("assemble latest test release: %w", err)
+	}
 
-	return rel, err == nil, err
+	return rel, true, nil
 }
 
 func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage *ReleaseStorage, rel helmrel.Accessor) error {

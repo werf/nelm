@@ -369,7 +369,7 @@ func (s *ReleaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 
 		stateObj, state, err := backend.linkedMultipartState(ctx, obj, revision)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read multipart state for revision summary: %w", err)
 		}
 
 		if state != nil {
@@ -383,7 +383,7 @@ func (s *ReleaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 
 		summary, err := backend.summarizeLogicalObject(ctx, obj, body)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("summarize release object %q: %w", key, err)
 		}
 
 		return summary.Summary, summary.DecodeErr
@@ -404,7 +404,7 @@ func (s *ReleaseStorage) Revisions(ctx context.Context, name string) ([]Revision
 func (s *ReleaseStorage) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
 	namespace, err := s.requireNamespace()
 	if err != nil {
-		return err
+		return fmt.Errorf("get namespace for release label update: %w", err)
 	}
 
 	revision := Revision{Name: name, Namespace: namespace, Version: version}
@@ -414,24 +414,27 @@ func (s *ReleaseStorage) UpdateLabels(ctx context.Context, name string, version 
 
 func (s *ReleaseStorage) createRevision(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
 	if err := metadata.require(rel.Name()); err != nil {
-		return err
+		return fmt.Errorf("check history before creating revision: %w", err)
 	}
 
-	err := s.create(ctx, rel, metadata)
-	metadata.recordUnconfirmedMutation(err)
+	if err := s.create(ctx, rel, metadata); err != nil {
+		metadata.recordUnconfirmedMutation(err)
 
-	return err
+		return fmt.Errorf("store revision %d: %w", rel.Version(), err)
+	}
+
+	return nil
 }
 
 func (s *ReleaseStorage) removeRevision(ctx context.Context, name string, version int, metadata *historyMetadata) error {
 	if err := metadata.require(name); err != nil {
-		return err
+		return fmt.Errorf("check history before deleting revision: %w", err)
 	}
 
 	if err := s.deleteRevision(ctx, name, version, metadata, nil); err != nil {
 		metadata.recordUnconfirmedMutation(err)
 
-		return err
+		return fmt.Errorf("delete revision %d from history: %w", version, err)
 	}
 
 	metadata.deleteRevision(version)
@@ -443,12 +446,12 @@ func (s *ReleaseStorage) removeRevision(ctx context.Context, name string, versio
 func (s *ReleaseStorage) revisions(ctx context.Context, name string, snapshot *historyMetadata) ([]Revision, error) {
 	objects, orphans, err := s.revisionSnapshot(ctx, name)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("load revision metadata for release %q: %w", name, err)
 	}
 
 	revisions, err := objectRevisions(ctx, objects, true, true)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read revisions from storage metadata: %w", err)
 	}
 
 	if snapshot != nil {
@@ -482,7 +485,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 
 	obj, err := newStoredObject(namespace, rls, storageLabelCreatedAt)
 	if err != nil {
-		return err
+		return fmt.Errorf("build release storage object: %w", err)
 	}
 
 	if err := s.backend.validate(obj); err != nil {
@@ -494,7 +497,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	if kubeBackend && len(obj.Body) > multipartObjectLimit {
 		write, err = backend.prepareMultipart(rls, obj, nil)
 		if err != nil {
-			return err
+			return fmt.Errorf("prepare multipart revision for creation: %w", err)
 		}
 	}
 
@@ -503,7 +506,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	}
 
 	if err := metadata.snapshotError(); err != nil {
-		return err
+		return fmt.Errorf("check history before storing revision: %w", err)
 	}
 
 	entry := metadata.entry(rls.Version)
@@ -514,7 +517,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	if kubeBackend && entry != nil {
 		if attempt := multipartPlaceholderAttempt(entry.head); attempt != "" {
 			if err := backend.discardMultipartPlaceholder(ctx, entry.head); err != nil {
-				return err
+				return fmt.Errorf("discard placeholder for revision %d: %w", rls.Version, err)
 			}
 
 			metadata.deleteRevision(entry.version)
@@ -568,14 +571,14 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	}
 	if pinnedVersion == 0 {
 		if err := prune(inventory); err != nil {
-			return err
+			return fmt.Errorf("prune history before storing revision: %w", err)
 		}
 	}
 
 	submitted := obj.Body
 	if write != nil {
 		if _, err := backend.discardStagedRevision(ctx, namespace, rls.Name, rls.Version, nil, metadata, inventory); err != nil {
-			return err
+			return fmt.Errorf("discard staged revision before publication: %w", err)
 		}
 
 		head, err := backend.publishMultipart(ctx, write, nil, metadata)
@@ -615,7 +618,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 func (s *ReleaseStorage) deleteRevision(ctx context.Context, name string, version int, metadata *historyMetadata, inventory multipartCleanupInventory) error {
 	namespace, err := s.requireNamespace()
 	if err != nil {
-		return err
+		return fmt.Errorf("get namespace for revision deletion: %w", err)
 	}
 
 	if backend, ok := s.backend.(*kubeStorageBackend); ok {
@@ -662,7 +665,7 @@ func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 
 	for _, revision := range toDelete {
 		if err := s.deleteRevision(ctx, metadata.name, revision.Version, metadata, inventory); err != nil && !errors.Is(err, ErrReleaseNotFound) {
-			return err
+			return fmt.Errorf("prune revision %d: %w", revision.Version, err)
 		}
 
 		metadata.deleteRevision(revision.Version)
@@ -682,7 +685,7 @@ func (s *ReleaseStorage) requireNamespace() (string, error) {
 func (s *ReleaseStorage) revisionSnapshot(ctx context.Context, name string) ([]*storedObject, []*storedObject, error) {
 	namespace, err := s.requireNamespace()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("get namespace for revision history: %w", err)
 	}
 
 	if name == "" {
@@ -731,12 +734,12 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 			ResourceVersion: predecessor.ResourceVersion,
 		})
 		if err != nil {
-			return err
+			return fmt.Errorf("prepare multipart replacement: %w", err)
 		}
 
 		predecessor, err = backend.discardStagedRevision(ctx, obj.Namespace, rls.Name, rls.Version, predecessor, metadata, nil)
 		if err != nil {
-			return err
+			return fmt.Errorf("discard staged revision before replacement: %w", err)
 		}
 
 		if write.state.Predecessor.ResourceVersion != predecessor.ResourceVersion {
@@ -744,7 +747,7 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 
 			write.object, err = multipartStateObject(write.state, write.object)
 			if err != nil {
-				return err
+				return fmt.Errorf("rebuild state with updated predecessor: %w", err)
 			}
 		}
 

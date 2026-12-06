@@ -624,8 +624,11 @@ func TestReleaseStorageMutationsRequireHistorySnapshot(t *testing.T) {
 			return s.createRevision(ctx, acc, snapshot)
 		}},
 		{"check", func(s *ReleaseStorage, snapshot *historyMetadata) error {
-			_, err := s.handleFailedHelmOperations(ctx, name, snapshot, HandleFailedHelmOperationsOptions{})
-			return err
+			if _, err := s.handleFailedHelmOperations(ctx, name, snapshot, HandleFailedHelmOperationsOptions{}); err != nil {
+				return fmt.Errorf("check release history: %w", err)
+			}
+
+			return nil
 		}},
 		{"delete", func(s *ReleaseStorage, snapshot *historyMetadata) error {
 			return s.removeRevision(ctx, name, 1, snapshot)

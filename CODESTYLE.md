@@ -50,6 +50,7 @@
 * On programmer errors prefer panics, e.g. on an unexpected case in a switch.
 * Do one-line `if err := myfunc(); err != nil` wherever possible, generally prefer one-line handling.
 * When wrapping errors with fmt.Errorf, describe what is being done, not what failed, e.g. `fmt.Errorf("read config file: %w", err)` instead of `fmt.Errorf("cannot read config file: %w", err)`.
+* When returning a non-nil local error (`return err` or `return ..., err`), always wrap it with operation context, even if the callee already wrapped it. Leave predefined errors, direct call returns, and stored errors as-is.
 
 ### Concurrency
 
