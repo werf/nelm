@@ -279,7 +279,7 @@ func TestUninstallReportIncludesFinalCleanup(t *testing.T) {
 
 			if expected == status.StatusFailed {
 				api.state.RWTransaction(func(s *progressPhasesAPIState) {
-					s.forbiddenListSelector = "name=progress-release,owner=helm,werf.io/nelm-storage-placeholder"
+					s.forbiddenListSelector = "name=progress-release,owner=helm,werf.io/release-placeholder"
 				})
 			}
 

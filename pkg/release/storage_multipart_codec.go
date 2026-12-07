@@ -26,16 +26,16 @@ import (
 
 const (
 	multipartChunkKey         = "chunk"
-	multipartGroupLabel       = "werf.io/nelm-storage-group"
+	multipartGroupLabel       = "werf.io/release-group"
 	multipartManifest         = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`
 	multipartMessage          = "This release uses Nelm multipart storage. Manage it with Nelm."
 	multipartObjectLimit      = 1 << 20
-	multipartOriginAnnotation = "werf.io/nelm-release-origin"
+	multipartOriginAnnotation = "werf.io/release-origin"
 	multipartOwner            = "nelm"
-	multipartPlaceholderLabel = "werf.io/nelm-storage-placeholder"
-	multipartRoleLabel        = "werf.io/nelm-storage-role"
+	multipartPlaceholderLabel = "werf.io/release-placeholder"
+	multipartRoleLabel        = "werf.io/release-role"
 	multipartStateKey         = "state.json"
-	multipartStateUIDLabel    = "werf.io/nelm-storage-state-uid"
+	multipartStateUIDLabel    = "werf.io/release-state-uid"
 )
 
 var multipartGroups = []string{"resources", "config", "defaults", "archive"}

@@ -208,7 +208,7 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 				require.ErrorContains(t, err, "roll back explicitly to revision 1")
 
 				if sourceHead == "incomplete" {
-					filter := metav1.ListOptions{LabelSelector: "owner=nelm,name=probe,version=1,werf.io/nelm-storage-group=config"}
+					filter := metav1.ListOptions{LabelSelector: "owner=nelm,name=probe,version=1,werf.io/release-group=config"}
 					if backend == "secret" {
 						err = client.CoreV1().Secrets(namespace.Name).DeleteCollection(ctx, metav1.DeleteOptions{}, filter)
 					} else {
@@ -533,7 +533,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				}
 			})
 
-			selector := "owner=nelm,werf.io/nelm-storage-group in (config,defaults,archive)"
+			selector := "owner=nelm,werf.io/release-group in (config,defaults,archive)"
 			if backend == "secret" {
 				parts, err := client.CoreV1().Secrets(namespace.Name).List(ctx, metav1.ListOptions{LabelSelector: selector})
 				require.NoError(t, err)

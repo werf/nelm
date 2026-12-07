@@ -251,13 +251,13 @@ func TestMultipartOrphanCleanup(t *testing.T) {
 				require.NoError(t, err)
 				head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 				require.NoError(t, err)
-				assert.Equal(t, state.UID, head.Labels["werf.io/nelm-storage-state-uid"])
+				assert.Equal(t, state.UID, head.Labels["werf.io/release-state-uid"])
 
 				ordinary := newTestReleaseWithStatus(rls.Name, 1, helmreleasecommon.StatusFailed)
 				ordinary.Manifest = "real ordinary manifest"
 				replacement := newTestStoredObject(t, ordinary)
 				replacement.UID, replacement.ResourceVersion = head.UID, head.ResourceVersion
-				replacement.Labels["werf.io/nelm-storage-state-uid"] = "different"
+				replacement.Labels["werf.io/release-state-uid"] = "different"
 				require.NoError(t, s.backend.update(ctx, replacement))
 				history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
