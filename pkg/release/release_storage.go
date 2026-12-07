@@ -489,19 +489,17 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		return ErrReleaseExists
 	}
 
-	if kubeBackend && entry != nil {
-		if attempt := multipartPlaceholderAttempt(entry.helmHead); attempt != "" {
-			if err := backend.discardMultipartPlaceholder(ctx, entry.helmHead); err != nil {
-				return fmt.Errorf("discard placeholder for revision %d: %w", rls.Version, err)
-			}
+	if kubeBackend && entry != nil && multipartPlaceholderAttempt(entry.helmHead) != "" {
+		if entry.multipartState != nil && entry.multipartState.pinnedForRescue {
+			return fmt.Errorf("revision %d is reserved for rollback; preserving its data", entry.version)
+		}
 
-			metadata.deleteRevision(entry.version)
+		if err := backend.validateMultipartPlaceholder(ctx, entry.helmHead); err != nil {
+			return fmt.Errorf("check placeholder for revision %d: %w", entry.version, err)
+		}
 
-			if entry.multipartState != nil && entry.multipartState.object.Labels[multipartGenerationLabel] != attempt {
-				if err := metadata.recordState(entry.multipartState.object, nil); err != nil {
-					return fmt.Errorf("record state after discarding placeholder: %w", err)
-				}
-			}
+		if err := s.removeRevision(ctx, rls.Name, entry.version, metadata); err != nil {
+			return fmt.Errorf("discard unpublished revision %d: %w", entry.version, err)
 		}
 	}
 

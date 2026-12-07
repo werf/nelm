@@ -247,7 +247,7 @@ func (b *kubeStorageBackend) previousHelmRevision(ctx context.Context, metadata 
 			return previous, nil
 		}
 
-		if _, err := b.readMultipartPlaceholder(ctx, entry.helmHead); err != nil {
+		if err := b.validateMultipartPlaceholder(ctx, entry.helmHead); err != nil {
 			return 0, fmt.Errorf("verify skipped placeholder at revision %d: %w", previous, err)
 		}
 	}

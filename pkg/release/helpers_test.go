@@ -205,25 +205,44 @@ func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Re
 	return obj, state, nil
 }
 
-func multipartTestPartGenerations(ctx context.Context, t *testing.T, backend *kubeStorageBackend, name string, version int) map[string][]string {
+func multipartTestPartIdentities(ctx context.Context, t *testing.T, backend *kubeStorageBackend, name string, version int) map[string]string {
 	t.Helper()
 
 	objects, err := backend.multipartMetadata(ctx, testNamespace, name, version)
 	require.NoError(t, err)
 
-	generations := map[string][]string{}
+	identities := map[string]string{}
 	for _, obj := range objects {
 		if obj.Labels[multipartRoleLabel] != "part" {
 			continue
 		}
 
-		group := obj.Labels[multipartGroupLabel]
-		if !slices.Contains(generations[group], obj.Labels[multipartGenerationLabel]) {
-			generations[group] = append(generations[group], obj.Labels[multipartGenerationLabel])
-		}
+		require.NotEmpty(t, obj.UID, obj.Key)
+		require.NotEmpty(t, obj.ResourceVersion, obj.Key)
+		identities[obj.Key] = obj.UID + "/" + obj.ResourceVersion
 	}
 
-	return generations
+	return identities
+}
+
+func assertNoMultipartGeneration(t *testing.T, obj *storedObject) {
+	t.Helper()
+
+	assert.NotContains(t, obj.Labels, "werf.io/nelm-storage-generation", obj.Key)
+
+	if obj.Labels[multipartRoleLabel] != "state" {
+		return
+	}
+
+	var body struct {
+		Groups map[string]map[string]json.RawMessage `json:"groups"`
+	}
+	require.NoError(t, json.Unmarshal(obj.Body, &body))
+	require.NotEmpty(t, body.Groups)
+
+	for group, descriptor := range body.Groups {
+		assert.NotContains(t, descriptor, "generation", group)
+	}
 }
 
 func multipartTestRelease(t *testing.T, version int) *helmrelease.Release {

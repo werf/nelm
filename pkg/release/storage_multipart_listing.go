@@ -697,7 +697,7 @@ func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {
 	}
 
 	if obj.Labels[multipartRoleLabel] == "part" {
-		group, generation := obj.Labels[multipartGroupLabel], obj.Labels[multipartGenerationLabel]
+		group := obj.Labels[multipartGroupLabel]
 
 		indexStart := strings.LastIndex(obj.Key, ".part-")
 		if indexStart >= 0 {
@@ -705,7 +705,7 @@ func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {
 			state := &multipartState{Name: name, Revision: version}
 
 			validGroup := lo.Contains(multipartGroups, group)
-			if err == nil && index >= 0 && validGroup && len(validation.IsDNS1123Label(generation)) == 0 && obj.Key == multipartPartName(state, group, index) {
+			if err == nil && index >= 0 && validGroup && obj.Key == multipartPartName(state, group, index) {
 				return revision, false, nil
 			}
 		}

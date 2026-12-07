@@ -93,7 +93,11 @@ func (s *ReleaseStorage) FinalizeUninstall(ctx context.Context, name string) err
 			return nil
 		}
 
-		return b.discardMultipartPlaceholder(ctx, head)
+		if err := b.validateMultipartPlaceholder(ctx, head); err != nil {
+			return fmt.Errorf("check placeholder before uninstall: %w", err)
+		}
+
+		return b.deleteMultipartObject(ctx, head)
 	}); err != nil {
 		return fmt.Errorf("clean multipart placeholders: %w", err)
 	}
@@ -563,55 +567,29 @@ func (b *kubeStorageBackend) validateMultipartProjection(state *multipartState, 
 	return b.validateMultipartObject(stub)
 }
 
-func (b *kubeStorageBackend) readMultipartPlaceholder(ctx context.Context, expected *storedObject) (multipartOrigin, error) {
+func (b *kubeStorageBackend) validateMultipartPlaceholder(ctx context.Context, expected *storedObject) error {
 	head, err := b.get(ctx, expected.Namespace, expected.Key)
 	if err != nil {
-		return multipartOrigin{}, fmt.Errorf("get multipart placeholder %q: %w", expected.Key, err)
+		return fmt.Errorf("get multipart placeholder %q: %w", expected.Key, err)
 	}
 
 	if !sameHistoryObject(head, expected) {
-		return multipartOrigin{}, fmt.Errorf("multipart placeholder %q changed; retry the command", head.Key)
+		return fmt.Errorf("multipart placeholder %q changed; retry the command", head.Key)
 	}
 
 	rel, err := decodeStoredObject(head)
 	if err != nil {
-		return multipartOrigin{}, fmt.Errorf("decode multipart placeholder %q: %w", head.Key, err)
+		return fmt.Errorf("decode multipart placeholder %q: %w", head.Key, err)
 	}
 
 	origin, err := multipartStubOrigin(rel)
 	if err != nil {
-		return multipartOrigin{}, fmt.Errorf("read origin of placeholder %q: %w", head.Key, err)
+		return fmt.Errorf("read origin of placeholder %q: %w", head.Key, err)
 	}
 
-	if origin.Attempt == "" || origin.Namespace != head.Namespace || origin.Name != head.Labels[storageLabelName] ||
+	if head.Labels[multipartStateUIDLabel] != "" || origin.Attempt == "" || origin.Namespace != head.Namespace || origin.Name != head.Labels[storageLabelName] ||
 		head.Key != storageKey(origin.Name, origin.Revision) || multipartPlaceholderAttempt(head) != origin.Attempt {
-		return multipartOrigin{}, fmt.Errorf("invalid multipart placeholder %q; preserving its data", head.Key)
-	}
-
-	return origin, nil
-}
-
-func (b *kubeStorageBackend) discardMultipartPlaceholder(ctx context.Context, head *storedObject) error {
-	origin, err := b.readMultipartPlaceholder(ctx, head)
-	if err != nil {
-		return fmt.Errorf("check multipart placeholder before deletion: %w", err)
-	}
-
-	if err := b.deleteMultipartObject(ctx, head); err != nil {
-		return fmt.Errorf("delete multipart placeholder %q: %w", head.Key, err)
-	}
-
-	state, parts, err := b.cleanupRevisionObjects(ctx, head.Namespace, origin.Name, origin.Revision, nil)
-	if err != nil {
-		return fmt.Errorf("collect objects of unpublished revision: %w", err)
-	}
-
-	for _, obj := range append(parts, state) {
-		if obj != nil && obj.Labels[multipartGenerationLabel] == origin.Attempt {
-			if err := b.deleteMultipartObject(ctx, obj); err != nil {
-				return fmt.Errorf("delete unpublished object %q: %w", obj.Key, err)
-			}
-		}
+		return fmt.Errorf("invalid multipart placeholder %q; preserving its data", head.Key)
 	}
 
 	return nil

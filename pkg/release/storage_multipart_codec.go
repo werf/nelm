@@ -26,7 +26,6 @@ import (
 
 const (
 	multipartChunkKey         = "chunk"
-	multipartGenerationLabel  = "werf.io/nelm-storage-generation"
 	multipartGroupLabel       = "werf.io/nelm-storage-group"
 	multipartManifest         = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`
 	multipartMessage          = "This release uses Nelm multipart storage. Manage it with Nelm."
@@ -131,7 +130,6 @@ type multipartPredecessor struct {
 }
 
 type multipartGroup struct {
-	Generation     string `json:"generation"`
 	PartCount      int    `json:"partCount"`
 	CompressedSize int    `json:"compressedSize"`
 	SHA256         string `json:"sha256"`
@@ -177,8 +175,7 @@ func decodeMultipartState(obj *storedObject) (*multipartState, error) {
 
 		digest, err := hex.DecodeString(group.SHA256)
 		if err != nil || len(digest) != sha256.Size ||
-			group.PartCount < 1 || group.PartCount > group.CompressedSize ||
-			len(validation.IsDNS1123Label(group.Generation)) != 0 {
+			group.PartCount < 1 || group.PartCount > group.CompressedSize {
 			return nil, fmt.Errorf("%w: invalid group %q in multipart state %q", ErrReleaseUndecodable, name, obj.Key)
 		}
 	}
@@ -377,14 +374,13 @@ func multipartUserLabels(labels map[string]string) map[string]string {
 	result := withoutSystemLabels(labels)
 	delete(result, multipartRoleLabel)
 	delete(result, multipartGroupLabel)
-	delete(result, multipartGenerationLabel)
 	delete(result, multipartPlaceholderLabel)
 
 	return result
 }
 
 func validateMultipartUserLabels(labels map[string]string) error {
-	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartGenerationLabel, multipartPlaceholderLabel} {
+	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartPlaceholderLabel} {
 		if _, found := labels[key]; found {
 			return fmt.Errorf("release label %q conflicts with multipart storage metadata", key)
 		}

@@ -77,6 +77,30 @@ func TestDeleteMultipartObjectChecksMetadataOnlyAfterTimeout(t *testing.T) {
 	}
 }
 
+func TestMultipartWriteDoesNotReuseDeletingPart(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			part := &storedObject{Namespace: testNamespace, Key: "nelm.release.v1.app.v1.config.part-0", DataKey: multipartChunkKey, Body: []byte("compressed config")}
+			existing := *part
+			require.NoError(t, s.backend.create(ctx, &existing))
+
+			obj, err := s.client.Tracker().Get(s.backend.gvr(), existing.Namespace, existing.Key)
+			require.NoError(t, err)
+			meta, err := apimeta.Accessor(obj)
+			require.NoError(t, err)
+
+			now := metav1.Now()
+			meta.SetDeletionTimestamp(&now)
+			meta.SetFinalizers([]string{"example.com/hold"})
+			require.NoError(t, s.client.Tracker().Update(s.backend.gvr(), obj, existing.Namespace))
+
+			require.ErrorIs(t, s.backend.writeMultipartObject(ctx, part, true), ErrReleaseExists)
+		})
+	}
+}
+
 func TestMultipartStorageObjectNames(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -88,20 +112,21 @@ func TestMultipartStorageObjectNames(t *testing.T) {
 			obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
 			require.NoError(t, err)
 			assert.Equal(t, "nelm.release.v1.multipart.v7", obj.Key)
+			assertNoMultipartGeneration(t, obj)
 
 			for group, descriptor := range state.Groups {
 				for i := range descriptor.PartCount {
 					key := "nelm.release.v1.multipart.v7." + group + ".part-" + strconv.Itoa(i)
 					part, err := s.backend.get(ctx, rel.Namespace, key)
 					require.NoError(t, err, key)
-					assert.Equal(t, descriptor.Generation, part.Labels[multipartGenerationLabel])
+					assertNoMultipartGeneration(t, part)
 				}
 			}
 		})
 	}
 }
 
-func TestMultipartRevisionKeepsOneGenerationPerGroup(t *testing.T) {
+func TestMultipartRevisionKeepsPartsAcrossStateUpdates(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
 			ctx := t.Context()
@@ -118,19 +143,25 @@ func TestMultipartRevisionKeepsOneGenerationPerGroup(t *testing.T) {
 			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: promoted.Name, Namespace: testNamespace, Version: 2}, revisionStateFromRelease(promoted), updateRevisionStateOptions{}))
 
 			for _, rls := range []*helmrelease.Release{created, promoted} {
-				written := multipartTestPartGenerations(ctx, t, s.backend, rls.Name, rls.Version)
-				require.Len(t, written, len(multipartGroups))
+				written := multipartTestPartIdentities(ctx, t, s.backend, rls.Name, rls.Version)
 
-				for group, generations := range written {
-					assert.Len(t, generations, 1, group)
+				_, published, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
+				require.NoError(t, err)
+
+				var partCount int
+				for _, descriptor := range published.Groups {
+					partCount += descriptor.PartCount
 				}
+
+				require.NotZero(t, partCount)
+				require.Len(t, written, partCount)
 
 				state := revisionStateFromRelease(rls)
 				state.Status = helmreleasecommon.StatusSuperseded
 				require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: rls.Version}, state, updateRevisionStateOptions{}))
 				require.NoError(t, s.storage.UpdateLabels(ctx, rls.Name, rls.Version, map[string]string{"owner-marker": "set"}))
 
-				assert.Equal(t, written, multipartTestPartGenerations(ctx, t, s.backend, rls.Name, rls.Version))
+				assert.Equal(t, written, multipartTestPartIdentities(ctx, t, s.backend, rls.Name, rls.Version))
 			}
 		})
 	}
@@ -499,9 +530,11 @@ func TestMultipartPromotionRetryAfterPartFailure(t *testing.T) {
 
 			parts, err := s.backend.snapshotMultipartParts(ctx, rel.Namespace, rel.Name, rel.Version, obj, nil)
 			require.NoError(t, err)
+			require.NotEmpty(t, parts)
+			assertNoMultipartGeneration(t, obj)
 
 			for _, part := range parts {
-				assert.Equal(t, published.Groups[part.Labels[multipartGroupLabel]].Generation, part.Labels[multipartGenerationLabel])
+				assertNoMultipartGeneration(t, part)
 			}
 		})
 	}

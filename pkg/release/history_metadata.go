@@ -129,7 +129,7 @@ func (m *historyMetadata) orphans() []*storedObject {
 			continue
 		}
 
-		if attempt := multipartPlaceholderAttempt(entry.helmHead); attempt != "" && attempt == entry.multipartState.object.Labels[multipartGenerationLabel] {
+		if multipartPlaceholderAttempt(entry.helmHead) != "" {
 			continue
 		}
 

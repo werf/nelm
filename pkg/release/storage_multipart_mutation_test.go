@@ -144,7 +144,7 @@ func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 				const staleKey = "nelm.release.v1.multipart.v1.config.part-99"
 				require.NoError(t, s.backend.create(ctx, &storedObject{
 					Namespace: testNamespace, Key: staleKey, DataKey: multipartChunkKey, Body: []byte("stale"), Binary: true,
-					Labels: map[string]string{storageLabelOwner: multipartOwner, storageLabelName: "multipart", storageLabelVersion: "1", multipartRoleLabel: "part", multipartGroupLabel: "config", multipartGenerationLabel: "stale"},
+					Labels: map[string]string{storageLabelOwner: multipartOwner, storageLabelName: "multipart", storageLabelVersion: "1", multipartRoleLabel: "part", multipartGroupLabel: "config"},
 				}))
 
 				client := paginateTestMultipartListing(t, s, heads)

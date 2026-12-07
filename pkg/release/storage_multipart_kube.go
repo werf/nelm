@@ -164,7 +164,6 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 		body := groups[name]
 
 		descriptor := multipartGroup{
-			Generation:     next.WriteFence,
 			CompressedSize: len(body),
 			SHA256:         fmt.Sprintf("%x", sha256.Sum256(body)),
 			PartCount:      (len(body) + multipartObjectLimit - 1) / multipartObjectLimit,
@@ -181,12 +180,11 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 				Body:      chunk,
 				Binary:    true,
 				Labels: map[string]string{
-					storageLabelOwner:        multipartOwner,
-					storageLabelName:         rls.Name,
-					storageLabelVersion:      strconv.Itoa(rls.Version),
-					multipartRoleLabel:       "part",
-					multipartGroupLabel:      name,
-					multipartGenerationLabel: descriptor.Generation,
+					storageLabelOwner:   multipartOwner,
+					storageLabelName:    rls.Name,
+					storageLabelVersion: strconv.Itoa(rls.Version),
+					multipartRoleLabel:  "part",
+					multipartGroupLabel: name,
 				},
 			}
 			if err := b.validateMultipartObject(part); err != nil {
@@ -202,8 +200,6 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 	if err != nil {
 		return nil, fmt.Errorf("build multipart state object: %w", err)
 	}
-
-	nextObject.Labels[multipartGenerationLabel] = next.WriteFence
 
 	if err := b.validateMultipartObject(nextObject); err != nil {
 		return nil, fmt.Errorf("validate multipart state object: %w", err)
@@ -246,10 +242,6 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 	submitted := obj.Body
 	if err := b.writeMultipartObject(ctx, obj, true); err != nil {
 		return nil, fmt.Errorf("write multipart state %q: %w", obj.Key, err)
-	}
-
-	if obj.Labels[multipartGenerationLabel] != state.WriteFence {
-		return nil, fmt.Errorf("multipart state %q lost its generation", obj.Key)
 	}
 
 	if !bytes.Equal(submitted, obj.Body) {
@@ -348,7 +340,7 @@ func (b *kubeStorageBackend) writeMultipartObject(ctx context.Context, obj *stor
 	}
 
 	observed, err := b.get(ctx, obj.Namespace, obj.Key)
-	if err == nil &&
+	if err == nil && !observed.deleting &&
 		observed.UID != "" && observed.ResourceVersion != "" &&
 		(creating || observed.UID == uid && observed.ResourceVersion != rv) &&
 		sameMultipartContent(observed, obj) {

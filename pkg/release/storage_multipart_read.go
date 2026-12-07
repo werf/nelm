@@ -391,8 +391,7 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *stored
 			labels[storageLabelName] != state.Name ||
 			labels[storageLabelVersion] != fmt.Sprint(state.Revision) ||
 			labels[multipartRoleLabel] != "part" ||
-			labels[multipartGroupLabel] != name ||
-			labels[multipartGenerationLabel] != descriptor.Generation {
+			labels[multipartGroupLabel] != name {
 			return nil, fmt.Errorf("%w: part %q has invalid ownership or identity", ErrReleaseUndecodable, key)
 		}
 
