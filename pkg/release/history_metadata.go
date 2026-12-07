@@ -16,14 +16,13 @@ type historyMetadata struct {
 }
 
 type historyEntry struct {
-	version                int
-	head                   *storedObject
-	state                  *historyState
-	revision               Revision
-	visible                bool
-	ignored                bool
-	ordinaryObserved       bool
-	ordinaryPayloadChanged bool
+	version          int
+	head             *storedObject
+	state            *historyState
+	revision         Revision
+	visible          bool
+	ignored          bool
+	ordinaryObserved bool
 }
 
 type historyState struct {

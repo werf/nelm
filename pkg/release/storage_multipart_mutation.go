@@ -388,7 +388,7 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	backend, kubernetes := s.backend.(*kubeStorageBackend)
 	if entry := metadata.entry(revision.Version); kubernetes && entry != nil && entry.head != nil {
 		switch {
-		case update.full != nil && entry.ordinaryObserved && !entry.ordinaryPayloadChanged && !entry.revision.Multipart:
+		case update.full != nil && entry.ordinaryObserved && !entry.revision.Multipart:
 			head, full = entry.head, update.full
 		case entry.state != nil && entry.state.decoded != nil && entry.state.object.head == entry.head:
 			head = entry.head

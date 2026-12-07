@@ -552,7 +552,6 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 		}
 	}
 
-	submitted := obj.Body
 	if write != nil {
 		if _, err := backend.discardStagedRevision(ctx, namespace, rls.Name, rls.Version, nil, metadata, inventory); err != nil {
 			return fmt.Errorf("discard staged revision before publication: %w", err)
@@ -581,7 +580,6 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 
 		if entry := metadata.entry(rls.Version); entry != nil {
 			entry.ordinaryObserved = true
-			entry.ordinaryPayloadChanged = !bytes.Equal(submitted, obj.Body)
 		}
 	}
 
@@ -742,7 +740,6 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 		return nil
 	}
 
-	submitted := obj.Body
 	if err := s.backend.update(ctx, obj); err != nil {
 		return fmt.Errorf("update release object %q (namespace: %q): %w", obj.Key, obj.Namespace, err)
 	}
@@ -754,10 +751,6 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 	if metadata != nil {
 		if err := metadata.recordRevision(obj, nil, nil); err != nil {
 			return fmt.Errorf("record stored revision: %w", err)
-		}
-
-		if entry := metadata.entry(rls.Version); entry != nil && !bytes.Equal(submitted, obj.Body) {
-			entry.ordinaryPayloadChanged = true
 		}
 	}
 

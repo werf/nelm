@@ -12,7 +12,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1124,43 +1123,6 @@ func TestMultipartHistoryKeepsCreatedRevisionIdentity(t *testing.T) {
 	revisions := historyRevisions(t, history)
 	require.Len(t, revisions, 1)
 	assert.True(t, revisions[0].Multipart)
-}
-
-func TestOrdinaryHistoryDoesNotReusePayloadRewrittenOnUpdate(t *testing.T) {
-	ctx := t.Context()
-	s := newTestMultipartStorage(t, kubeStorageKindConfigMap)
-	rel := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
-	rel.Manifest = "original"
-	full := multipartTestAccessor(t, rel)
-	history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-	require.NoError(t, err)
-	require.NoError(t, history.CreateRelease(ctx, full))
-	revision := historyRevisions(t, history)[0]
-
-	s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-		object := action.(k8stesting.UpdateAction).GetObject().(*corev1.ConfigMap)
-		admitted, err := decodeRelease([]byte(object.Data[kubeStorageDataKey]))
-		require.NoError(t, err)
-
-		admitted.Manifest = "server rewrite"
-		body, err := encodeRelease(admitted)
-		require.NoError(t, err)
-
-		object.Data[kubeStorageDataKey] = string(body)
-
-		return false, nil, nil
-	})
-
-	opts := UpdateReleaseStateOptions{FullRelease: full}
-	require.NoError(t, history.UpdateReleaseState(ctx, revision, RevisionState{Status: helmreleasecommon.StatusFailed}, opts))
-
-	s.client.ReactionChain = s.client.ReactionChain[1:]
-	_, err = history.LoadRevision(ctx, revision, LoadRevisionOptions{})
-	require.NoError(t, err)
-	require.NoError(t, history.UpdateReleaseState(ctx, revision, RevisionState{Status: helmreleasecommon.StatusSuperseded}, opts))
-	stored, err := getTestRelease(ctx, s.storage, rel.Name, 1)
-	require.NoError(t, err)
-	assert.Equal(t, "server rewrite", stored.Manifest())
 }
 
 func TestHistoryRefreshesMetadataAfterMutationError(t *testing.T) {
