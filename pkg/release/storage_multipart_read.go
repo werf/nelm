@@ -123,9 +123,8 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 		err  error
 	)
 	if kubernetes && revision.Multipart {
-		if entry := snapshot.entry(revision.Version); entry != nil && entry.visible && !entry.ignored &&
-			entry.head != nil && entry.state != nil && entry.state.object.head == entry.head {
-			head = entry.head
+		if entry := snapshot.entry(revision.Version); entry != nil && entry.visible && !entry.hiddenByRecovery && entry.hasLinkedMultipartState() {
+			head = entry.helmHead
 		}
 
 		if head == nil {

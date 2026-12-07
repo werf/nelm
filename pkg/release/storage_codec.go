@@ -50,7 +50,6 @@ type storedObject struct {
 	UID             string
 
 	deleting bool
-	head     *storedObject
 	kubeMeta *metav1.ObjectMeta
 }
 

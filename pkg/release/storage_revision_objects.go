@@ -30,10 +30,10 @@ func copyMultipartChartSummary(summary *ReleaseSummaryChart) *ReleaseSummaryChar
 
 func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedObject, revision Revision, snapshot *historyMetadata) (*storedObject, *multipartState, error) {
 	entry := snapshot.entry(revision.Version)
-	if entry != nil && !snapshot.readOnly && entry.state != nil &&
-		!head.deleting && cachedObjectMatches(head, entry.head) &&
-		entry.state.object.head == entry.head && entry.state.decoded != nil {
-		return entry.state.object, entry.state.decoded, nil
+	if entry != nil && !snapshot.readOnly && entry.hasLinkedMultipartState() &&
+		!head.deleting && cachedObjectMatches(head, entry.helmHead) &&
+		entry.multipartState.decoded != nil {
+		return entry.multipartState.object, entry.multipartState.decoded, nil
 	}
 
 	obj, state, err := b.linkedMultipartState(ctx, head, revision)
@@ -45,7 +45,7 @@ func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedO
 		return obj, nil, nil
 	}
 
-	if entry != nil && entry.state != nil && cachedObjectMatches(head, entry.head) && entry.state.object.UID != obj.UID {
+	if entry != nil && entry.multipartState != nil && cachedObjectMatches(head, entry.helmHead) && entry.multipartState.object.UID != obj.UID {
 		return nil, nil, fmt.Errorf("multipart state %q changed since the history was read; retry the command", obj.Key)
 	}
 

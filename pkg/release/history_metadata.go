@@ -16,16 +16,22 @@ type historyMetadata struct {
 }
 
 type historyEntry struct {
-	version          int
-	head             *storedObject
-	state            *historyState
-	revision         Revision
+	version  int
+	revision Revision
+
+	helmHead       *storedObject
+	multipartState *cachedMultipartState
+
 	visible          bool
-	ignored          bool
+	hiddenByRecovery bool
 	ordinaryObserved bool
 }
 
-type historyState struct {
+func (e *historyEntry) hasLinkedMultipartState() bool {
+	return e.helmHead != nil && e.multipartState != nil && linkedMultipartHead(e.helmHead, e.multipartState.object)
+}
+
+type cachedMultipartState struct {
 	object          *storedObject
 	decoded         *multipartState
 	pinnedForRescue bool
@@ -70,7 +76,7 @@ func (m *historyMetadata) ensureEntry(version int) *historyEntry {
 func (m *historyMetadata) revisions() []Revision {
 	var revisions []Revision
 	for _, entry := range m.entries {
-		if entry.visible && !entry.ignored {
+		if entry.visible && !entry.hiddenByRecovery {
 			revision := entry.revision
 			revision.Annotations = maps.Clone(revision.Annotations)
 			revisions = append(revisions, revision)
@@ -80,17 +86,12 @@ func (m *historyMetadata) revisions() []Revision {
 	return revisions
 }
 
-func newHistoryMetadata(name string, objects, orphans []*storedObject) (*historyMetadata, error) {
+func newHistoryMetadata(name string, objects []revisionObjects, orphans []*storedObject) (*historyMetadata, error) {
 	m := &historyMetadata{name: name, entries: make([]*historyEntry, 0, len(objects)+len(orphans))}
 
 	for _, obj := range objects {
-		head, state := obj.head, obj
-		if head == nil {
-			head, state = obj, nil
-		}
-
-		if err := m.recordRevision(head, state, nil); err != nil {
-			return nil, fmt.Errorf("record revision from %q: %w", obj.Key, err)
+		if err := m.recordRevision(obj.helmHead, obj.multipartState, nil); err != nil {
+			return nil, fmt.Errorf("record revision from %q: %w", obj.primary().Key, err)
 		}
 	}
 
@@ -103,16 +104,16 @@ func newHistoryMetadata(name string, objects, orphans []*storedObject) (*history
 	return m, nil
 }
 
-func (m *historyMetadata) objects() []*storedObject {
-	var objects []*storedObject
+func (m *historyMetadata) objects() []revisionObjects {
+	var objects []revisionObjects
 	for _, entry := range m.entries {
-		if !entry.visible || entry.head == nil {
+		if !entry.visible || entry.helmHead == nil {
 			continue
 		}
 
-		obj := entry.head
-		if entry.state != nil && entry.state.object.head == entry.head {
-			obj = entry.state.object
+		obj := revisionObjects{helmHead: entry.helmHead}
+		if entry.hasLinkedMultipartState() {
+			obj.multipartState = entry.multipartState.object
 		}
 
 		objects = append(objects, obj)
@@ -124,15 +125,15 @@ func (m *historyMetadata) objects() []*storedObject {
 func (m *historyMetadata) orphans() []*storedObject {
 	var orphans []*storedObject
 	for _, entry := range m.entries {
-		if entry.state == nil || entry.state.object.head != nil {
+		if entry.multipartState == nil || entry.hasLinkedMultipartState() {
 			continue
 		}
 
-		if attempt := multipartPlaceholderAttempt(entry.head); attempt != "" && attempt == entry.state.object.Labels[multipartGenerationLabel] {
+		if attempt := multipartPlaceholderAttempt(entry.helmHead); attempt != "" && attempt == entry.multipartState.object.Labels[multipartGenerationLabel] {
 			continue
 		}
 
-		orphans = append(orphans, entry.state.object)
+		orphans = append(orphans, entry.multipartState.object)
 	}
 
 	return orphans
@@ -140,16 +141,16 @@ func (m *historyMetadata) orphans() []*storedObject {
 
 func (m *historyMetadata) pinRescue(source *storedObject) {
 	for _, entry := range m.entries {
-		if entry.state != nil {
-			entry.state.pinnedForRescue = source != nil && source.UID == entry.state.object.UID
+		if entry.multipartState != nil {
+			entry.multipartState.pinnedForRescue = source != nil && source.UID == entry.multipartState.object.UID
 		}
 	}
 }
 
 func (m *historyMetadata) rescueRevision() (int, string) {
 	for _, entry := range m.entries {
-		if entry.state != nil && entry.state.pinnedForRescue {
-			return entry.version, entry.state.object.UID
+		if entry.multipartState != nil && entry.multipartState.pinnedForRescue {
+			return entry.version, entry.multipartState.object.UID
 		}
 	}
 
@@ -162,15 +163,15 @@ func (m *historyMetadata) revisionObjects(namespace string, version int) (*store
 		return nil, nil
 	}
 
-	if entry.head != nil && entry.head.Namespace != namespace || entry.state != nil && entry.state.object.Namespace != namespace {
+	if entry.helmHead != nil && entry.helmHead.Namespace != namespace || entry.multipartState != nil && entry.multipartState.object.Namespace != namespace {
 		return nil, nil
 	}
 
-	if entry.state != nil {
-		return entry.head, entry.state.object
+	if entry.multipartState != nil {
+		return entry.helmHead, entry.multipartState.object
 	}
 
-	return entry.head, nil
+	return entry.helmHead, nil
 }
 
 func (m *historyMetadata) recordState(obj *storedObject, decoded *multipartState) error {
@@ -180,18 +181,14 @@ func (m *historyMetadata) recordState(obj *storedObject, decoded *multipartState
 	}
 
 	entry := m.ensureEntry(version)
-	previous := entry.state
+	previous := entry.multipartState
 
-	entry.state = &historyState{object: historyObjectMetadata(obj), decoded: decoded}
+	entry.multipartState = &cachedMultipartState{object: historyObjectMetadata(obj), decoded: decoded}
 	if previous != nil && previous.object.UID == obj.UID {
-		entry.state.pinnedForRescue = previous.pinnedForRescue
+		entry.multipartState.pinnedForRescue = previous.pinnedForRescue
 		if decoded == nil && sameHistoryObject(previous.object, obj) {
-			entry.state.decoded = previous.decoded
+			entry.multipartState.decoded = previous.decoded
 		}
-	}
-
-	if entry.head != nil && linkedMultipartHead(entry.head, obj) {
-		entry.state.object.head = entry.head
 	}
 
 	return nil
@@ -214,11 +211,9 @@ func (m *historyMetadata) recordRevision(head, state *storedObject, decoded *mul
 		_, storedState = m.revisionObjects(head.Namespace, revision.Version)
 	}
 
-	obj := head
+	obj := revisionObjects{helmHead: head}
 	if storedState != nil && linkedMultipartHead(head, storedState) {
-		linked := *storedState
-		linked.head = head
-		obj = &linked
+		obj.multipartState = storedState
 	}
 
 	logical, visible, err := logicalObjectRevision(obj)
@@ -234,22 +229,19 @@ func (m *historyMetadata) recordRevision(head, state *storedObject, decoded *mul
 
 	entry := m.ensureEntry(revision.Version)
 
-	entry.head, entry.revision, entry.visible = head, logical, visible
-	if entry.state != nil {
-		entry.state.object.head = obj.head
-	}
+	entry.helmHead, entry.revision, entry.visible = head, logical, visible
 
 	return nil
 }
 
 func (m *historyMetadata) removeOrphan(version int, obj *storedObject) {
 	i, found := m.index(version)
-	if !found || m.entries[i].state == nil || m.entries[i].state.object.UID != obj.UID {
+	if !found || m.entries[i].multipartState == nil || m.entries[i].multipartState.object.UID != obj.UID {
 		return
 	}
 
-	m.entries[i].state = nil
-	if m.entries[i].head == nil {
+	m.entries[i].multipartState = nil
+	if m.entries[i].helmHead == nil {
 		m.entries = slices.Delete(m.entries, i, i+1)
 	}
 }
@@ -263,7 +255,7 @@ func (m *historyMetadata) deleteRevision(version int) {
 func historyObjectMetadata(obj *storedObject) *storedObject {
 	metadata := *obj
 
-	metadata.Body, metadata.head = nil, nil
+	metadata.Body = nil
 	if metadata.kubeMeta != nil {
 		meta := *metadata.kubeMeta
 		meta.ManagedFields = nil

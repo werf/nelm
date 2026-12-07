@@ -381,45 +381,45 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	}
 
 	var (
-		head *storedObject
-		full helmrel.Accessor
+		helmHead *storedObject
+		full     helmrel.Accessor
 	)
 
 	backend, kubernetes := s.backend.(*kubeStorageBackend)
-	if entry := metadata.entry(revision.Version); kubernetes && entry != nil && entry.head != nil {
+	if entry := metadata.entry(revision.Version); kubernetes && entry != nil && entry.helmHead != nil {
 		switch {
 		case update.full != nil && entry.ordinaryObserved && !entry.revision.Multipart:
-			head, full = entry.head, update.full
-		case entry.state != nil && entry.state.decoded != nil && entry.state.object.head == entry.head:
-			head = entry.head
+			helmHead, full = entry.helmHead, update.full
+		case entry.hasLinkedMultipartState() && entry.multipartState.decoded != nil:
+			helmHead = entry.helmHead
 		}
 	}
 
 	key := storageKey(revision.Name, revision.Version)
-	if head == nil && (kubernetes || update.state != nil) {
-		head, err = s.backend.get(ctx, namespace, key)
+	if helmHead == nil && (kubernetes || update.state != nil) {
+		helmHead, err = s.backend.get(ctx, namespace, key)
 		if err != nil {
 			return fmt.Errorf("get release object %q (namespace: %q): %w", key, namespace, err)
 		}
 	}
 
 	if kubernetes {
-		if multipartPlaceholderAttempt(head) != "" {
+		if multipartPlaceholderAttempt(helmHead) != "" {
 			return ErrReleaseNotFound
 		}
 
-		obj, stored, err := backend.loadHistoryState(ctx, head, revision, metadata)
+		obj, stored, err := backend.loadHistoryState(ctx, helmHead, revision, metadata)
 		if err != nil {
 			return fmt.Errorf("read state before updating revision metadata: %w", err)
 		}
 
 		if stored != nil {
-			return backend.updateMultipartRevisionMetadata(ctx, head, obj, stored, update, metadata)
+			return backend.updateMultipartRevisionMetadata(ctx, helmHead, obj, stored, update, metadata)
 		}
 	}
 
 	if update.state != nil {
-		return s.updateOrdinaryRevisionState(ctx, revision, head, *update.state, full, metadata)
+		return s.updateOrdinaryRevisionState(ctx, revision, helmHead, *update.state, full, metadata)
 	}
 
 	if err := s.backend.updateLabels(ctx, namespace, key, withoutSystemLabels(update.labels)); err != nil {
@@ -626,7 +626,7 @@ func (b *kubeStorageBackend) discardStagedRevision(ctx context.Context, namespac
 	if state != nil {
 		entry := metadata.entry(version)
 
-		pinned := entry != nil && entry.state != nil && entry.state.pinnedForRescue && entry.state.object.UID == state.UID
+		pinned := entry != nil && entry.multipartState != nil && entry.multipartState.pinnedForRescue && entry.multipartState.object.UID == state.UID
 		if head == nil || linkedMultipartHead(head, state) || pinned {
 			return nil, fmt.Errorf("multipart state %q is still present; retry the command", state.Key)
 		}

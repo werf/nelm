@@ -32,8 +32,10 @@ func (s *ReleaseStorage) handleFailedHelmOperations(ctx context.Context, name st
 
 	var latest, lastSuccess int
 
-	for _, obj := range metadata.objects() {
-		r, valid, err := logicalObjectRevision(obj)
+	for _, objects := range metadata.objects() {
+		obj := objects.primary()
+
+		r, valid, err := logicalObjectRevision(objects)
 		if err != nil {
 			return result, fmt.Errorf("read revision from storage object %q: %w", obj.Key, err)
 		}
@@ -56,7 +58,7 @@ func (s *ReleaseStorage) handleFailedHelmOperations(ctx context.Context, name st
 			heads[r.Version] = obj
 		}
 
-		native := r.Multipart && obj.head != nil && !r.PayloadAbsent || !r.Multipart && marker == storageAnnotationReleaseVersionV1
+		native := r.Multipart && objects.multipartState != nil && !r.PayloadAbsent || !r.Multipart && marker == storageAnnotationReleaseVersionV1
 		if native && (r.Status == helmreleasecommon.StatusDeployed.String() || r.Status == helmreleasecommon.StatusSuperseded.String()) {
 			lastSuccess = max(lastSuccess, r.Version)
 		}
@@ -185,7 +187,7 @@ func (b *kubeStorageBackend) discardHelmRollbackTail(ctx context.Context, metada
 		}
 
 		if readOnly {
-			metadata.entry(latest).ignored = true
+			metadata.entry(latest).hiddenByRecovery = true
 		} else {
 			if err := b.deleteMultipartObject(ctx, head); err != nil {
 				return fmt.Errorf("remove interrupted Helm rollback revision %d: %w", latest, err)
@@ -241,11 +243,11 @@ func readHelmHeadDiagnostic(ctx context.Context, b storageBackend, head *storedO
 func (b *kubeStorageBackend) previousHelmRevision(ctx context.Context, metadata *historyMetadata, version int) (int, error) {
 	for previous := version - 1; previous > 0; previous-- {
 		entry := metadata.entry(previous)
-		if entry == nil || multipartPlaceholderAttempt(entry.head) == "" {
+		if entry == nil || multipartPlaceholderAttempt(entry.helmHead) == "" {
 			return previous, nil
 		}
 
-		if _, err := b.readMultipartPlaceholder(ctx, entry.head); err != nil {
+		if _, err := b.readMultipartPlaceholder(ctx, entry.helmHead); err != nil {
 			return 0, fmt.Errorf("verify skipped placeholder at revision %d: %w", previous, err)
 		}
 	}

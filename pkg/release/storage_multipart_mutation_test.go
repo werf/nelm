@@ -93,13 +93,14 @@ func TestMultipartCleanupPreservesLinkedStateWithBackupHead(t *testing.T) {
 			stateObj, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
 			require.NoError(t, err)
 
-			stateObj.head = head
+			linked := revisionObjects{helmHead: head, multipartState: stateObj}
 			backup := *head
 			backup.Key += "-backup"
 			backup.UID, backup.ResourceVersion = "", ""
 			require.NoError(t, s.backend.create(ctx, &backup))
 
-			for _, objects := range [][]*storedObject{{stateObj, &backup}, {&backup, stateObj}} {
+			backupObjects := revisionObjects{helmHead: &backup}
+			for _, objects := range [][]revisionObjects{{linked, backupObjects}, {backupObjects, linked}} {
 				snapshot, err := newHistoryMetadata(rel.Name, objects, nil)
 				require.NoError(t, err)
 				assert.Empty(t, snapshot.orphans())

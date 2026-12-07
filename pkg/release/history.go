@@ -253,7 +253,7 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 	}
 
 	entry := h.snapshot.entry(revision.Version)
-	if entry == nil || !entry.visible || entry.ignored {
+	if entry == nil || !entry.visible || entry.hiddenByRecovery {
 		return ErrReleaseNotFound
 	}
 
@@ -323,8 +323,8 @@ func (h *History) ensureSnapshot(ctx context.Context, restoreReadOnly bool) erro
 
 	if h.snapshot.stale {
 		version, uid := h.snapshot.rescueRevision()
-		if entry := snapshot.entry(version); entry != nil && entry.state != nil && entry.state.object.UID == uid {
-			entry.state.pinnedForRescue = true
+		if entry := snapshot.entry(version); entry != nil && entry.multipartState != nil && entry.multipartState.object.UID == uid {
+			entry.multipartState.pinnedForRescue = true
 		}
 
 		if err := h.restorePayloadAvailability(ctx, snapshot); err != nil {
@@ -355,17 +355,17 @@ func (h *History) restorePayloadAvailability(ctx context.Context, snapshot *hist
 			continue
 		}
 
-		if cachedObjectMatches(entry.head, previous.head) {
+		if cachedObjectMatches(entry.helmHead, previous.helmHead) {
 			entry.revision.PayloadAbsent = true
 			continue
 		}
 
-		diagnostic, err := readHelmHeadDiagnostic(ctx, h.storage.backend, entry.head)
+		diagnostic, err := readHelmHeadDiagnostic(ctx, h.storage.backend, entry.helmHead)
 		if err != nil {
 			return fmt.Errorf("inspect revision %d: %w", entry.version, err)
 		}
 
-		revision, err := classifyMultipartHead(diagnostic, entry.head, entry.revision)
+		revision, err := classifyMultipartHead(diagnostic, entry.helmHead, entry.revision)
 		if err != nil {
 			return fmt.Errorf("identify payload of revision %d: %w", entry.version, err)
 		}

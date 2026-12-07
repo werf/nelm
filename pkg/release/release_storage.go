@@ -379,7 +379,7 @@ func (s *ReleaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 			body = obj
 		}
 
-		summary, err := backend.summarizeLogicalObject(ctx, obj, body)
+		summary, err := backend.summarizeLogicalObject(ctx, revisionObjects{helmHead: obj}, body)
 		if err != nil {
 			return nil, fmt.Errorf("summarize release object %q: %w", key, err)
 		}
@@ -490,15 +490,15 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	}
 
 	if kubeBackend && entry != nil {
-		if attempt := multipartPlaceholderAttempt(entry.head); attempt != "" {
-			if err := backend.discardMultipartPlaceholder(ctx, entry.head); err != nil {
+		if attempt := multipartPlaceholderAttempt(entry.helmHead); attempt != "" {
+			if err := backend.discardMultipartPlaceholder(ctx, entry.helmHead); err != nil {
 				return fmt.Errorf("discard placeholder for revision %d: %w", rls.Version, err)
 			}
 
 			metadata.deleteRevision(entry.version)
 
-			if entry.state != nil && entry.state.object.Labels[multipartGenerationLabel] != attempt {
-				if err := metadata.recordState(entry.state.object, nil); err != nil {
+			if entry.multipartState != nil && entry.multipartState.object.Labels[multipartGenerationLabel] != attempt {
+				if err := metadata.recordState(entry.multipartState.object, nil); err != nil {
 					return fmt.Errorf("record state after discarding placeholder: %w", err)
 				}
 			}
@@ -613,7 +613,7 @@ func (s *ReleaseStorage) readableRevisions(ctx context.Context, namespace, name 
 		return nil, fmt.Errorf("list storage metadata of release %q (namespace: %q): %w", name, namespace, err)
 	}
 
-	return objectRevisions(ctx, objects, false, false)
+	return objectRevisions(ctx, ordinaryRevisionObjects(objects), false, false)
 }
 
 func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, pinnedVersion int, inventory multipartCleanupInventory) error {
@@ -657,7 +657,11 @@ func (s *ReleaseStorage) requireNamespace() (string, error) {
 	return s.namespace, nil
 }
 
-func (s *ReleaseStorage) revisionSnapshot(ctx context.Context, name string) ([]*storedObject, []*storedObject, error) {
+func ordinaryRevisionObjects(heads []*storedObject) []revisionObjects {
+	return lo.Map(heads, func(head *storedObject, _ int) revisionObjects { return revisionObjects{helmHead: head} })
+}
+
+func (s *ReleaseStorage) revisionSnapshot(ctx context.Context, name string) ([]revisionObjects, []*storedObject, error) {
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return nil, nil, fmt.Errorf("get namespace for revision history: %w", err)
@@ -667,18 +671,21 @@ func (s *ReleaseStorage) revisionSnapshot(ctx context.Context, name string) ([]*
 		return nil, nil, errors.New("release name is required")
 	}
 
-	var objects, orphans []*storedObject
 	if b, ok := s.backend.(*kubeStorageBackend); ok {
-		objects, orphans, err = b.logicalRevisionObjects(ctx, namespace, name, "")
-	} else {
-		objects, err = s.backend.listMetadata(ctx, namespace, name, true)
+		objects, orphans, err := b.logicalRevisionObjects(ctx, namespace, name, "")
+		if err != nil {
+			return nil, nil, fmt.Errorf("list revision metadata for release %q: %w", name, err)
+		}
+
+		return objects, orphans, nil
 	}
 
+	heads, err := s.backend.listMetadata(ctx, namespace, name, true)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list revision metadata for release %q: %w", name, err)
 	}
 
-	return objects, orphans, nil
+	return ordinaryRevisionObjects(heads), nil, nil
 }
 
 func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject, metadata *historyMetadata) error {
