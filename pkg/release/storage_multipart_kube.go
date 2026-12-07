@@ -176,7 +176,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 		for chunk := range slices.Chunk(body, multipartObjectLimit) {
 			part := &storedObject{
 				Namespace: ordinary.Namespace,
-				Key:       multipartPartName(&next, name, descriptor.Generation, index),
+				Key:       multipartPartName(&next, name, index),
 				DataKey:   multipartChunkKey,
 				Body:      chunk,
 				Binary:    true,

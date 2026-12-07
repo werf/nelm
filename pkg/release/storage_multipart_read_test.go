@@ -126,7 +126,7 @@ func TestMultipartConfigDiagnosticsAndReadErrors(t *testing.T) {
 			require.NoError(t, err)
 
 			group := index.Groups["config"]
-			part, err := s.backend.get(ctx, obj.Namespace, multipartPartName(index, "config", group.Generation, 0))
+			part, err := s.backend.get(ctx, obj.Namespace, multipartPartName(index, "config", 0))
 			require.NoError(t, err)
 
 			var malformed bytes.Buffer
@@ -295,7 +295,7 @@ func TestMultipartPartPrunedDuringRead(t *testing.T) {
 			_, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
 			require.NoError(t, err)
 
-			part := multipartPartName(state, "resources", state.Groups["resources"].Generation, 0)
+			part := multipartPartName(state, "resources", 0)
 
 			gvr := s.backend.gvr()
 			s.client.PrependReactor("get", gvr.Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -325,7 +325,7 @@ func TestMultipartRequestedGroupsCheckIntegrityWithoutLoadingOthers(t *testing.T
 				_, state, err := s.backend.readMultipartState(ctx, revision)
 				require.NoError(t, err)
 
-				key := multipartPartName(state, "config", state.Groups["config"].Generation, 0)
+				key := multipartPartName(state, "config", 0)
 				part, err := s.backend.get(ctx, testNamespace, key)
 				require.NoError(t, err)
 
@@ -427,8 +427,7 @@ func TestOrphanMissingPartDoesNotHideOrdinaryRevision(t *testing.T) {
 	_, state, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
 	require.NoError(t, err)
 
-	descriptor := state.Groups["config"]
-	require.NoError(t, s.backend.delete(ctx, testNamespace, multipartPartName(state, "config", descriptor.Generation, 0)))
+	require.NoError(t, s.backend.delete(ctx, testNamespace, multipartPartName(state, "config", 0)))
 	got, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 	require.NoError(t, err)
 	assert.NotEqual(t, rls.Manifest, got.Manifest())

@@ -77,6 +77,30 @@ func TestDeleteMultipartObjectChecksMetadataOnlyAfterTimeout(t *testing.T) {
 	}
 }
 
+func TestMultipartStorageObjectNames(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 7)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+
+			obj, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
+			require.NoError(t, err)
+			assert.Equal(t, "nelm.release.v1.multipart.v7", obj.Key)
+
+			for group, descriptor := range state.Groups {
+				for i := range descriptor.PartCount {
+					key := "nelm.release.v1.multipart.v7." + group + ".part-" + strconv.Itoa(i)
+					part, err := s.backend.get(ctx, rel.Namespace, key)
+					require.NoError(t, err, key)
+					assert.Equal(t, descriptor.Generation, part.Labels[multipartGenerationLabel])
+				}
+			}
+		})
+	}
+}
+
 func TestMultipartRevisionKeepsOneGenerationPerGroup(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {

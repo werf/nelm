@@ -18,7 +18,7 @@ import (
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
-var multipartObjectKeyPattern = regexp.MustCompile(`^nelm\.release\.v1\..+\.v[1-9][0-9]*\.(state|(resources|config|defaults|archive)\.[a-z0-9-]+\.part-(0|[1-9][0-9]*))$`)
+var multipartObjectKeyPattern = regexp.MustCompile(`^nelm\.release\.v1\..+\.v[1-9][0-9]*(\.(resources|config|defaults|archive)\.part-(0|[1-9][0-9]*))?$`)
 
 // The Helm head is required. A multipart state is present only when linked to that head.
 type revisionObjects struct {
@@ -705,7 +705,7 @@ func multipartObjectRevision(obj *storedObject) (Revision, bool, error) {
 			state := &multipartState{Name: name, Revision: version}
 
 			validGroup := lo.Contains(multipartGroups, group)
-			if err == nil && index >= 0 && validGroup && len(validation.IsDNS1123Label(generation)) == 0 && obj.Key == multipartPartName(state, group, generation, index) {
+			if err == nil && index >= 0 && validGroup && len(validation.IsDNS1123Label(generation)) == 0 && obj.Key == multipartPartName(state, group, index) {
 				return revision, false, nil
 			}
 		}

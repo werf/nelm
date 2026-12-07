@@ -361,12 +361,12 @@ func encodeMultipartGroup(value any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func multipartPartName(state *multipartState, group, generation string, index int) string {
-	return fmt.Sprintf("nelm.release.v1.%s.v%d.%s.%s.part-%d", state.Name, state.Revision, group, generation, index)
+func multipartPartName(state *multipartState, group string, index int) string {
+	return fmt.Sprintf("%s.%s.part-%d", multipartStateName(state.Name, state.Revision), group, index)
 }
 
 func multipartStateName(name string, version int) string {
-	return fmt.Sprintf("nelm.release.v1.%s.v%d.state", name, version)
+	return fmt.Sprintf("nelm.release.v1.%s.v%d", name, version)
 }
 
 func multipartToken() string {

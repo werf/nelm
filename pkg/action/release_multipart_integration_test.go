@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -221,7 +222,7 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 					require.NoError(t, err)
 					assert.Equal(t, 3, latest.Version())
 
-					stateKey := "nelm.release.v1.probe.v1.state"
+					stateKey := "nelm.release.v1.probe.v1"
 					if backend == "secret" {
 						_, err = client.CoreV1().Secrets(namespace.Name).Get(ctx, stateKey, metav1.GetOptions{})
 					} else {
@@ -260,6 +261,8 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 	client, err := kubernetes.NewForConfig(config)
 	require.NoError(t, err)
 
+	stateName := regexp.MustCompile(`^nelm\.release\.v1\.probe\.v[1-9][0-9]*$`)
+
 	ctx := context.Background()
 	for _, backend := range []string{"secret", "configmap"} {
 		t.Run(backend, func(t *testing.T) {
@@ -288,7 +291,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			token := cryptorand.Text()
 			server := httptest.NewTLSServer(authenticatedMultipartProxy(token, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				event := requestEvent{method: request.Method, accept: request.Header.Get("Accept"), path: request.URL.Path}
-				if request.Method == http.MethodPut && strings.HasSuffix(request.URL.Path, ".state") {
+				if request.Method == http.MethodPut && stateName.MatchString(filepath.Base(request.URL.Path)) {
 					body, readErr := io.ReadAll(request.Body)
 					if readErr != nil {
 						http.Error(writer, readErr.Error(), http.StatusBadRequest)
@@ -502,7 +505,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 						}
 
 						name := filepath.Base(event.path)
-						if strings.HasSuffix(name, ".state") {
+						if stateName.MatchString(name) {
 							states = append(states, name)
 						}
 
@@ -521,7 +524,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					}
 
 					assert.ElementsMatch(t, expected, parts)
-					assert.ElementsMatch(t, []string{"nelm.release.v1.probe.v1.state", "nelm.release.v1.probe.v2.state", "nelm.release.v1.probe.v3.state", "nelm.release.v1.probe.v4.state"}, states)
+					assert.ElementsMatch(t, []string{"nelm.release.v1.probe.v1", "nelm.release.v1.probe.v2", "nelm.release.v1.probe.v3", "nelm.release.v1.probe.v4"}, states)
 					t.Logf("distinct predecessors, autoRollback=%t: %v, state reads %v", autoRollback, parts, states)
 				}
 
@@ -616,7 +619,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 			if backend == "secret" {
 				require.NoError(t, client.CoreV1().Secrets(namespace.Name).Delete(ctx, "sh.helm.release.v1.probe.v1", metav1.DeleteOptions{}))
-				require.NoError(t, client.CoreV1().Secrets(namespace.Name).Delete(ctx, "nelm.release.v1.probe.v1.state", metav1.DeleteOptions{}))
+				require.NoError(t, client.CoreV1().Secrets(namespace.Name).Delete(ctx, "nelm.release.v1.probe.v1", metav1.DeleteOptions{}))
 			} else {
 				require.NoError(t, client.CoreV1().ConfigMaps(namespace.Name).Delete(ctx, "sh.helm.release.v1.probe.v1", metav1.DeleteOptions{}))
 			}

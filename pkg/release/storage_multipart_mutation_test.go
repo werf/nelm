@@ -141,7 +141,7 @@ func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 				require.Len(t, objects, 2)
 				require.Empty(t, orphans)
 
-				const staleKey = "nelm.release.v1.multipart.v1.config.stale.part-0"
+				const staleKey = "nelm.release.v1.multipart.v1.config.part-99"
 				require.NoError(t, s.backend.create(ctx, &storedObject{
 					Namespace: testNamespace, Key: staleKey, DataKey: multipartChunkKey, Body: []byte("stale"), Binary: true,
 					Labels: map[string]string{storageLabelOwner: multipartOwner, storageLabelName: "multipart", storageLabelVersion: "1", multipartRoleLabel: "part", multipartGroupLabel: "config", multipartGenerationLabel: "stale"},
@@ -462,7 +462,7 @@ func TestMultipartDeleteContinuesWhenFinalizerDelaysRemoval(t *testing.T) {
 				targetName := storageKey(rls.Name, 1)
 				switch target {
 				case "part":
-					targetName = multipartPartName(state, "archive", state.Groups["archive"].Generation, 0)
+					targetName = multipartPartName(state, "archive", 0)
 				case "state":
 					targetName = stateObject.Key
 				}

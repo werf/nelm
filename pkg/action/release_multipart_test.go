@@ -222,7 +222,7 @@ func TestReleaseInstall_AutoRollbackRestoresPrunedMultipartRevision(t *testing.T
 	assert.Equal(t, "archive.bin", stored.Chart.Files[0].Name)
 	assert.True(t, slices.Equal(archiveFile, stored.Chart.Files[0].Data), "the rollback keeps the predecessor's chart archive")
 	api.state.RTransaction(func(s *progressPhasesAPIState) {
-		assert.NotContains(t, s.configMaps, "nelm.release.v1.progress-release.v1.state")
+		assert.NotContains(t, s.configMaps, "nelm.release.v1.progress-release.v1")
 		assert.Equal(t, map[string]string{"key": "value"}, s.configMaps["progress-resource"].Data)
 	})
 }

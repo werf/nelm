@@ -354,7 +354,7 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *stored
 
 	var body bytes.Buffer
 	for index := 0; index < descriptor.PartCount; index++ {
-		key := multipartPartName(state, name, descriptor.Generation, index)
+		key := multipartPartName(state, name, index)
 
 		part, err := b.get(ctx, namespace, key)
 		if errors.Is(err, ErrReleaseNotFound) {

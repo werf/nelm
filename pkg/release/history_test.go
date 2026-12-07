@@ -65,7 +65,7 @@ func TestHistoryLastRevisionDoesNotSkipCorruption(t *testing.T) {
 	_, state, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 2})
 	require.NoError(t, err)
 
-	part := multipartPartName(state, "archive", state.Groups["archive"].Generation, 0)
+	part := multipartPartName(state, "archive", 0)
 	require.NoError(t, s.client.Tracker().Delete(s.backend.gvr(), testNamespace, part))
 	history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
