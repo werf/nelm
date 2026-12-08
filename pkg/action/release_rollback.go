@@ -198,16 +198,9 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Build release history")
 
-	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{
-		SkipHandleFailedHelmOperations: true,
-	})
+	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{})
 	if err != nil {
 		return fmt.Errorf("build release history: %w", err)
-	}
-
-	recoverySource, err := history.HandleFailedHelmOperations(ctx, release.HandleFailedHelmOperationsOptions{RollbackRevision: opts.Revision})
-	if err != nil {
-		return fmt.Errorf("check release history: %w", err)
 	}
 
 	revisions, err := history.Revisions(ctx)
@@ -219,26 +212,12 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("not found release %q (namespace: %q)", releaseName, releaseNamespace)
 	}
 
-	var target release.Revision
-
-	groups := release.LoadRevisionOptions{Resources: true, CompareDeployed: true}
-	if recoverySource == nil {
-		target, err = history.RollbackRevision(ctx, opts.Revision)
-		if err != nil {
-			return fmt.Errorf("select rollback revision: %w", err)
-		}
-
-		groups.FullForVersions = []int{target.Version}
-		if opts.Revision == 0 {
-			// A copied Helm guard can look successful until LoadLastRevision inspects it.
-			versions := lo.FilterMap(release.DeployedRevisions(revisions), func(revision release.Revision, _ int) (int, bool) {
-				return revision.Version, revision.Version < target.Version
-			})
-			groups.FullForVersions = append(groups.FullForVersions, versions...)
-		}
+	target, err := history.RollbackRevision(ctx, opts.Revision)
+	if err != nil {
+		return fmt.Errorf("select rollback revision: %w", err)
 	}
 
-	data, prevReleaseFound, err := history.LoadLastRevision(ctx, groups)
+	data, prevReleaseFound, err := history.LoadLastRevision(ctx, release.LoadRevisionOptions{Resources: true, CompareDeployed: true, FullForVersions: []int{target.Version}})
 	if err != nil {
 		return fmt.Errorf("get previous release: %w", err)
 	}
@@ -261,21 +240,11 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 	lastRevision, _ := lo.Last(revisions)
 	lastDeployedRevision, lastDeployedFound := lo.Last(deployedRevisions)
 
-	rollbackRelease := recoverySource
-	if rollbackRelease == nil {
-		if target.Version > prevRelease.Version() {
-			target, err = history.RollbackRevision(ctx, opts.Revision)
-			if err != nil {
-				return fmt.Errorf("select published rollback revision: %w", err)
-			}
-		}
-
-		rollbackRelease = prevRelease
-		if target.Version != prevRelease.Version() {
-			rollbackRelease, err = history.Release(ctx, target.Version)
-			if err != nil {
-				return fmt.Errorf("get release revision to rollback to: %w", err)
-			}
+	rollbackRelease := prevRelease
+	if target.Version != prevRelease.Version() {
+		rollbackRelease, err = history.Release(ctx, target.Version)
+		if err != nil {
+			return fmt.Errorf("get release revision to rollback to: %w", err)
 		}
 	}
 
@@ -284,7 +253,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		switch {
 		case lastDeployedRevision.Version == prevRelease.Version():
 			prevDeployedRelease = prevRelease
-		case lastDeployedRevision.Version == rollbackRelease.Version() && (recoverySource == nil || lastDeployedRevision.Multipart):
+		case lastDeployedRevision.Version == rollbackRelease.Version():
 			prevDeployedRelease = rollbackRelease
 		default:
 			data, err = history.LoadRevision(ctx, lastDeployedRevision, release.LoadRevisionOptions{Resources: true})
@@ -426,12 +395,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	loaded := []helmrel.Accessor{prevRelease, prevDeployedRelease}
-	if recoverySource == nil {
-		loaded = append(loaded, rollbackRelease)
-	}
-
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, loaded, previousReleaseOptions{})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease, rollbackRelease}, previousReleaseOptions{})
 	if err != nil {
 		return fmt.Errorf("load deployed and pending releases: %w", err)
 	}
@@ -467,7 +431,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	installPlanIsUseless := !plan.PlanTriggersRelease(installPlan)
 
-	if releaseIsUpToDate && installPlanIsUseless && recoverySource == nil {
+	if releaseIsUpToDate && installPlanIsUseless {
 		if opts.RollbackReportPath != "" {
 			if err := saveReport(opts.RollbackReportPath, &ReleaseReportV3{
 				APIVersion: "v3",

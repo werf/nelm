@@ -245,9 +245,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build release history")
 
-	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{
-		HandleFailedHelmOperationsOptions: release.HandleFailedHelmOperationsOptions{ReadOnly: true},
-	})
+	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("build release history: %w", err)
 	}

@@ -348,7 +348,7 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 	revisions = lo.Filter(revisions, func(r release.Revision, _ int) bool {
 		status := helmreleasestatus.Status(r.Status)
 
-		return !r.PayloadAbsent && !r.Deleting && (status == helmreleasestatus.StatusDeployed || status.IsPending())
+		return !r.Deleting && (status == helmreleasestatus.StatusDeployed || status.IsPending())
 	})
 
 	rels := make([]helmrel.Accessor, 0, len(revisions))
@@ -380,7 +380,7 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 		}
 
 		if err != nil {
-			if stderrors.Is(err, release.ErrRevisionUnpublished) || (opts.skipPruned && stderrors.Is(err, release.ErrReleaseNotFound)) {
+			if opts.skipPruned && stderrors.Is(err, release.ErrReleaseNotFound) {
 				continue
 			}
 

@@ -2,10 +2,12 @@ package release
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"strconv"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/labels"
@@ -76,6 +78,8 @@ func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revis
 	return nil
 }
 
+// FinalizeUninstall removes the multipart placeholders of interrupted publications of the release.
+// Parts whose head is gone are left in place.
 func (s *ReleaseStorage) FinalizeUninstall(ctx context.Context, name string) error {
 	b, ok := s.backend.(*kubeStorageBackend)
 	if !ok {
@@ -87,44 +91,40 @@ func (s *ReleaseStorage) FinalizeUninstall(ctx context.Context, name string) err
 		return fmt.Errorf("get namespace for uninstall cleanup: %w", err)
 	}
 
+	var placeholders []*storedObject
+
 	selector := labels.Set{storageLabelOwner: storageOwner, storageLabelName: name}.AsSelector().String() + "," + multipartPlaceholderLabel
 	if err := b.listMetadataPages(ctx, namespace, selector, func(head *storedObject) error {
-		if multipartPlaceholderAttempt(head) == "" {
-			return nil
+		if multipartPlaceholderAttempt(head) != "" {
+			placeholders = append(placeholders, head)
 		}
 
-		if err := b.validateMultipartPlaceholder(ctx, head); err != nil {
-			return fmt.Errorf("check placeholder before uninstall: %w", err)
-		}
-
-		return b.deleteMultipartObject(ctx, head)
+		return nil
 	}); err != nil {
-		return fmt.Errorf("clean multipart placeholders: %w", err)
+		return fmt.Errorf("list multipart placeholders: %w", err)
 	}
 
-	objects, err := b.multipartMetadata(ctx, namespace, name, 0)
-	if err != nil {
-		return fmt.Errorf("list multipart objects of release %q: %w", name, err)
-	}
+	for _, listed := range placeholders {
+		head, err := b.get(ctx, namespace, listed.Key)
+		if errors.Is(err, ErrReleaseNotFound) {
+			continue
+		}
 
-	inventory := multipartCleanupInventory{}
-	versions := map[int]bool{}
-
-	for _, obj := range objects {
-		revision, _, err := multipartObjectRevision(obj)
 		if err != nil {
-			return fmt.Errorf("identify multipart object %q for cleanup: %w", obj.Key, err)
+			return fmt.Errorf("read multipart placeholder %q: %w", listed.Key, err)
 		}
 
-		if revision.Name == name && revision.Version > 0 {
-			versions[revision.Version] = true
-			inventory[strconv.Itoa(revision.Version)] = append(inventory[strconv.Itoa(revision.Version)], obj)
+		if !sameHistoryObject(head, listed) || multipartPlaceholderAttempt(head) == "" {
+			return fmt.Errorf("multipart placeholder %q changed; retry the command", listed.Key)
 		}
-	}
 
-	for version := range versions {
-		if err := b.deleteRevision(ctx, namespace, name, version, true, nil, inventory); err != nil {
-			return fmt.Errorf("remove remaining objects of revision %d: %w", version, err)
+		version, err := strconv.Atoi(head.Labels[storageLabelVersion])
+		if err != nil {
+			return fmt.Errorf("parse revision of multipart placeholder %q: %w", head.Key, err)
+		}
+
+		if err := b.deleteRevisionHead(ctx, head, name, version, nil); err != nil {
+			return fmt.Errorf("remove multipart placeholder %q: %w", head.Key, err)
 		}
 	}
 
@@ -161,117 +161,104 @@ func (b *kubeStorageBackend) snapshotCleanup(ctx context.Context, namespace, nam
 	return inventory, nil
 }
 
-func (b *kubeStorageBackend) cleanupRevisionObjects(ctx context.Context, namespace, name string, version int, inventory multipartCleanupInventory) (*storedObject, []*storedObject, error) {
-	var objects []*storedObject
-	if inventory != nil {
-		objects = inventory[strconv.Itoa(version)]
-	} else {
-		var err error
-
-		objects, err = b.multipartMetadata(ctx, namespace, name, version)
-		if err != nil {
-			return nil, nil, fmt.Errorf("list multipart objects of revision %d: %w", version, err)
-		}
-	}
-
-	var (
-		state *storedObject
-		parts []*storedObject
-	)
-	for _, obj := range objects {
-		r, isState, err := multipartObjectRevision(obj)
-		if err != nil {
-			return nil, nil, fmt.Errorf("identify multipart object %q for revision cleanup: %w", obj.Key, err)
-		}
-
-		if r.Name != name || r.Version != version || obj.Namespace != namespace {
-			continue
-		}
-
-		if isState {
-			state = obj
-		} else {
-			parts = append(parts, obj)
-		}
-	}
-
-	return state, parts, nil
-}
-
-func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name string, version int, headlessOnly bool, metadata *historyMetadata, inventory multipartCleanupInventory) error {
+// deleteRevision removes the Helm head of a revision together with the parts that the head
+// itself identifies. A nil inventory lists the parts of the revision.
+func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name string, version int, metadata *historyMetadata, inventory multipartCleanupInventory) error {
 	if name == "" || version <= 0 {
 		return errors.New("release name and positive revision are required")
 	}
 
-	var head, expectedState *storedObject
-	if metadata != nil {
-		head, expectedState = metadata.revisionObjects(namespace, version)
-	}
-
-	if head == nil {
-		var err error
-
-		head, err = b.getObjectMetadata(ctx, namespace, storageKey(name, version))
-		if err != nil && !errors.Is(err, ErrReleaseNotFound) {
-			return fmt.Errorf("read head before deleting revision %d: %w", version, err)
-		}
-
-		if metadata != nil && head != nil {
-			return fmt.Errorf("release %q revision %d gained a head since the history was read; retry the command", name, version)
-		}
-	}
-
-	if head != nil {
-		if headlessOnly {
-			return fmt.Errorf("release %q revision %d still has a head after uninstall", name, version)
-		}
-
-		r, ok, err := revisionFromStoredObject(head)
-		if err != nil || !ok || head.Labels[storageLabelOwner] != storageOwner || r.Name != name || r.Version != version || head.Namespace != namespace {
-			return fmt.Errorf("invalid identity of release head %q", head.Key)
-		}
-	}
-
-	state, parts, err := b.cleanupRevisionObjects(ctx, namespace, name, version, inventory)
+	head, err := b.get(ctx, namespace, storageKey(name, version))
 	if err != nil {
-		return fmt.Errorf("collect objects for deletion: %w", err)
+		return fmt.Errorf("read head before deleting revision %d: %w", version, err)
 	}
 
-	if metadata != nil && !sameHistoryObject(state, expectedState) {
-		return fmt.Errorf("state of release %q revision %d changed since the history was read; retry the command", name, version)
+	if metadata != nil && !sameHistoryObject(head, metadata.head(namespace, version)) {
+		return fmt.Errorf("release %q revision %d changed since the history was read; retry the command", name, version)
 	}
 
-	if head == nil && state == nil && len(parts) == 0 {
-		return ErrReleaseNotFound
+	return b.deleteRevisionHead(ctx, head, name, version, inventory)
+}
+
+// deleteRevisionHead expects the head with its body. Everything is classified before the first
+// deletion: only a valid ordinary head without multipart objects, a published multipart head or
+// a placeholder of its own revision is removed, the latter two together with exactly the parts
+// their group index names. The head goes first, and parts only once it is gone.
+func (b *kubeStorageBackend) deleteRevisionHead(ctx context.Context, head *storedObject, name string, version int, inventory multipartCleanupInventory) error {
+	namespace := head.Namespace
+
+	groups, err := deletableRevisionGroups(head, name, version)
+	if err != nil {
+		return fmt.Errorf("check release head %q before deletion; preserving its data: %w", head.Key, err)
 	}
 
-	if head != nil {
-		if err := b.deleteMultipartObject(ctx, head); err != nil {
-			return fmt.Errorf("delete revision head %q: %w", head.Key, err)
-		}
-
-		if metadata != nil {
-			metadata.deleteRevision(version)
-
-			if state != nil {
-				if err := metadata.recordState(state, nil); err != nil {
-					return fmt.Errorf("record state after deleting revision head: %w", err)
-				}
-			}
-		}
-	}
-
-	for _, obj := range parts {
-		if err := b.deleteMultipartObject(ctx, obj); err != nil {
-			return fmt.Errorf("delete revision part %q: %w", obj.Key, err)
+	objects := inventory[strconv.Itoa(version)]
+	if inventory == nil {
+		objects, err = b.multipartMetadata(ctx, namespace, name, version)
+		if err != nil {
+			return fmt.Errorf("list multipart objects of revision %d: %w", version, err)
 		}
 	}
 
-	if state != nil {
-		return b.deleteMultipartObject(ctx, state)
+	own, foreign := splitMultipartParts(objects, namespace, name, version, groups)
+	if len(foreign) > 0 {
+		return fmt.Errorf("release %q revision %d has storage object %q that its head %q does not describe; preserving their data", name, version, foreign[0].Key, head.Key)
+	}
+
+	if err := b.deleteMultipartObject(ctx, head); err != nil {
+		return fmt.Errorf("delete revision head %q: %w", head.Key, err)
+	}
+
+	if len(own) == 0 {
+		return nil
+	}
+
+	if _, err := b.getObjectMetadata(ctx, namespace, head.Key); err == nil {
+		return fmt.Errorf("deletion of release head %q is still pending; its parts are retained", head.Key)
+	} else if !errors.Is(err, ErrReleaseNotFound) {
+		return fmt.Errorf("confirm deletion of release head %q; its parts are retained: %w", head.Key, err)
+	}
+
+	for _, part := range own {
+		if err := b.deleteMultipartObject(ctx, part); err != nil {
+			return fmt.Errorf("delete revision part %q: %w", part.Key, err)
+		}
 	}
 
 	return nil
+}
+
+// deletableRevisionGroups returns the group index of a multipart head or placeholder, or an empty
+// index for a decodable ordinary head. Any other head is an error.
+func deletableRevisionGroups(head *storedObject, name string, version int) (map[string]multipartGroup, error) {
+	r, valid, err := revisionFromStoredObject(head)
+	if err != nil || !valid || head.Labels[storageLabelOwner] != storageOwner || r.Name != name || r.Version != version || head.Key != storageKey(name, version) {
+		return nil, errors.New("invalid identity of release head")
+	}
+
+	if _, placeholder := head.Labels[multipartPlaceholderLabel]; placeholder {
+		return multipartPlaceholderGroups(head)
+	}
+
+	rls, err := decodeStoredObject(head)
+	if err != nil {
+		return nil, fmt.Errorf("decode release head: %w", err)
+	}
+
+	if rls.Manifest == multipartManifest {
+		state, err := decodeMultipartState(head)
+		if err != nil {
+			return nil, fmt.Errorf("verify multipart head: %w", err)
+		}
+
+		return state.Groups, nil
+	}
+
+	if role := head.Labels[multipartRoleLabel]; (role != "" && role != multipartHeadRole) || rls.Name != name || rls.Version != version || rls.Namespace != head.Namespace {
+		return nil, fmt.Errorf("%w: ordinary release head with inconsistent identity or multipart labels", ErrReleaseUndecodable)
+	}
+
+	return map[string]multipartGroup{}, nil
 }
 
 func (b *kubeStorageBackend) multipartMetadata(ctx context.Context, namespace, name string, version int) ([]*storedObject, error) {
@@ -296,74 +283,57 @@ func (b *kubeStorageBackend) multipartMetadata(ctx context.Context, namespace, n
 	return objects, nil
 }
 
-func (b *kubeStorageBackend) removeOrphanStates(ctx context.Context, metadata *historyMetadata, pinnedUID string, inventory multipartCleanupInventory) error {
-	for _, obj := range metadata.orphans() {
-		if obj.UID == pinnedUID {
-			continue
+// splitMultipartParts separates the parts named and labeled exactly as the group index of the
+// revision describes from any other object.
+func splitMultipartParts(objects []*storedObject, namespace, name string, version int, groups map[string]multipartGroup) (own, foreign []*storedObject) {
+	identity := &multipartState{Name: name, Revision: version}
+	for _, obj := range objects {
+		group := obj.Labels[multipartGroupLabel]
+		descriptor, found := groups[group]
+
+		prefix := strings.TrimSuffix(multipartPartName(identity, group, 0), "0")
+		suffix, prefixed := strings.CutPrefix(obj.Key, prefix)
+		index, err := strconv.Atoi(suffix)
+
+		if found && prefixed && err == nil && strconv.Itoa(index) == suffix && index >= 0 && index < descriptor.PartCount &&
+			obj.Namespace == namespace &&
+			obj.Labels[storageLabelOwner] == multipartOwner &&
+			obj.Labels[storageLabelName] == name &&
+			obj.Labels[storageLabelVersion] == strconv.Itoa(version) &&
+			obj.Labels[multipartRoleLabel] == "part" {
+			own = append(own, obj)
+		} else {
+			foreign = append(foreign, obj)
 		}
-
-		revision, _, err := multipartObjectRevision(obj)
-		if err != nil {
-			return fmt.Errorf("identify orphan state %q: %w", obj.Key, err)
-		}
-
-		key := storageKey(revision.Name, revision.Version)
-
-		head, _ := metadata.revisionObjects(obj.Namespace, revision.Version)
-
-		current, err := b.getObjectMetadata(ctx, obj.Namespace, key)
-		if err != nil && !errors.Is(err, ErrReleaseNotFound) {
-			return fmt.Errorf("check release head before orphan cleanup: %w", err)
-		}
-
-		if !sameHistoryObject(current, head) {
-			return fmt.Errorf("head %q changed since the history was read; retry the command", key)
-		}
-
-		if head != nil {
-			current, err = b.fencePromotion(ctx, head, obj)
-			if err != nil {
-				return fmt.Errorf("fence promotion before orphan cleanup: %w", err)
-			}
-
-			if err := metadata.recordRevision(current, nil, nil); err != nil {
-				return fmt.Errorf("record fenced revision: %w", err)
-			}
-		}
-
-		parts, err := b.snapshotMultipartParts(ctx, obj.Namespace, revision.Name, revision.Version, obj, inventory)
-		if err != nil {
-			return fmt.Errorf("list parts of orphan state %q: %w", obj.Key, err)
-		}
-
-		for _, part := range parts {
-			if err := b.deleteMultipartObject(ctx, part); err != nil {
-				return fmt.Errorf("delete orphan part %q: %w", part.Key, err)
-			}
-		}
-
-		if err := b.deleteMultipartObject(ctx, obj); err != nil {
-			return fmt.Errorf("delete orphan state %q: %w", obj.Key, err)
-		}
-
-		metadata.removeOrphan(revision.Version, obj)
-		delete(inventory, strconv.Itoa(revision.Version))
 	}
 
-	return nil
+	return own, foreign
 }
 
-func (b *kubeStorageBackend) snapshotMultipartParts(ctx context.Context, namespace, name string, version int, state *storedObject, inventory multipartCleanupInventory) ([]*storedObject, error) {
-	listedState, parts, err := b.cleanupRevisionObjects(ctx, namespace, name, version, inventory)
+// multipartPlaceholderGroups returns the group index of a placeholder that reserves its own revision.
+func multipartPlaceholderGroups(head *storedObject) (map[string]multipartGroup, error) {
+	rls, err := decodeStoredObject(head)
 	if err != nil {
-		return nil, fmt.Errorf("collect parts for release %q revision %d: %w", name, version, err)
+		return nil, fmt.Errorf("decode multipart placeholder %q: %w", head.Key, err)
 	}
 
-	if state != nil && !sameHistoryObject(listedState, state) {
-		return nil, fmt.Errorf("multipart state %q changed since the history was read; retry the command", state.Key)
+	origin, err := multipartStubOrigin(rls)
+	if err != nil {
+		return nil, fmt.Errorf("read origin of placeholder %q: %w", head.Key, err)
 	}
 
-	return parts, nil
+	if rls.Manifest != multipartManifest || origin.Attempt == "" || multipartPlaceholderAttempt(head) != origin.Attempt ||
+		origin.Namespace != head.Namespace || origin.Name != rls.Name || origin.Revision != rls.Version ||
+		head.Key != storageKey(origin.Name, origin.Revision) || head.Labels[storageLabelName] != origin.Name || head.Labels[multipartRoleLabel] != "" {
+		return nil, fmt.Errorf("invalid multipart placeholder %q; preserving its data", head.Key)
+	}
+
+	var index multipartIndex
+	if err := json.Unmarshal([]byte(rls.Chart.Metadata.Annotations[multipartGroupsAnnotation]), &index); err != nil || index.FormatVersion != "v1" {
+		return nil, fmt.Errorf("invalid group index of multipart placeholder %q; preserving its data", head.Key)
+	}
+
+	return index.Groups, nil
 }
 
 func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Revision, update revisionMetadataUpdate, metadata *historyMetadata) error {
@@ -394,7 +364,7 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		switch {
 		case update.full != nil && entry.ordinaryObserved && !entry.revision.Multipart:
 			helmHead, full = entry.helmHead, update.full
-		case entry.hasLinkedMultipartState() && entry.multipartState.decoded != nil:
+		case entry.multipartState != nil || entry.revision.Multipart:
 			helmHead = entry.helmHead
 		}
 	}
@@ -408,17 +378,25 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	}
 
 	if kubernetes {
+		if err := validateMultipartUserLabels(update.labels); err != nil {
+			return fmt.Errorf("validate revision labels: %w", err)
+		}
+
 		if multipartPlaceholderAttempt(helmHead) != "" {
 			return ErrReleaseNotFound
 		}
 
-		obj, stored, err := backend.loadHistoryState(ctx, helmHead, revision, metadata)
+		head, stored, err := backend.loadHistoryState(ctx, helmHead, revision, metadata)
 		if err != nil {
-			return fmt.Errorf("read state before updating revision metadata: %w", err)
+			return fmt.Errorf("read revision before updating its metadata: %w", err)
 		}
 
 		if stored != nil {
-			return backend.updateMultipartRevisionMetadata(ctx, helmHead, obj, stored, update, metadata)
+			return backend.updateMultipartRevisionMetadata(ctx, head, stored, update, metadata)
+		}
+
+		if head.Body != nil {
+			helmHead = head
 		}
 	}
 
@@ -433,34 +411,54 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	return nil
 }
 
-func (b *kubeStorageBackend) updateMultipartRevisionMetadata(ctx context.Context, head, obj *storedObject, stored *multipartState, update revisionMetadataUpdate, metadata *historyMetadata) error {
-	if err := validateMultipartUserLabels(update.labels); err != nil {
-		return fmt.Errorf("validate multipart label update: %w", err)
+// updateMultipartRevisionMetadata rewrites the multipart head in one conditional update. The
+// payload parts are not touched.
+func (b *kubeStorageBackend) updateMultipartRevisionMetadata(ctx context.Context, head *storedObject, stored *multipartState, update revisionMetadataUpdate, metadata *historyMetadata) error {
+	// A cached head may come from a listing without annotations, which the rewrite must keep.
+	if _, found := head.Annotations[storageAnnotationReleaseVersion]; !found {
+		current, err := b.getObjectMetadata(ctx, head.Namespace, head.Key)
+		if err != nil {
+			return fmt.Errorf("read metadata of release head %q: %w", head.Key, err)
+		}
+
+		if !cachedObjectMatches(current, head) {
+			return fmt.Errorf("release head %q changed since the history was read; retry the command", head.Key)
+		}
+
+		head = current
 	}
 
-	obj, stored = mutableMultipartState(obj, stored)
+	state := *stored
 	if update.state != nil {
-		stored.Info = *update.state
+		state.Info = *update.state
 	}
 
-	maps.Copy(obj.Labels, withoutSystemLabels(update.labels))
+	base := *head
+	base.Labels, base.Annotations = maps.Clone(head.Labels), maps.Clone(head.Annotations)
+	maps.Copy(base.Labels, withoutSystemLabels(update.labels))
+	base.Labels[storageLabelModifiedAt] = strconv.FormatInt(time.Now().Unix(), 10)
 
-	if err := b.validateMultipartProjection(stored, obj); err != nil {
-		return fmt.Errorf("validate updated Helm projection: %w", err)
-	}
-
-	next, err := b.changeMultipartState(ctx, obj, stored)
+	next, err := newMultipartStub(&state, &base, "")
 	if err != nil {
-		return fmt.Errorf("change multipart state: %w", err)
+		return fmt.Errorf("build updated multipart head: %w", err)
 	}
 
-	newHead, err := b.syncMultipartStub(ctx, stored, next, head)
+	next.kubeMeta, next.UID, next.ResourceVersion = head.kubeMeta, head.UID, head.ResourceVersion
+	if err := b.writeMultipartObject(ctx, next, false); err != nil {
+		return fmt.Errorf("update multipart head %q: %w", next.Key, err)
+	}
+
+	decoded, err := decodeMultipartState(next)
 	if err != nil {
-		return fmt.Errorf("release metadata was saved, but its Helm projection is incomplete: %w", err)
+		return fmt.Errorf("release metadata was saved, but the stored head cannot be confirmed: %w", err)
+	}
+
+	if !maps.Equal(decoded.Groups, stored.Groups) {
+		return fmt.Errorf("release metadata was saved, but the stored head %q changed its payload index", next.Key)
 	}
 
 	if metadata != nil {
-		if err := metadata.recordRevision(newHead, next, stored); err != nil {
+		if err := metadata.recordRevision(next, decoded); err != nil {
 			return fmt.Errorf("record updated multipart revision: %w", err)
 		}
 	}
@@ -475,7 +473,7 @@ func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, revisi
 			return fmt.Errorf("get body of release object %q (namespace: %q): %w", head.Key, revision.Namespace, err)
 		}
 
-		if stored.deleting || stored.Labels[multipartStateUIDLabel] != "" {
+		if stored.deleting || !cachedObjectMatches(stored, head) {
 			return fmt.Errorf("release head %q changed while reading its body; retry the command", head.Key)
 		}
 
@@ -494,7 +492,7 @@ func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, revisi
 		}
 
 		if origin.Name != revision.Name || origin.Namespace != revision.Namespace || origin.Revision != revision.Version {
-			return fmt.Errorf("%w: revision %d of release %q is a copied Helm multipart stub", ErrRevisionUnpublished, revision.Version, revision.Name)
+			return fmt.Errorf("%w: revision %d of release %q is a copied Helm multipart stub", ErrReleaseUndecodable, revision.Version, revision.Name)
 		}
 
 		return fmt.Errorf("%w: multipart state for release %q revision %d is unavailable", ErrReleaseUndecodable, revision.Name, revision.Version)
@@ -511,6 +509,11 @@ func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, revisi
 	next.Labels, next.Annotations = maps.Clone(head.Labels), maps.Clone(head.Annotations)
 	if next.Labels == nil {
 		next.Labels = map[string]string{}
+	}
+
+	if next.Labels[multipartRoleLabel] == multipartHeadRole {
+		delete(next.Labels, multipartRoleLabel)
+		rls.Labels = maps.Clone(next.Labels)
 	}
 
 	next.Labels[storageLabelStatus] = rls.Info.Status.String()
@@ -556,136 +559,4 @@ func ordinaryReleaseForStateUpdate(revision Revision, head *storedObject, fullRe
 	}
 
 	return &copied, nil
-}
-
-func (b *kubeStorageBackend) validateMultipartProjection(state *multipartState, obj *storedObject) error {
-	stub, err := newMultipartStub(state, obj, "")
-	if err != nil {
-		return fmt.Errorf("build Helm projection for validation: %w", err)
-	}
-
-	return b.validateMultipartObject(stub)
-}
-
-func (b *kubeStorageBackend) validateMultipartPlaceholder(ctx context.Context, expected *storedObject) error {
-	head, err := b.get(ctx, expected.Namespace, expected.Key)
-	if err != nil {
-		return fmt.Errorf("get multipart placeholder %q: %w", expected.Key, err)
-	}
-
-	if !sameHistoryObject(head, expected) {
-		return fmt.Errorf("multipart placeholder %q changed; retry the command", head.Key)
-	}
-
-	rel, err := decodeStoredObject(head)
-	if err != nil {
-		return fmt.Errorf("decode multipart placeholder %q: %w", head.Key, err)
-	}
-
-	origin, err := multipartStubOrigin(rel)
-	if err != nil {
-		return fmt.Errorf("read origin of placeholder %q: %w", head.Key, err)
-	}
-
-	if head.Labels[multipartStateUIDLabel] != "" || origin.Attempt == "" || origin.Namespace != head.Namespace || origin.Name != head.Labels[storageLabelName] ||
-		head.Key != storageKey(origin.Name, origin.Revision) || multipartPlaceholderAttempt(head) != origin.Attempt {
-		return fmt.Errorf("invalid multipart placeholder %q; preserving its data", head.Key)
-	}
-
-	return nil
-}
-
-func (b *kubeStorageBackend) discardStagedRevision(ctx context.Context, namespace, name string, version int, head *storedObject, metadata *historyMetadata, inventory multipartCleanupInventory) (*storedObject, error) {
-	state, parts, err := b.cleanupRevisionObjects(ctx, namespace, name, version, inventory)
-	if err != nil {
-		return nil, fmt.Errorf("collect staged revision objects: %w", err)
-	}
-
-	if state != nil {
-		entry := metadata.entry(version)
-
-		pinned := entry != nil && entry.multipartState != nil && entry.multipartState.pinnedForRescue && entry.multipartState.object.UID == state.UID
-		if head == nil || linkedMultipartHead(head, state) || pinned {
-			return nil, fmt.Errorf("multipart state %q is still present; retry the command", state.Key)
-		}
-
-		current, err := b.getObjectMetadata(ctx, namespace, head.Key)
-		if err != nil {
-			return nil, fmt.Errorf("check head before discarding staged revision: %w", err)
-		}
-
-		if !sameHistoryObject(current, head) {
-			return nil, fmt.Errorf("release head %q changed since promotion began; retry the command", head.Key)
-		}
-
-		head, err = b.fencePromotion(ctx, head, state)
-		if err != nil {
-			return nil, fmt.Errorf("fence promotion before discarding staged revision: %w", err)
-		}
-
-		parts = append(parts, state)
-	}
-
-	for _, obj := range parts {
-		if err := b.deleteMultipartObject(ctx, obj); err != nil {
-			return nil, fmt.Errorf("delete staged revision object %q: %w", obj.Key, err)
-		}
-	}
-
-	return head, nil
-}
-
-func (b *kubeStorageBackend) fencePromotion(ctx context.Context, head, state *storedObject) (*storedObject, error) {
-	_, index, err := b.readSnapshotState(ctx, state)
-	if err != nil {
-		return nil, fmt.Errorf("read state before fencing promotion: %w", err)
-	}
-
-	if !multipartMatchesPredecessor(head, index.Predecessor) {
-		return head, nil
-	}
-
-	current, err := b.get(ctx, head.Namespace, head.Key)
-	if err != nil {
-		return nil, fmt.Errorf("read head before fencing promotion: %w", err)
-	}
-
-	if !sameHistoryObject(current, head) {
-		return nil, fmt.Errorf("release head %q changed during promotion; retry the command", head.Key)
-	}
-
-	// Advance the head before removing parts referenced by a possibly outstanding publication.
-	modifiedAt := time.Now().Unix()
-	if current.Labels[storageLabelModifiedAt] == strconv.FormatInt(modifiedAt, 10) {
-		modifiedAt++
-	}
-
-	current.Labels[storageLabelModifiedAt] = strconv.FormatInt(modifiedAt, 10)
-	if err := b.writeMultipartObject(ctx, current, false); err != nil {
-		return nil, fmt.Errorf("advance release head: %w", err)
-	}
-
-	if current.UID != head.UID || current.ResourceVersion == head.ResourceVersion {
-		return nil, fmt.Errorf("release head %q did not advance", head.Key)
-	}
-
-	return current, nil
-}
-
-func (b *kubeStorageBackend) readSnapshotState(ctx context.Context, expected *storedObject) (*storedObject, *multipartState, error) {
-	obj, err := b.get(ctx, expected.Namespace, expected.Key)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read multipart state %q: %w", expected.Key, err)
-	}
-
-	if expected.UID == "" || !sameHistoryObject(obj, expected) {
-		return nil, nil, fmt.Errorf("multipart state %q changed since history was read", expected.Key)
-	}
-
-	state, err := decodeMultipartState(obj)
-	if err != nil {
-		return nil, nil, fmt.Errorf("decode snapshot state %q: %w", obj.Key, err)
-	}
-
-	return obj, state, nil
 }

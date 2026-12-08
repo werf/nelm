@@ -1,6 +1,7 @@
 package release
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/werf/logboek"
 	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
@@ -147,7 +149,7 @@ func TestReleaseStorage_CreateExistingRevision(t *testing.T) {
 	require.ErrorIs(t, err, ErrReleaseExists)
 }
 
-func TestReleaseStorage_CreatePrunesAfterHeadClassification(t *testing.T) {
+func TestReleaseStorage_PrunePreservesUndecodableHead(t *testing.T) {
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	s.storage.historyLimit = 3
 
@@ -157,7 +159,7 @@ func TestReleaseStorage_CreatePrunesAfterHeadClassification(t *testing.T) {
 	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 4, helmreleasecommon.StatusDeployed))
 
 	s.client.ClearActions()
-	require.NoError(t, createTestRevision(context.Background(), t, s.storage, newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade)))
+	require.ErrorIs(t, createTestRevision(t.Context(), t, s.storage, newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade)), ErrReleaseUndecodable)
 
 	actions := s.client.Actions()
 	for _, action := range actions {
@@ -167,15 +169,14 @@ func TestReleaseStorage_CreatePrunesAfterHeadClassification(t *testing.T) {
 	}
 
 	assert.Equal(t, 0, countActions(actions, "list"), "pruning must not list release bodies")
-	assert.Equal(t, 2, countActions(actions, "delete"))
-	assert.Equal(t, 1, countActions(actions, "create"))
+	assert.Zero(t, countActions(actions, "delete"))
+	assert.Zero(t, countActions(actions, "create"))
 
 	names := lo.Map(listTestKubeSecrets(t, s, testNamespace), func(secret corev1.Secret, _ int) string {
 		return secret.Name
 	})
 
-	assert.ElementsMatch(t, []string{"sh.helm.release.v1.myrel.v3", "sh.helm.release.v1.myrel.v4", "sh.helm.release.v1.myrel.v5"}, names,
-		"an undecodable revision is pruned like any other")
+	assert.ElementsMatch(t, []string{"sh.helm.release.v1.myrel.v1", "sh.helm.release.v1.myrel.v2", "sh.helm.release.v1.myrel.v3", "sh.helm.release.v1.myrel.v4"}, names)
 }
 
 func TestReleaseStorage_CreatePrunesLikeHelm(t *testing.T) {
@@ -338,11 +339,11 @@ func TestReleaseStorage_LatestRevisionsPaginates(t *testing.T) {
 		{Name: "a", Namespace: testNamespace, Status: "deployed", Version: 2},
 		{Name: "b", Namespace: testNamespace, Status: "failed", Version: 1},
 	}, revisions)
-	assert.Equal(t, []string{"", "page-1", "page-2", "", "page-1", "page-2"}, lo.Map(client.requests, func(opts metav1.ListOptions, _ int) string { return opts.Continue }))
+	assert.Equal(t, []string{"", "page-1", "page-2"}, lo.Map(client.requests, func(opts metav1.ListOptions, _ int) string { return opts.Continue }))
 
 	for _, opts := range client.requests {
 		assert.Equal(t, int64(kubeStoragePageSize), opts.Limit)
-		assert.Contains(t, []string{"owner=helm", "owner=nelm," + multipartRoleLabel + "!=part"}, opts.LabelSelector)
+		assert.Equal(t, "owner=helm", opts.LabelSelector)
 	}
 }
 
@@ -361,7 +362,7 @@ func TestReleaseStorage_LatestRevisionsSameNameInManyNamespaces(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, revisions, namespaces)
 
-	assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"))
+	assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "list"))
 	assert.Empty(t, s.client.Actions(), "listing reads no release bodies")
 
 	for i, revision := range revisions {
@@ -412,7 +413,7 @@ func TestReleaseStorage_ListRevisionSummariesPaginates(t *testing.T) {
 	summaries, err := s.storage.ListRevisionSummaries(t.Context(), "myrel", ListRevisionSummariesOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, []int{1, 2}, summaryVersions(t, summaries))
-	assert.Len(t, s.client.Actions(), 4)
+	assert.Len(t, s.client.Actions(), 2)
 	assert.Empty(t, s.metadataClient.Actions())
 }
 
@@ -431,7 +432,7 @@ func TestReleaseStorage_ListRevisionSummariesReportsUndecodableRevision(t *testi
 	require.ErrorIs(t, summaries[1].DecodeErr, ErrReleaseUndecodable)
 	assert.Nil(t, summaries[1].Summary)
 	assert.Equal(t, "deployed", summaries[1].Revision.Status)
-	assert.Equal(t, 2, countActions(s.client.Actions(), "list"))
+	assert.Equal(t, 1, countActions(s.client.Actions(), "list"))
 }
 
 func TestReleaseStorage_ListRevisionSummariesSortsByVersion(t *testing.T) {
@@ -624,7 +625,7 @@ func TestReleaseStorageMutationsRequireHistorySnapshot(t *testing.T) {
 			return s.createRevision(ctx, acc, snapshot)
 		}},
 		{"check", func(s *ReleaseStorage, snapshot *historyMetadata) error {
-			if _, err := s.handleFailedHelmOperations(ctx, name, snapshot, HandleFailedHelmOperationsOptions{}); err != nil {
+			if err := s.handleFailedHelmOperations(ctx, name, snapshot); err != nil {
 				return fmt.Errorf("check release history: %w", err)
 			}
 
@@ -649,7 +650,7 @@ func TestReleaseStorageMutationsRequireHistorySnapshot(t *testing.T) {
 	}
 }
 
-func TestMultipartCreateDoesNotReadPreviousState(t *testing.T) {
+func TestCreateDoesNotReadPreviousMultipartHeadBody(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
 			ctx := t.Context()
@@ -662,36 +663,48 @@ func TestMultipartCreateDoesNotReadPreviousState(t *testing.T) {
 
 			for _, action := range s.client.Actions() {
 				if get, ok := action.(k8stesting.GetAction); ok {
-					assert.NotEqual(t, multipartStateName(rel.Name, 1), get.GetName())
+					assert.NotEqual(t, storageKey(rel.Name, 1), get.GetName())
 				}
 			}
 		})
 	}
 }
 
-func TestMultipartCreateSharesCleanupInventory(t *testing.T) {
+func TestCreatePreservesHeadlessPartsBeforePruning(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
-			ctx := t.Context()
+			var out bytes.Buffer
+
+			ctx := logboek.NewContext(t.Context(), logboek.NewLogger(&out, &out))
 			s := newTestMultipartStorage(t, kind)
-			name := multipartTestRelease(t, 2).Name
+			rel := multipartTestRelease(t, 3)
+			name := rel.Name
 			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 1, helmreleasecommon.StatusSuperseded)))
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 2))))
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 3))))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(name, 3)))
+			parts := multipartTestPartIdentities(ctx, t, s.backend, name, 3)
+			require.NotEmpty(t, parts)
 
 			s.storage.historyLimit = 2
-			s.metadataClient.ClearActions()
-			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 4, helmreleasecommon.StatusPendingUpgrade)))
-			assert.Equal(t, 3, countActions(s.metadataClient.Actions(), "list"), "two history lists and one shared cleanup inventory")
+			history, err := BuildHistory(ctx, name, s.storage, BuildHistoryOptions{})
+			require.NoError(t, err)
+			require.Len(t, historyRevisions(t, history), 2)
+			s.client.ClearActions()
 
-			for _, key := range []string{storageKey(name, 1), multipartStateName(name, 3)} {
-				_, err := s.backend.getObjectMetadata(ctx, testNamespace, key)
-				require.ErrorIs(t, err, ErrReleaseNotFound)
+			for _, retry := range []helmrel.Accessor{newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingUpgrade), multipartTestAccessor(t, rel)} {
+				require.ErrorContains(t, history.CreateRelease(ctx, retry), "revision 3")
 			}
 
-			_, err := getTestRelease(ctx, s.storage, name, 2)
-			require.NoError(t, err)
+			for _, verb := range []string{"create", "update", "delete"} {
+				assert.Zero(t, countActions(s.client.Actions(), verb), verb)
+			}
+
+			require.NoError(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, name, 4, helmreleasecommon.StatusPendingUpgrade)))
+			_, err = s.backend.get(ctx, testNamespace, storageKey(name, 1))
+			require.ErrorIs(t, err, ErrReleaseNotFound)
+			assert.Contains(t, out.String(), `no Helm head`)
+			assert.Equal(t, parts, multipartTestPartIdentities(ctx, t, s.backend, name, 3))
 		})
 	}
 }
@@ -793,8 +806,11 @@ func TestMultipartFormatBoundary(t *testing.T) {
 			require.NoError(t, err)
 			assert.Len(t, head.Body, multipartObjectLimit)
 
-			_, _, err = s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
-			require.ErrorIs(t, err, ErrReleaseNotFound)
+			assert.Empty(t, head.Labels[multipartRoleLabel])
+
+			ordinary, err := s.storage.LoadRevision(ctx, revisionFromRelease(rls), LoadRevisionOptions{})
+			require.NoError(t, err)
+			assert.False(t, ordinary.Multipart)
 
 			rls.Version = 2
 			rls.Config = map[string]any{"payload": base64.StdEncoding.EncodeToString(payload[:min(lower+16, len(payload))])}

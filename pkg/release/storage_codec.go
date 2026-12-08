@@ -80,7 +80,6 @@ func newStoredObject(namespace string, rls *helmrelease.Release, timestampLabel 
 		labels = map[string]string{}
 	}
 
-	delete(labels, multipartStateUIDLabel)
 	delete(labels, multipartPlaceholderLabel)
 	labels[timestampLabel] = strconv.FormatInt(time.Now().Unix(), 10)
 	labels[storageLabelName] = rls.Name
@@ -268,7 +267,7 @@ func storedSummary(obj *storedObject, body *helmHeadDiagnostic) (*ReleaseSummary
 func withoutSystemLabels(labels map[string]string) map[string]string {
 	result := make(map[string]string, len(labels))
 	for key, value := range labels {
-		if key == multipartStateUIDLabel || key == multipartPlaceholderLabel || slices.Contains(storageSystemLabels, key) {
+		if key == multipartPlaceholderLabel || slices.Contains(storageSystemLabels, key) {
 			continue
 		}
 

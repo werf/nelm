@@ -192,7 +192,7 @@ func (c *pagedMetadataClient) Resource(schema.GroupVersionResource) metadata.Get
 }
 
 func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Revision) (*storedObject, *multipartState, error) {
-	obj, err := b.get(ctx, revision.Namespace, multipartStateName(revision.Name, revision.Version))
+	obj, err := b.get(ctx, revision.Namespace, storageKey(revision.Name, revision.Version))
 	if err != nil {
 		return nil, nil, fmt.Errorf("read multipart state object for test revision %d: %w", revision.Version, err)
 	}
@@ -230,17 +230,20 @@ func assertNoMultipartGeneration(t *testing.T, obj *storedObject) {
 
 	assert.NotContains(t, obj.Labels, "werf.io/nelm-storage-generation", obj.Key)
 
-	if obj.Labels[multipartRoleLabel] != "state" {
+	if obj.Labels[multipartRoleLabel] != multipartHeadRole {
 		return
 	}
 
-	var body struct {
+	rel, err := decodeStoredObject(obj)
+	require.NoError(t, err)
+
+	var index struct {
 		Groups map[string]map[string]json.RawMessage `json:"groups"`
 	}
-	require.NoError(t, json.Unmarshal(obj.Body, &body))
-	require.NotEmpty(t, body.Groups)
+	require.NoError(t, json.Unmarshal([]byte(rel.Chart.Metadata.Annotations[multipartGroupsAnnotation]), &index))
+	require.NotEmpty(t, index.Groups)
 
-	for group, descriptor := range body.Groups {
+	for group, descriptor := range index.Groups {
 		assert.NotContains(t, descriptor, "generation", group)
 	}
 }
@@ -620,7 +623,7 @@ func putTestCopiedMultipartHead(t *testing.T, s *testKubeStorage, name string, s
 	require.NoError(t, err)
 	delete(obj.Annotations, storageAnnotationReleaseVersion)
 
-	for _, label := range []string{multipartStateUIDLabel, multipartPlaceholderLabel} {
+	for _, label := range []string{multipartRoleLabel, multipartPlaceholderLabel} {
 		if value, ok := head.Labels[label]; ok {
 			obj.Labels[label] = value
 		}
@@ -828,20 +831,6 @@ func updateTestRevisionState(ctx context.Context, t *testing.T, storage *Release
 	}
 
 	return nil
-}
-
-func handleTestFailedHelmOperations(ctx context.Context, t *testing.T, storage *ReleaseStorage, name string, opts HandleFailedHelmOperationsOptions) (handleFailedHelmOperationsResult, error) {
-	t.Helper()
-
-	history, err := BuildHistory(ctx, name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-	require.NoError(t, err)
-
-	result, err := storage.handleFailedHelmOperations(ctx, name, &history.snapshot, opts)
-	if err != nil {
-		return result, fmt.Errorf("check test mutation: %w", err)
-	}
-
-	return result, nil
 }
 
 func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, version int) (helmrel.Accessor, error) {

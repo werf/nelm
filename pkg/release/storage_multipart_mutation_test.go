@@ -2,15 +2,14 @@ package release
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -25,101 +24,247 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
-func TestDelayedPromotionCleanup(t *testing.T) {
-	ctx := context.Background()
+func TestMultipartDeleteRemovesHeadBeforeItsParts(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		for _, outcome := range []string{"delayed", "changed", "missing"} {
-			t.Run(string(kind)+"/"+outcome, func(t *testing.T) {
-				s := newTestMultipartStorage(t, kind)
-				rel := newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusFailed)
-				rel.Labels = map[string]string{"retired": "old"}
-				rel.Info.Annotations = map[string]string{"audit.example/retired": "old"}
-				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
 
-				var delayed *storedObject
+			s := newTestMultipartStorage(t, kind)
+			for version := 1; version <= 2; version++ {
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, version))))
+			}
 
-				headKey := storageKey(rel.Name, 1)
-				s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-					obj := multipartActionObject(t, kind, action)
-					if obj.Key == headKey {
-						delayed = obj
+			parts := multipartTestPartIdentities(ctx, t, s.backend, "multipart", 1)
+			require.NotEmpty(t, parts)
+			kept := multipartTestPartIdentities(ctx, t, s.backend, "multipart", 2)
+			s.client.ClearActions()
 
-						return true, nil, apierrors.NewTimeoutError("delayed promotion", 1)
-					}
+			require.NoError(t, deleteTestRevision(ctx, t, s.storage, "multipart", 1))
 
-					return false, nil, nil
-				})
-
-				rel.Labels, rel.Info.Annotations = nil, nil
-				rel.Config = multipartTestRelease(t, 1).Config
-				require.ErrorContains(t, writeTestOrdinaryRelease(ctx, t, s.storage, rel), "finalize multipart release")
-				require.NotNil(t, delayed)
-				require.NotContains(t, delayed.Labels, "retired")
-				require.NotContains(t, delayed.Annotations, "audit.example/retired")
-
-				s.client.ReactionChain = s.client.ReactionChain[1:]
-				switch outcome {
-				case "changed":
-					require.NoError(t, s.storage.UpdateLabels(ctx, rel.Name, 1, map[string]string{"modified": "true"}))
-				case "missing":
-					require.NoError(t, s.backend.delete(ctx, testNamespace, headKey))
-				case "delayed":
-					s.storage.historyLimit = 1
+			var deleted []string
+			for _, action := range s.client.Actions() {
+				if deletion, ok := action.(k8stesting.DeleteAction); ok {
+					deleted = append(deleted, deletion.GetName())
+					require.NotNil(t, deletion.GetDeleteOptions().Preconditions)
+					assert.NotNil(t, deletion.GetDeleteOptions().Preconditions.UID)
+					assert.NotNil(t, deletion.GetDeleteOptions().Preconditions.ResourceVersion)
 				}
+			}
+
+			require.Len(t, deleted, 1+len(parts))
+			assert.Equal(t, storageKey("multipart", 1), deleted[0])
+			assert.ElementsMatch(t, slices.Collect(maps.Keys(parts)), deleted[1:])
+
+			objects, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 1)
+			require.NoError(t, err)
+			assert.Empty(t, objects)
+			assert.Equal(t, kept, multipartTestPartIdentities(ctx, t, s.backend, "multipart", 2))
+
+			got, err := getTestRelease(ctx, s.storage, "multipart", 2)
+			require.NoError(t, err)
+			assert.Equal(t, multipartTestRelease(t, 2).Config, got.Config())
+		})
+	}
+}
+
+func TestRevisionDeletePreservesUnprovenData(t *testing.T) {
+	stray := func(version int, key, role, group string) *storedObject {
+		return &storedObject{
+			Namespace: testNamespace, Key: key, DataKey: multipartChunkKey, Body: []byte("stray"), Binary: true,
+			Labels: map[string]string{
+				storageLabelOwner: multipartOwner, storageLabelName: "multipart", storageLabelVersion: fmt.Sprint(version),
+				multipartRoleLabel: role, multipartGroupLabel: group,
+			},
+		}
+	}
+
+	rewriteHead := func(t *testing.T, s *testKubeStorage, version int, change func(rls *helmrelease.Release, obj *storedObject)) {
+		t.Helper()
+
+		head, err := s.backend.get(t.Context(), testNamespace, storageKey("multipart", version))
+		require.NoError(t, err)
+		rls, err := decodeStoredObject(head)
+		require.NoError(t, err)
+
+		change(rls, head)
+		head.Body, err = encodeRelease(rls)
+		require.NoError(t, err)
+		require.NoError(t, s.backend.update(t.Context(), head))
+	}
+
+	for _, test := range []struct {
+		name    string
+		version int
+		setup   func(t *testing.T, s *testKubeStorage)
+		err     error
+		message string
+	}{
+		{name: "multipart with part beyond its index", version: 1, message: "does not describe", setup: func(t *testing.T, s *testKubeStorage) {
+			require.NoError(t, s.backend.create(t.Context(), stray(1, multipartStateName("multipart", 1)+".config.part-99", "part", "config")))
+		}},
+		{name: "multipart with state object of the unsupported format", version: 1, message: "does not describe", setup: func(t *testing.T, s *testKubeStorage) {
+			require.NoError(t, s.backend.create(t.Context(), stray(1, multipartStateName("multipart", 1), "state", "")))
+		}},
+		{name: "ordinary with conflicting part", version: 2, message: "does not describe", setup: func(t *testing.T, s *testKubeStorage) {
+			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus("multipart", 2, helmreleasecommon.StatusDeployed))))
+			require.NoError(t, s.backend.create(t.Context(), stray(2, multipartStateName("multipart", 2)+".config.part-0", "part", "config")))
+		}},
+		{name: "copied stub", version: 2, err: ErrReleaseUndecodable, message: "copied", setup: func(t *testing.T, s *testKubeStorage) {
+			putTestCopiedMultipartHead(t, s, "multipart", 1, 2)
+		}},
+		{name: "corrupt group index", version: 1, err: ErrReleaseUndecodable, setup: func(t *testing.T, s *testKubeStorage) {
+			rewriteHead(t, s, 1, func(rls *helmrelease.Release, _ *storedObject) {
+				rls.Chart.Metadata.Annotations[multipartGroupsAnnotation] = `{"formatVersion":"v1"}`
+			})
+		}},
+		{name: "ordinary body with unknown multipart role", version: 2, err: ErrReleaseUndecodable, setup: func(t *testing.T, s *testKubeStorage) {
+			obj := newTestStoredObject(t, newTestReleaseWithStatus("multipart", 2, helmreleasecommon.StatusDeployed))
+			obj.Labels[multipartRoleLabel] = "unknown"
+			require.NoError(t, s.backend.create(t.Context(), obj))
+		}},
+		{name: "undecodable ordinary body", version: 2, message: "decode release head", setup: func(t *testing.T, s *testKubeStorage) {
+			require.NoError(t, s.backend.create(t.Context(), newUndecodableTestStoredObject(t, testNamespace, "multipart", 2, helmreleasecommon.StatusDeployed)))
+		}},
+		{name: "placeholder with foreign origin", version: 2, message: "invalid multipart placeholder", setup: func(t *testing.T, s *testKubeStorage) {
+			putTestCopiedMultipartHead(t, s, "multipart", 1, 2)
+			rewriteHead(t, s, 2, func(_ *helmrelease.Release, obj *storedObject) { obj.Labels[multipartPlaceholderLabel] = "2.attempt" })
+		}},
+	} {
+		for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+			t.Run(string(kind)+"/"+test.name, func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+				test.setup(t, s)
+
+				before, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 0)
+				require.NoError(t, err)
+				head, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey("multipart", test.version))
+				require.NoError(t, err)
 
 				s.client.ClearActions()
-				s.metadataClient.ClearActions()
-				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rel.Name, 2, helmreleasecommon.StatusDeployed))))
 
-				require.Error(t, s.backend.update(ctx, delayed), "cleanup must fence the delayed publication")
-				objects, err := s.backend.multipartMetadata(ctx, testNamespace, rel.Name, 1)
+				err = s.backend.deleteRevision(ctx, testNamespace, "multipart", test.version, nil, nil)
+				require.Error(t, err)
+
+				if test.err != nil {
+					require.ErrorIs(t, err, test.err)
+				}
+
+				if test.message != "" {
+					require.ErrorContains(t, err, test.message)
+				}
+
+				assert.Zero(t, countActions(s.client.Actions(), "delete"))
+
+				after, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 0)
 				require.NoError(t, err)
-				require.Empty(t, objects)
+				assert.Equal(t, before, after)
+
+				observed, err := s.backend.getObjectMetadata(ctx, testNamespace, head.Key)
+				require.NoError(t, err)
+				assert.Equal(t, head.ResourceVersion, observed.ResourceVersion)
 			})
 		}
 	}
 }
 
-func TestMultipartCleanupPreservesLinkedStateWithBackupHead(t *testing.T) {
+func TestDeleteOrdinaryRevisionWithInheritedHeadLabel(t *testing.T) {
+	ctx := t.Context()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	obj := newTestStoredObject(t, newTestReleaseWithStatus("app", 2, helmreleasecommon.StatusDeployed))
+	obj.Labels[multipartRoleLabel] = multipartHeadRole
+	require.NoError(t, s.backend.create(ctx, obj))
+	require.NoError(t, s.backend.deleteRevision(ctx, testNamespace, "app", 2, nil, nil))
+	_, err := s.backend.get(ctx, testNamespace, obj.Key)
+	require.ErrorIs(t, err, ErrReleaseNotFound)
+}
+
+func TestRevisionDeleteRejectsHeadChangedSinceHistoryRead(t *testing.T) {
+	ctx := t.Context()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+	history, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	require.NoError(t, err)
+
+	require.NoError(t, s.storage.UpdateLabels(ctx, "multipart", 1, map[string]string{"team": "new"}))
+	s.client.ClearActions()
+
+	require.ErrorContains(t, history.DeleteRelease(ctx, "multipart", 1), "changed since the history was read")
+	assert.Zero(t, countActions(s.client.Actions(), "delete"))
+	assert.NotEmpty(t, multipartTestPartIdentities(ctx, t, s.backend, "multipart", 1))
+}
+
+func TestMultipartDeleteWaitsForHeadRemovalBeforeParts(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			ctx := t.Context()
-			s := newTestMultipartStorage(t, kind)
-			rel := multipartTestRelease(t, 1)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
-			require.NoError(t, err)
-
-			stateObj, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
-			require.NoError(t, err)
-
-			linked := revisionObjects{helmHead: head, multipartState: stateObj}
-			backup := *head
-			backup.Key += "-backup"
-			backup.UID, backup.ResourceVersion = "", ""
-			require.NoError(t, s.backend.create(ctx, &backup))
-
-			backupObjects := revisionObjects{helmHead: &backup}
-			for _, objects := range [][]revisionObjects{{linked, backupObjects}, {backupObjects, linked}} {
-				snapshot, err := newHistoryMetadata(rel.Name, objects, nil)
+		for _, target := range []string{"head", "part"} {
+			t.Run(string(kind)+"/"+target, func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				rls := multipartTestRelease(t, 1)
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+				_, state, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
 				require.NoError(t, err)
-				assert.Empty(t, snapshot.orphans())
-				storedHead, storedState := snapshot.revisionObjects(testNamespace, 1)
-				require.NotNil(t, storedHead)
-				require.NotNil(t, storedState)
-				assert.Equal(t, head.UID, storedHead.UID)
-				assert.Equal(t, stateObj.UID, storedState.UID)
-			}
 
-			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, rel.Name, 2, helmreleasecommon.StatusPendingUpgrade)))
-			loaded, err := getTestRelease(ctx, s.storage, rel.Name, 1)
-			require.NoError(t, err)
-			assert.Equal(t, rel.Config, loaded.Config())
-		})
+				targetName := storageKey(rls.Name, 1)
+				if target == "part" {
+					targetName = multipartPartName(state, "archive", 0)
+				}
+
+				object, err := s.client.Tracker().Get(s.backend.gvr(), testNamespace, targetName)
+				require.NoError(t, err)
+				meta, err := apimeta.Accessor(object)
+				require.NoError(t, err)
+				meta.SetFinalizers([]string{"test.nelm.io/hold"})
+				require.NoError(t, s.client.Tracker().Update(s.backend.gvr(), object, testNamespace))
+
+				s.client.PrependReactor("delete", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if action.(k8stesting.DeleteAction).GetName() != targetName {
+						return false, nil, nil
+					}
+
+					pending, err := s.client.Tracker().Get(s.backend.gvr(), testNamespace, targetName)
+					require.NoError(t, err)
+					pendingMeta, err := apimeta.Accessor(pending)
+					require.NoError(t, err)
+
+					now := metav1.Now()
+					pendingMeta.SetDeletionTimestamp(&now)
+					require.NoError(t, s.client.Tracker().Update(s.backend.gvr(), pending, testNamespace))
+
+					return true, nil, nil
+				})
+
+				parts := multipartTestPartIdentities(ctx, t, s.backend, rls.Name, 1)
+				h, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+				require.NoError(t, err)
+
+				err = h.DeleteRelease(ctx, rls.Name, 1)
+
+				retained, getErr := s.backend.getObjectMetadata(ctx, testNamespace, targetName)
+				require.NoError(t, getErr)
+				assert.True(t, retained.deleting)
+
+				if target == "head" {
+					require.ErrorContains(t, err, "still pending")
+					assert.Equal(t, parts, multipartTestPartIdentities(ctx, t, s.backend, rls.Name, 1))
+
+					return
+				}
+
+				require.NoError(t, err)
+				assert.Empty(t, historyRevisions(t, h))
+
+				objects, err := s.backend.multipartMetadata(ctx, testNamespace, rls.Name, 1)
+				require.NoError(t, err)
+				require.Len(t, objects, 1)
+				assert.Equal(t, targetName, objects[0].Key)
+			})
+		}
 	}
 }
 
-func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
+func TestMultipartPruneListsMetadataInOneBoundedPass(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, scenario := range []string{"complete", "over-limit", "failed-page"} {
 			t.Run(string(kind)+"/"+scenario, func(t *testing.T) {
@@ -136,16 +281,8 @@ func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 					heads = append(heads, head)
 				}
 
-				objects, orphans, err := s.storage.revisionSnapshot(ctx, "multipart")
+				metadata, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
-				require.Len(t, objects, 2)
-				require.Empty(t, orphans)
-
-				const staleKey = "nelm.release.v1.multipart.v1.config.part-99"
-				require.NoError(t, s.backend.create(ctx, &storedObject{
-					Namespace: testNamespace, Key: staleKey, DataKey: multipartChunkKey, Body: []byte("stale"), Binary: true,
-					Labels: map[string]string{storageLabelOwner: multipartOwner, storageLabelName: "multipart", storageLabelVersion: "1", multipartRoleLabel: "part", multipartGroupLabel: "config"},
-				}))
 
 				client := paginateTestMultipartListing(t, s, heads)
 				if scenario == "failed-page" {
@@ -170,20 +307,17 @@ func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 
 				inventory, err := s.backend.snapshotCleanup(ctx, testNamespace, "multipart")
 				if err == nil || errors.Is(err, errMultipartCleanupLimit) {
-					metadata, snapshotErr := newHistoryMetadata("multipart", objects, nil)
-					require.NoError(t, snapshotErr)
-
-					err = s.backend.deleteRevision(ctx, testNamespace, "multipart", 1, false, metadata, inventory)
+					err = s.backend.deleteRevision(ctx, testNamespace, "multipart", 1, &metadata.snapshot, inventory)
 				}
 
-				_, staleErr := s.backend.getObjectMetadata(ctx, testNamespace, staleKey)
+				_, headErr := s.backend.getObjectMetadata(ctx, testNamespace, storageKey("multipart", 1))
 				if scenario == "failed-page" {
 					require.ErrorContains(t, err, `unexpected continue token "next"`)
 					assert.Zero(t, countActions(s.client.Actions(), "delete"))
-					require.NoError(t, staleErr)
+					require.NoError(t, headErr)
 				} else {
 					require.NoError(t, err)
-					require.ErrorIs(t, staleErr, ErrReleaseNotFound)
+					require.ErrorIs(t, headErr, ErrReleaseNotFound)
 				}
 
 				var releaseWide, scoped int
@@ -207,98 +341,74 @@ func TestMultipartCleanupListsMetadataInOneBoundedPass(t *testing.T) {
 	}
 }
 
-func TestMultipartUninstallFinalizesHeadlessObjects(t *testing.T) {
-	ctx := context.Background()
+func TestFinalizeUninstallRemovesOnlyPlaceholders(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
 			s := newTestMultipartStorage(t, kind)
-			for version := 1; version <= 3; version++ {
-				rel := multipartTestRelease(t, version)
-				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-			}
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+			headless := multipartTestPartIdentities(ctx, t, s.backend, "multipart", 1)
+			require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey("multipart", 1)))
 
-			for version := 1; version <= 3; version++ {
-				require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey("multipart", version)))
-			}
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, "head", errors.New("injected"))
+			})
+			require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 2))))
+			s.client.ReactionChain = s.client.ReactionChain[1:]
 
-			require.NoError(t, s.backend.delete(ctx, testNamespace, multipartStateName("multipart", 2)))
-			revs, err := s.storage.Revisions(ctx, "multipart")
+			placeholder, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey("multipart", 2))
 			require.NoError(t, err)
-			assert.Empty(t, revs)
-			s.client.ClearActions()
-			s.metadataClient.ClearActions()
+			require.NotEmpty(t, multipartPlaceholderAttempt(placeholder))
+			require.NotEmpty(t, multipartTestPartIdentities(ctx, t, s.backend, "multipart", 2))
+
 			require.NoError(t, s.storage.FinalizeUninstall(ctx, "multipart"))
-			assert.Zero(t, countActions(s.client.Actions(), "get"))
-			assert.Zero(t, countActions(s.client.Actions(), "list"))
-			assert.Equal(t, 2, countActions(s.metadataClient.Actions(), "list"), "one list for placeholders and one for all states and parts")
-			objects, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 0)
-			require.NoError(t, err)
-			assert.Empty(t, objects)
+
+			_, err = s.backend.getObjectMetadata(ctx, testNamespace, placeholder.Key)
+			require.ErrorIs(t, err, ErrReleaseNotFound)
+			assert.Empty(t, multipartTestPartIdentities(ctx, t, s.backend, "multipart", 2))
+			assert.Equal(t, headless, multipartTestPartIdentities(ctx, t, s.backend, "multipart", 1), "parts without a head are never removed")
 		})
 	}
 }
 
-func TestMultipartOrphanCleanup(t *testing.T) {
-	ctx := context.Background()
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		for _, limit := range []int{0, 3} {
-			t.Run(fmt.Sprintf("%s/limit-%d", kind, limit), func(t *testing.T) {
-				s := newTestMultipartStorage(t, kind)
-				s.storage.historyLimit = limit
-				rls := multipartTestRelease(t, 1)
-				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-				state, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
-				require.NoError(t, err)
-				head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
-				require.NoError(t, err)
-				assert.Equal(t, state.UID, head.Labels["werf.io/release-state-uid"])
-
-				ordinary := newTestReleaseWithStatus(rls.Name, 1, helmreleasecommon.StatusFailed)
-				ordinary.Manifest = "real ordinary manifest"
-				replacement := newTestStoredObject(t, ordinary)
-				replacement.UID, replacement.ResourceVersion = head.UID, head.ResourceVersion
-				replacement.Labels["werf.io/release-state-uid"] = "different"
-				require.NoError(t, s.backend.update(ctx, replacement))
-				history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-				require.NoError(t, err)
-
-				revs := historyRevisions(t, history)
-				require.Len(t, revs, 1)
-				assert.False(t, revs[0].Multipart)
-
-				got, err := getTestRelease(ctx, s.storage, rls.Name, 1)
-				require.NoError(t, err)
-				assert.Equal(t, ordinary.Manifest, got.Manifest())
-				next := multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))
-
-				s.client.PrependReactor("delete", s.backend.gvr().Resource, func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, assert.AnError })
-				s.client.ClearActions()
-				require.Error(t, createTestRevision(ctx, t, s.storage, next))
-				assert.Zero(t, countActions(s.client.Actions(), "create"))
-				s.client.ReactionChain = s.client.ReactionChain[1:]
-				s.client.ClearActions()
-				require.NoError(t, createTestRevision(ctx, t, s.storage, next))
-
-				deletes := lo.FilterMap(s.client.Actions(), func(action k8stesting.Action, _ int) (string, bool) {
-					if action.GetVerb() != "delete" {
-						return "", false
-					}
-
-					return action.(k8stesting.DeleteAction).GetName(), true
-				})
-
-				require.Greater(t, len(deletes), 1)
-				assert.Equal(t, state.Key, deletes[len(deletes)-1])
-
-				for _, key := range deletes[:len(deletes)-1] {
-					assert.Contains(t, key, ".part-")
-				}
-
-				gotHead, err := s.backend.get(ctx, testNamespace, head.Key)
-				require.NoError(t, err)
-				assert.Equal(t, replacement.ResourceVersion, gotHead.ResourceVersion)
+func TestFinalizeUninstallPreservesUnprovenPlaceholder(t *testing.T) {
+	for _, test := range []string{"foreign object", "tampered attempt"} {
+		t.Run(test, func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kubeStorageKindSecret)
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, "head", errors.New("injected"))
 			})
-		}
+			require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+			s.client.ReactionChain = s.client.ReactionChain[1:]
+
+			switch test {
+			case "foreign object":
+				require.NoError(t, s.backend.create(ctx, &storedObject{
+					Namespace: testNamespace, Key: multipartStateName("multipart", 1), DataKey: "state.json", Body: []byte("{}"),
+					Labels: map[string]string{storageLabelOwner: multipartOwner, storageLabelName: "multipart", storageLabelVersion: "1", multipartRoleLabel: "state"},
+				}))
+			case "tampered attempt":
+				head, err := s.backend.get(ctx, testNamespace, storageKey("multipart", 1))
+				require.NoError(t, err)
+
+				head.Labels[multipartPlaceholderLabel] = "1.other"
+				require.NoError(t, s.backend.update(ctx, head))
+			}
+
+			before, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 0)
+			require.NoError(t, err)
+			s.client.ClearActions()
+
+			require.ErrorContains(t, s.storage.FinalizeUninstall(ctx, "multipart"), "preserving")
+			assert.Zero(t, countActions(s.client.Actions(), "delete"))
+			after, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 0)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+
+			_, err = s.backend.getObjectMetadata(ctx, testNamespace, storageKey("multipart", 1))
+			require.NoError(t, err)
+		})
 	}
 }
 
@@ -312,7 +422,8 @@ func TestMultipartLabelsCannotResurrectDeletingHead(t *testing.T) {
 			obj, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(rls))
 			require.NoError(t, err)
 
-			obj.kubeMeta.DeletionTimestamp = lo.ToPtr(metav1.Now())
+			now := metav1.Now()
+			obj.kubeMeta.DeletionTimestamp = &now
 			require.NoError(t, s.backend.update(ctx, obj))
 			s.client.ClearActions()
 			require.ErrorIs(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"user": "new"}), ErrRevisionDeleting)
@@ -341,13 +452,18 @@ func TestMultipartOriginAnnotationAloneDoesNotAuthorizeOverwrite(t *testing.T) {
 	replacement, err := newStoredObject(testNamespace, trueRelease, storageLabelModifiedAt)
 	require.NoError(t, err)
 
-	replacement.Labels[multipartStateUIDLabel] = "different-state"
+	replacement.Labels[multipartRoleLabel] = multipartHeadRole
 	replacement.UID, replacement.ResourceVersion = head.UID, head.ResourceVersion
 	require.NoError(t, s.backend.update(ctx, replacement))
+	s.client.ClearActions()
+
 	err = updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, revisionStateFromRelease(rls), updateRevisionStateOptions{})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrReleaseUndecodable)
+	assert.Zero(t, countActions(s.client.Actions(), "update"))
+
 	observed, err := s.backend.get(ctx, testNamespace, head.Key)
 	require.NoError(t, err)
+	assert.Equal(t, replacement.ResourceVersion, observed.ResourceVersion)
 	decoded, err := decodeStoredObject(observed)
 	require.NoError(t, err)
 	assert.Equal(t, trueRelease.Manifest, decoded.Manifest)
@@ -378,16 +494,19 @@ func TestMultipartPreparingMetadataCannotReplaceOrdinaryPayload(t *testing.T) {
 	assert.Equal(t, "new", decoded.Labels["user"])
 }
 
-func TestMultipartStateUpdateKeepsGroups(t *testing.T) {
+func TestMultipartStateUpdateRewritesOnlyTheHead(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
 			ctx := context.Background()
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
+			rls.Labels = map[string]string{"team": "core"}
+			rls.Info.Annotations = map[string]string{"audit.example/owner": "core"}
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
-			_, before, err := s.backend.readMultipartState(ctx, revision)
+			head, before, err := s.backend.readMultipartState(ctx, revision)
 			require.NoError(t, err)
+			parts := multipartTestPartIdentities(ctx, t, s.backend, rls.Name, 1)
 			s.client.ClearActions()
 
 			next := before.Info
@@ -402,28 +521,20 @@ func TestMultipartStateUpdateKeepsGroups(t *testing.T) {
 				assert.NotEqual(t, "create", action.GetVerb(), "a state update creates no objects")
 			}
 
-			_, after, err := s.backend.readMultipartState(ctx, revision)
+			assert.Equal(t, 1, countActions(s.client.Actions(), "update"))
+
+			updated, after, err := s.backend.readMultipartState(ctx, revision)
 			require.NoError(t, err)
+			assert.Equal(t, head.UID, updated.UID)
 			assert.Equal(t, before.Groups, after.Groups)
 			assert.Equal(t, next, after.Info)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))))
-			parts, err := s.backend.snapshotMultipartParts(ctx, testNamespace, after.Name, after.Revision, nil, nil)
-			require.NoError(t, err)
-
-			count := 0
-			for _, descriptor := range after.Groups {
-				count += descriptor.PartCount
-			}
-
-			assert.Len(t, parts, count)
+			assert.Equal(t, "core", updated.Labels["team"])
+			assert.Equal(t, "core", updated.Annotations["audit.example/owner"])
+			assert.Equal(t, parts, multipartTestPartIdentities(ctx, t, s.backend, rls.Name, 1))
 
 			got, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rls.Config, got.Config())
-			require.NoError(t, deleteTestRevision(ctx, t, s.storage, rls.Name, 1))
-			parts, err = s.backend.snapshotMultipartParts(ctx, testNamespace, after.Name, after.Revision, nil, nil)
-			require.NoError(t, err)
-			assert.Empty(t, parts)
 		})
 	}
 }
@@ -432,104 +543,23 @@ func TestMultipartUnpublishedAttemptRejectsUpdates(t *testing.T) {
 	ctx := context.Background()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := multipartTestRelease(t, 1)
-	ordinary, err := newStoredObject(testNamespace, rls, storageLabelCreatedAt)
-	require.NoError(t, err)
 
-	state := newMultipartState(rls)
-	object, err := multipartStateObject(state, ordinary)
+	s.client.PrependReactor("update", s.backend.gvr().Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, "head", errors.New("injected"))
+	})
+	require.Error(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+	s.client.ReactionChain = s.client.ReactionChain[1:]
+
+	placeholder, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rls.Name, 1))
 	require.NoError(t, err)
-	require.NoError(t, s.backend.writeMultipartObject(ctx, object, true))
+	require.NotEmpty(t, multipartPlaceholderAttempt(placeholder))
 	s.client.ClearActions()
+
 	require.ErrorIs(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"user": "new"}), ErrReleaseNotFound)
 	require.ErrorIs(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, RevisionState{Status: helmreleasecommon.StatusFailed}, updateRevisionStateOptions{}), ErrReleaseNotFound)
 
 	for _, action := range s.client.Actions() {
-		assert.NotContains(t, []string{"create", "update"}, action.GetVerb())
-	}
-}
-
-func TestMultipartDeleteContinuesWhenFinalizerDelaysRemoval(t *testing.T) {
-	ctx := context.Background()
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		for _, target := range []string{"head", "part", "state"} {
-			t.Run(string(kind)+"/"+target, func(t *testing.T) {
-				s := newTestMultipartStorage(t, kind)
-				rls := multipartTestRelease(t, 1)
-				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-				stateObject, state, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
-				require.NoError(t, err)
-
-				targetName := storageKey(rls.Name, 1)
-				switch target {
-				case "part":
-					targetName = multipartPartName(state, "archive", 0)
-				case "state":
-					targetName = stateObject.Key
-				}
-
-				object, err := s.client.Tracker().Get(s.backend.gvr(), testNamespace, targetName)
-				require.NoError(t, err)
-				meta, err := apimeta.Accessor(object)
-				require.NoError(t, err)
-				meta.SetFinalizers([]string{"test.nelm.io/hold"})
-
-				owners := []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "controller", UID: "owner-uid"}}
-				meta.SetOwnerReferences(owners)
-				require.NoError(t, s.client.Tracker().Update(s.backend.gvr(), object, testNamespace))
-				s.client.PrependReactor("delete", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-					if action.(k8stesting.DeleteAction).GetName() != targetName {
-						return false, nil, nil
-					}
-
-					pending, err := s.client.Tracker().Get(s.backend.gvr(), testNamespace, targetName)
-					require.NoError(t, err)
-					pendingMeta, err := apimeta.Accessor(pending)
-					require.NoError(t, err)
-
-					if len(pendingMeta.GetFinalizers()) == 0 {
-						return false, nil, nil
-					}
-
-					assert.Equal(t, owners, pendingMeta.GetOwnerReferences())
-
-					now := metav1.Now()
-					pendingMeta.SetDeletionTimestamp(&now)
-					require.NoError(t, s.client.Tracker().Update(s.backend.gvr(), pending, testNamespace))
-
-					return true, nil, nil
-				})
-				require.NoError(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "new"}))
-
-				h, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-				require.NoError(t, err)
-				require.Len(t, historyRevisions(t, h), 1)
-
-				_, err = h.HandleFailedHelmOperations(ctx, HandleFailedHelmOperationsOptions{})
-				require.NoError(t, err)
-
-				s.metadataClient.ClearActions()
-				require.NoError(t, h.DeleteRelease(ctx, rls.Name, 1))
-				assert.Zero(t, countActions(s.metadataClient.Actions(), "get"))
-				assert.Empty(t, historyRevisions(t, h))
-
-				retained, err := s.backend.getObjectMetadata(ctx, testNamespace, targetName)
-				require.NoError(t, err)
-				assert.True(t, retained.deleting)
-
-				objects, err := s.backend.multipartMetadata(ctx, testNamespace, rls.Name, 1)
-				require.NoError(t, err)
-
-				if target == "head" {
-					assert.Empty(t, objects)
-				} else {
-					require.Len(t, objects, 1)
-					assert.Equal(t, targetName, objects[0].Key)
-
-					_, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rls.Name, 1))
-					require.ErrorIs(t, err, ErrReleaseNotFound)
-				}
-			})
-		}
+		assert.NotContains(t, []string{"create", "update", "delete"}, action.GetVerb())
 	}
 }
 
@@ -595,7 +625,7 @@ func TestOrdinaryMetadataUpdatePreservesProvenance(t *testing.T) {
 	}
 }
 
-func TestOrdinaryStateUpdatePromotesWithoutReclassifying(t *testing.T) {
+func TestOrdinaryStateUpdatePromotesToMultipart(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -607,35 +637,20 @@ func TestOrdinaryStateUpdatePromotesWithoutReclassifying(t *testing.T) {
 			require.NoError(t, err)
 			require.Less(t, len(ordinary.Body), multipartObjectLimit)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			head, err := s.backend.get(ctx, testNamespace, ordinary.Key)
+			head, err := s.backend.getObjectMetadata(ctx, testNamespace, ordinary.Key)
 			require.NoError(t, err)
 
 			rls.Info.Description = payload[900000:1150000]
 			grown, err := newStoredObject(testNamespace, rls, storageLabelModifiedAt)
 			require.NoError(t, err)
 			require.Greater(t, len(grown.Body), multipartObjectLimit)
-			s.client.ClearActions()
 
 			revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
 			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, revisionStateFromRelease(rls), updateRevisionStateOptions{}))
 
-			stateReads := 0
-			for _, action := range s.client.Actions() {
-				if action.GetVerb() == "get" && action.(k8stesting.GetAction).GetName() == multipartStateName(rls.Name, 1) {
-					stateReads++
-				}
-			}
-
-			assert.Zero(t, stateReads)
-
-			state, _, err := s.backend.readMultipartState(ctx, revision)
+			promoted, _, err := s.backend.readMultipartState(ctx, revision)
 			require.NoError(t, err)
-
-			var index struct {
-				Predecessor map[string]string `json:"predecessor"`
-			}
-			require.NoError(t, json.Unmarshal(state.Body, &index))
-			assert.Equal(t, map[string]string{"uid": head.UID, "resourceVersion": head.ResourceVersion}, index.Predecessor)
+			assert.Equal(t, head.UID, promoted.UID)
 
 			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Config: true})
 			require.NoError(t, err)
@@ -661,24 +676,13 @@ func TestOrdinaryStateUpdateReusesReadObjects(t *testing.T) {
 			state.Status = helmreleasecommon.StatusFailed
 			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state, updateRevisionStateOptions{}))
 
-			var stateReads, headReads int
 			for _, action := range s.client.Actions() {
-				if action.GetVerb() != "get" {
-					continue
-				}
-
-				name := action.(k8stesting.GetAction).GetName()
-				require.Contains(t, []string{multipartStateName(rls.Name, 1), storageKey(rls.Name, 1)}, name, "unexpected body read")
-
-				if name == multipartStateName(rls.Name, 1) {
-					stateReads++
-				} else {
-					headReads++
+				if action.GetVerb() == "get" {
+					require.Equal(t, storageKey(rls.Name, 1), action.(k8stesting.GetAction).GetName(), "unexpected body read")
 				}
 			}
 
-			assert.Zero(t, stateReads)
-			assert.Equal(t, 1, headReads)
+			assert.Equal(t, 1, countActions(s.client.Actions(), "get"))
 			assert.Equal(t, 1, countActions(s.client.Actions(), "update"))
 			full, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 			require.NoError(t, err)
@@ -689,7 +693,7 @@ func TestOrdinaryStateUpdateReusesReadObjects(t *testing.T) {
 	}
 }
 
-func TestRevisionMetadataPublicationPartialCompletion(t *testing.T) {
+func TestMultipartMetadataUpdateFailureLeavesHeadIntact(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, operation := range []string{"state", "labels"} {
@@ -717,23 +721,24 @@ func TestRevisionMetadataPublicationPartialCompletion(t *testing.T) {
 
 				s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 					obj := multipartActionObject(t, kind, action)
-					if obj.DataKey == kubeStorageDataKey {
-						return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, obj.Key, errors.New("injected"))
-					}
 
-					return false, nil, nil
+					return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, obj.Key, errors.New("injected"))
 				})
-				s.client.ClearActions()
-				require.ErrorContains(t, mutate(), "was saved")
+				require.ErrorContains(t, mutate(), "injected")
 
-				for _, action := range s.client.Actions() {
-					if action.GetVerb() == "get" {
-						assert.NotContains(t, action.(k8stesting.GetAction).GetName(), ".part-")
-					}
-				}
-
-				data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
+				head, err := s.backend.get(ctx, testNamespace, before.Key)
 				require.NoError(t, err)
+				assert.Equal(t, before.Body, head.Body)
+				assert.Equal(t, before.Labels, head.Labels)
+				assert.Equal(t, before.ResourceVersion, head.ResourceVersion)
+
+				s.client.ReactionChain = s.client.ReactionChain[1:]
+
+				require.NoError(t, mutate())
+
+				data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Config: true})
+				require.NoError(t, err)
+				assert.Equal(t, rls.Config, data.Config)
 
 				switch operation {
 				case "state":
@@ -741,31 +746,32 @@ func TestRevisionMetadataPublicationPartialCompletion(t *testing.T) {
 				case "labels":
 					assert.Equal(t, "new", data.Labels["team"])
 				}
-
-				head, err := s.backend.get(ctx, testNamespace, before.Key)
-				require.NoError(t, err)
-				assert.Equal(t, before.Body, head.Body)
-				assert.Equal(t, before.Labels, head.Labels)
-				assert.Equal(t, before.Annotations, head.Annotations)
-
-				s.client.ReactionChain = s.client.ReactionChain[1:]
-
-				require.NoError(t, mutate())
-
-				head, err = s.backend.get(ctx, testNamespace, before.Key)
-				require.NoError(t, err)
-
-				switch operation {
-				case "state":
-					decoded, err := decodeStoredObject(head)
-					require.NoError(t, err)
-					assert.Equal(t, helmreleasecommon.StatusFailed, decoded.Info.Status)
-				case "labels":
-					assert.Equal(t, "new", head.Labels["team"])
-				}
 			})
 		}
 	}
+}
+
+func TestMultipartMetadataUpdateRejectsChangedHead(t *testing.T) {
+	ctx := t.Context()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	rls := multipartTestRelease(t, 1)
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+	history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	require.NoError(t, err)
+	revisions := historyRevisions(t, history)
+	require.Len(t, revisions, 1)
+
+	require.NoError(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "concurrent"}))
+	changed, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rls.Name, 1))
+	require.NoError(t, err)
+
+	err = history.UpdateReleaseState(ctx, revisions[0], RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{})
+	require.Error(t, err)
+
+	observed, err := s.backend.getObjectMetadata(ctx, testNamespace, changed.Key)
+	require.NoError(t, err)
+	assert.Equal(t, changed.ResourceVersion, observed.ResourceVersion)
+	assert.Equal(t, "concurrent", observed.Labels["team"])
 }
 
 func TestRevisionMetadataRejectsNamespaceMismatch(t *testing.T) {

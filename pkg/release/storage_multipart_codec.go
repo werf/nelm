@@ -25,17 +25,18 @@ import (
 )
 
 const (
-	multipartChunkKey         = "chunk"
-	multipartGroupLabel       = "werf.io/release-group"
-	multipartManifest         = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`
-	multipartMessage          = "This release uses Nelm multipart storage. Manage it with Nelm."
-	multipartObjectLimit      = 1 << 20
-	multipartOriginAnnotation = "werf.io/release-origin"
-	multipartOwner            = "nelm"
-	multipartPlaceholderLabel = "werf.io/release-placeholder"
-	multipartRoleLabel        = "werf.io/release-role"
-	multipartStateKey         = "state.json"
-	multipartStateUIDLabel    = "werf.io/release-state-uid"
+	multipartChunkKey              = "chunk"
+	multipartDescriptionAnnotation = "werf.io/release-description"
+	multipartGroupLabel            = "werf.io/release-group"
+	multipartGroupsAnnotation      = "werf.io/release-groups"
+	multipartHeadRole              = "multipart-head"
+	multipartManifest              = `!!int "This release uses Nelm multipart storage. Manage it with Nelm."`
+	multipartMessage               = "This release uses Nelm multipart storage. Manage it with Nelm."
+	multipartObjectLimit           = 1 << 20
+	multipartOriginAnnotation      = "werf.io/release-origin"
+	multipartOwner                 = "nelm"
+	multipartPlaceholderLabel      = "werf.io/release-placeholder"
+	multipartRoleLabel             = "werf.io/release-role"
 )
 
 var multipartGroups = []string{"resources", "config", "defaults", "archive"}
@@ -92,26 +93,22 @@ type RevisionPatchFile struct {
 	Data       []byte `json:"data"`
 }
 
+// multipartState is the release metadata and group index parsed from a published Helm head.
 type multipartState struct {
-	FormatVersion string                    `json:"formatVersion"`
-	Name          string                    `json:"name"`
-	Namespace     string                    `json:"namespace"`
-	Revision      int                       `json:"revision"`
-	Info          RevisionState             `json:"info"`
-	ChartSummary  *ReleaseSummaryChart      `json:"chartSummary"`
-	WriteFence    string                    `json:"writeFence"`
-	Groups        map[string]multipartGroup `json:"groups,omitempty"`
-	Predecessor   *multipartPredecessor     `json:"predecessor,omitempty"`
+	Name         string
+	Namespace    string
+	Revision     int
+	Info         RevisionState
+	ChartSummary *ReleaseSummaryChart
+	Groups       map[string]multipartGroup
 }
 
 func newMultipartState(rls *helmrelease.Release) *multipartState {
 	state := &multipartState{
-		FormatVersion: "v1",
-		Info:          revisionStateFromRelease(rls),
-		Name:          rls.Name,
-		Namespace:     rls.Namespace,
-		Revision:      rls.Version,
-		WriteFence:    multipartToken(),
+		Info:      revisionStateFromRelease(rls),
+		Name:      rls.Name,
+		Namespace: rls.Namespace,
+		Revision:  rls.Version,
 	}
 	if rls.Chart != nil && rls.Chart.Metadata != nil {
 		state.ChartSummary = &ReleaseSummaryChart{
@@ -124,9 +121,9 @@ func newMultipartState(rls *helmrelease.Release) *multipartState {
 	return state
 }
 
-type multipartPredecessor struct {
-	UID             string `json:"uid"`
-	ResourceVersion string `json:"resourceVersion"`
+type multipartIndex struct {
+	FormatVersion string                    `json:"formatVersion"`
+	Groups        map[string]multipartGroup `json:"groups"`
 }
 
 type multipartGroup struct {
@@ -147,40 +144,84 @@ type multipartOrigin struct {
 	Attempt   string `json:"attempt,omitempty"`
 }
 
+// decodeMultipartState parses a published multipart Helm head with its full body. A valid
+// placeholder reports ErrReleaseNotFound.
 func decodeMultipartState(obj *storedObject) (*multipartState, error) {
-	var state multipartState
-	if err := json.Unmarshal(obj.Body, &state); err != nil {
-		return nil, fmt.Errorf("%w: decode multipart state %q: %w", ErrReleaseUndecodable, obj.Key, err)
-	}
-
 	labels := obj.Labels
-	if state.FormatVersion != "v1" ||
-		state.Namespace != obj.Namespace ||
-		state.Revision <= 0 ||
-		obj.Key != multipartStateName(state.Name, state.Revision) ||
-		labels[storageLabelOwner] != multipartOwner ||
-		labels[multipartRoleLabel] != "state" ||
-		labels[storageLabelName] != state.Name ||
-		labels[storageLabelVersion] != fmt.Sprint(state.Revision) ||
-		labels[storageLabelStatus] != state.Info.Status.String() {
-		return nil, fmt.Errorf("%w: invalid identity or format of multipart state %q", ErrReleaseUndecodable, obj.Key)
+	if _, found := labels[multipartPlaceholderLabel]; found {
+		if multipartPlaceholderAttempt(obj) == "" {
+			return nil, fmt.Errorf("%w: release head %q has an invalid multipart placeholder label", ErrReleaseUndecodable, obj.Key)
+		}
+
+		return nil, fmt.Errorf("%w: release head %q is an unpublished multipart placeholder", ErrReleaseNotFound, obj.Key)
 	}
 
-	if len(state.Groups) != len(multipartGroups) {
-		return nil, fmt.Errorf("%w: incomplete group index in multipart state %q", ErrReleaseUndecodable, obj.Key)
+	rls, err := decodeStoredObject(obj)
+	if err != nil {
+		return nil, fmt.Errorf("decode multipart head: %w", err)
+	}
+
+	if labels[storageLabelOwner] != storageOwner ||
+		labels[multipartRoleLabel] != multipartHeadRole ||
+		rls.Manifest != multipartManifest ||
+		rls.Namespace != obj.Namespace ||
+		rls.Version <= 0 ||
+		obj.Key != storageKey(rls.Name, rls.Version) ||
+		labels[storageLabelName] != rls.Name ||
+		labels[storageLabelVersion] != fmt.Sprint(rls.Version) ||
+		labels[storageLabelStatus] != rls.Info.Status.String() {
+		return nil, fmt.Errorf("%w: invalid identity or format of multipart head %q", ErrReleaseUndecodable, obj.Key)
+	}
+
+	origin, err := multipartStubOrigin(rls)
+	if err != nil {
+		return nil, fmt.Errorf("read origin of multipart head %q: %w", obj.Key, err)
+	}
+
+	if origin.Name != rls.Name || origin.Namespace != rls.Namespace || origin.Revision != rls.Version {
+		return nil, fmt.Errorf("%w: revision %d of release %q is a copied Helm multipart stub without its own payload", ErrReleaseUndecodable, rls.Version, rls.Name)
+	}
+
+	if origin.Attempt != "" {
+		return nil, fmt.Errorf("%w: multipart head %q has the origin of an unpublished attempt", ErrReleaseUndecodable, obj.Key)
+	}
+
+	meta := rls.Chart.Metadata
+
+	var index multipartIndex
+	if err := json.Unmarshal([]byte(meta.Annotations[multipartGroupsAnnotation]), &index); err != nil {
+		return nil, fmt.Errorf("%w: decode group index of multipart head %q: %w", ErrReleaseUndecodable, obj.Key, err)
+	}
+
+	if index.FormatVersion != "v1" || len(index.Groups) != len(multipartGroups) {
+		return nil, fmt.Errorf("%w: unsupported or incomplete group index in multipart head %q", ErrReleaseUndecodable, obj.Key)
 	}
 
 	for _, name := range multipartGroups {
-		group := state.Groups[name]
+		group, found := index.Groups[name]
 
 		digest, err := hex.DecodeString(group.SHA256)
-		if err != nil || len(digest) != sha256.Size ||
+		if !found || err != nil || len(digest) != sha256.Size ||
 			group.PartCount < 1 || group.PartCount > group.CompressedSize {
-			return nil, fmt.Errorf("%w: invalid group %q in multipart state %q", ErrReleaseUndecodable, name, obj.Key)
+			return nil, fmt.Errorf("%w: invalid group %q in multipart head %q", ErrReleaseUndecodable, name, obj.Key)
 		}
 	}
 
-	return &state, nil
+	info := revisionStateFromInfo(rls.Info)
+	info.Description = meta.Annotations[multipartDescriptionAnnotation]
+
+	state := &multipartState{
+		Name:      rls.Name,
+		Namespace: rls.Namespace,
+		Revision:  rls.Version,
+		Info:      info,
+		Groups:    index.Groups,
+	}
+	if meta.Name != "" || meta.Version != "" || meta.AppVersion != "" {
+		state.ChartSummary = &ReleaseSummaryChart{Name: meta.Name, Version: meta.Version, AppVersion: meta.AppVersion}
+	}
+
+	return state, nil
 }
 
 func multipartStubOrigin(rls *helmrelease.Release) (multipartOrigin, error) {
@@ -201,7 +242,19 @@ func newMultipartStub(state *multipartState, obj *storedObject, attempt string) 
 		return nil, fmt.Errorf("encode multipart origin: %w", err)
 	}
 
-	meta := &chartv2.Metadata{Annotations: map[string]string{multipartOriginAnnotation: string(origin)}}
+	index, err := json.Marshal(multipartIndex{FormatVersion: "v1", Groups: state.Groups})
+	if err != nil {
+		return nil, fmt.Errorf("encode multipart group index: %w", err)
+	}
+
+	meta := &chartv2.Metadata{Annotations: map[string]string{
+		multipartGroupsAnnotation: string(index),
+		multipartOriginAnnotation: string(origin),
+	}}
+	if state.Info.Description != "" {
+		meta.Annotations[multipartDescriptionAnnotation] = state.Info.Description
+	}
+
 	if state.ChartSummary != nil {
 		meta.Name, meta.Version, meta.AppVersion = state.ChartSummary.Name, state.ChartSummary.Version, state.ChartSummary.AppVersion
 	}
@@ -214,6 +267,7 @@ func newMultipartStub(state *multipartState, obj *storedObject, attempt string) 
 		}
 	}
 
+	// The real description is kept in the chart metadata so that Helm shows only the guard message.
 	info.Description = multipartMessage
 	info.Notes = multipartMessage
 	info.Annotations = maps.Clone(obj.Annotations)
@@ -244,7 +298,7 @@ func newMultipartStub(state *multipartState, obj *storedObject, attempt string) 
 	if attempt != "" {
 		stub.Labels[multipartPlaceholderLabel] = fmt.Sprintf("%d.%s", state.Revision, attempt)
 	} else {
-		stub.Labels[multipartStateUIDLabel] = obj.UID
+		stub.Labels[multipartRoleLabel] = multipartHeadRole
 	}
 
 	return stub, nil

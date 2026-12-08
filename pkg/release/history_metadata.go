@@ -5,36 +5,25 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 )
 
 type historyMetadata struct {
-	name     string
-	entries  []*historyEntry
-	readOnly bool
-	stale    bool
+	name    string
+	entries []*historyEntry
+	stale   bool
 }
 
 type historyEntry struct {
 	version  int
 	revision Revision
 
-	helmHead       *storedObject
-	multipartState *cachedMultipartState
+	// helmHead holds metadata without the body.
+	helmHead *storedObject
+	// multipartState is set only from a verified multipart head with the UID and resourceVersion of helmHead.
+	multipartState *multipartState
 
 	visible          bool
-	hiddenByRecovery bool
 	ordinaryObserved bool
-}
-
-func (e *historyEntry) hasLinkedMultipartState() bool {
-	return e.helmHead != nil && e.multipartState != nil && linkedMultipartHead(e.helmHead, e.multipartState.object)
-}
-
-type cachedMultipartState struct {
-	object          *storedObject
-	decoded         *multipartState
-	pinnedForRescue bool
 }
 
 func (m *historyMetadata) require(name string) error {
@@ -76,7 +65,7 @@ func (m *historyMetadata) ensureEntry(version int) *historyEntry {
 func (m *historyMetadata) revisions() []Revision {
 	var revisions []Revision
 	for _, entry := range m.entries {
-		if entry.visible && !entry.hiddenByRecovery {
+		if entry.visible {
 			revision := entry.revision
 			revision.Annotations = maps.Clone(revision.Annotations)
 			revisions = append(revisions, revision)
@@ -86,115 +75,29 @@ func (m *historyMetadata) revisions() []Revision {
 	return revisions
 }
 
-func newHistoryMetadata(name string, objects []revisionObjects, orphans []*storedObject) (*historyMetadata, error) {
-	m := &historyMetadata{name: name, entries: make([]*historyEntry, 0, len(objects)+len(orphans))}
+func newHistoryMetadata(name string, heads []*storedObject) (*historyMetadata, error) {
+	m := &historyMetadata{name: name, entries: make([]*historyEntry, 0, len(heads))}
 
-	for _, obj := range objects {
-		if err := m.recordRevision(obj.helmHead, obj.multipartState, nil); err != nil {
-			return nil, fmt.Errorf("record revision from %q: %w", obj.primary().Key, err)
-		}
-	}
-
-	for _, obj := range orphans {
-		if err := m.recordState(obj, nil); err != nil {
-			return nil, fmt.Errorf("record orphan state %q: %w", obj.Key, err)
+	for _, head := range heads {
+		if err := m.recordRevision(head, nil); err != nil {
+			return nil, fmt.Errorf("record revision from %q: %w", head.Key, err)
 		}
 	}
 
 	return m, nil
 }
 
-func (m *historyMetadata) objects() []revisionObjects {
-	var objects []revisionObjects
-	for _, entry := range m.entries {
-		if !entry.visible || entry.helmHead == nil {
-			continue
-		}
-
-		obj := revisionObjects{helmHead: entry.helmHead}
-		if entry.hasLinkedMultipartState() {
-			obj.multipartState = entry.multipartState.object
-		}
-
-		objects = append(objects, obj)
-	}
-
-	return objects
-}
-
-func (m *historyMetadata) orphans() []*storedObject {
-	var orphans []*storedObject
-	for _, entry := range m.entries {
-		if entry.multipartState == nil || entry.hasLinkedMultipartState() {
-			continue
-		}
-
-		if multipartPlaceholderAttempt(entry.helmHead) != "" {
-			continue
-		}
-
-		orphans = append(orphans, entry.multipartState.object)
-	}
-
-	return orphans
-}
-
-func (m *historyMetadata) pinRescue(source *storedObject) {
-	for _, entry := range m.entries {
-		if entry.multipartState != nil {
-			entry.multipartState.pinnedForRescue = source != nil && source.UID == entry.multipartState.object.UID
-		}
-	}
-}
-
-func (m *historyMetadata) rescueRevision() (int, string) {
-	for _, entry := range m.entries {
-		if entry.multipartState != nil && entry.multipartState.pinnedForRescue {
-			return entry.version, entry.multipartState.object.UID
-		}
-	}
-
-	return 0, ""
-}
-
-func (m *historyMetadata) revisionObjects(namespace string, version int) (*storedObject, *storedObject) {
+func (m *historyMetadata) head(namespace string, version int) *storedObject {
 	entry := m.entry(version)
-	if entry == nil {
-		return nil, nil
+	if entry == nil || entry.helmHead == nil || entry.helmHead.Namespace != namespace {
+		return nil
 	}
 
-	if entry.helmHead != nil && entry.helmHead.Namespace != namespace || entry.multipartState != nil && entry.multipartState.object.Namespace != namespace {
-		return nil, nil
-	}
-
-	if entry.multipartState != nil {
-		return entry.helmHead, entry.multipartState.object
-	}
-
-	return entry.helmHead, nil
+	return entry.helmHead
 }
 
-func (m *historyMetadata) recordState(obj *storedObject, decoded *multipartState) error {
-	version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
-	if err != nil {
-		return fmt.Errorf("parse revision of state %q: %w", obj.Key, err)
-	}
-
-	entry := m.ensureEntry(version)
-	previous := entry.multipartState
-
-	entry.multipartState = &cachedMultipartState{object: historyObjectMetadata(obj), decoded: decoded}
-	if previous != nil && previous.object.UID == obj.UID {
-		entry.multipartState.pinnedForRescue = previous.pinnedForRescue
-		if decoded == nil && sameHistoryObject(previous.object, obj) {
-			entry.multipartState.decoded = previous.decoded
-		}
-	}
-
-	return nil
-}
-
-func (m *historyMetadata) recordRevision(head, state *storedObject, decoded *multipartState) error {
+// recordRevision accepts decoded only for a head verified as a genuine multipart head.
+func (m *historyMetadata) recordRevision(head *storedObject, decoded *multipartState) error {
 	revision, valid, err := revisionFromStoredObject(head)
 	if err != nil {
 		return fmt.Errorf("read revision from head %q: %w", head.Key, err)
@@ -204,46 +107,50 @@ func (m *historyMetadata) recordRevision(head, state *storedObject, decoded *mul
 		return nil
 	}
 
-	head = historyObjectMetadata(head)
-
-	storedState := state
-	if storedState == nil {
-		_, storedState = m.revisionObjects(head.Namespace, revision.Version)
-	}
-
-	obj := revisionObjects{helmHead: head}
-	if storedState != nil && linkedMultipartHead(head, storedState) {
-		obj.multipartState = storedState
-	}
-
-	logical, visible, err := logicalObjectRevision(obj)
+	classified, visible, err := revisionFromHead(head)
 	if err != nil {
-		return fmt.Errorf("read logical revision %d: %w", revision.Version, err)
+		return fmt.Errorf("classify revision %d: %w", revision.Version, err)
 	}
 
-	if state != nil {
-		if err := m.recordState(state, decoded); err != nil {
-			return fmt.Errorf("record state for revision %d: %w", revision.Version, err)
-		}
-	}
-
+	head = historyObjectMetadata(head)
 	entry := m.ensureEntry(revision.Version)
 
-	entry.helmHead, entry.revision, entry.visible = head, logical, visible
+	unchanged := cachedObjectMatches(head, entry.helmHead)
+	if decoded == nil && unchanged {
+		decoded = entry.multipartState
+	}
+
+	if decoded != nil {
+		classified.Multipart = true
+	} else if unchanged && entry.ordinaryObserved {
+		classified.Multipart = false
+	}
+
+	entry.ordinaryObserved = unchanged && entry.ordinaryObserved && decoded == nil
+	entry.helmHead, entry.revision, entry.visible, entry.multipartState = head, classified, visible, decoded
 
 	return nil
 }
 
-func (m *historyMetadata) removeOrphan(version int, obj *storedObject) {
-	i, found := m.index(version)
-	if !found || m.entries[i].multipartState == nil || m.entries[i].multipartState.object.UID != obj.UID {
-		return
+// observeHead records the head read for a known revision after its body was classified. The state is
+// nil for an ordinary head.
+func (m *historyMetadata) observeHead(version int, head *storedObject, state *multipartState) error {
+	if m.entry(version) == nil {
+		return nil
 	}
 
-	m.entries[i].multipartState = nil
-	if m.entries[i].helmHead == nil {
-		m.entries = slices.Delete(m.entries, i, i+1)
+	if err := m.recordRevision(head, state); err != nil {
+		m.stale = true
+
+		return fmt.Errorf("record observed revision %d: %w", version, err)
 	}
+
+	if entry := m.entry(version); entry != nil {
+		entry.ordinaryObserved = state == nil
+		entry.revision.Multipart = state != nil
+	}
+
+	return nil
 }
 
 func (m *historyMetadata) deleteRevision(version int) {

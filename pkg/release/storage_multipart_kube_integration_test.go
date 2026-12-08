@@ -3,7 +3,6 @@ package release
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -182,19 +181,15 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 						measurement.StateWriteDuration, measurement.StateWriteRequests = time.Since(start), requests.Load()
 						obj, stored, err := backend.readMultipartState(ctx, revision)
 						require.NoError(t, err)
-						head, err := backend.get(ctx, namespace.Name, storageKey(rls.Name, 1))
-						require.NoError(t, err)
-						require.NoError(t, backend.deleteMultipartObject(ctx, head))
-						_, err = backend.syncMultipartStub(ctx, stored, obj, historyObjectMetadata(head))
-						require.True(t, apierrors.IsConflict(err) || errors.Is(err, ErrReleaseNotFound), "%v", err)
+						require.Equal(t, helmreleasecommon.StatusFailed, stored.Info.Status)
 
-						stale := *obj
-
-						_, err = backend.changeMultipartState(ctx, obj, stored)
+						stale, err := newMultipartStub(stored, obj, "")
 						require.NoError(t, err)
 
-						stale.Body = append(stale.Body, '\n')
-						require.True(t, apierrors.IsConflict(backend.update(ctx, &stale)), "real API must reject a stale CAS")
+						stale.kubeMeta, stale.UID, stale.ResourceVersion = obj.kubeMeta, obj.UID, obj.ResourceVersion
+						state.Status = helmreleasecommon.StatusSuperseded
+						require.NoError(t, updateTestRevisionState(ctx, t, storage, revision, state, updateRevisionStateOptions{}))
+						require.True(t, apierrors.IsConflict(backend.writeMultipartObject(ctx, stale, false)), "real API must reject a stale CAS")
 						requests.Store(0)
 
 						start = time.Now()
@@ -202,9 +197,9 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 						require.NoError(t, deleteTestRevision(ctx, t, storage, rls.Name, 1))
 
 						measurement.DeleteDuration, measurement.DeleteRequests = time.Since(start), requests.Load()
-						_, err = backend.get(ctx, namespace.Name, multipartStateName(rls.Name, 1))
+						_, err = backend.get(ctx, namespace.Name, storageKey(rls.Name, 1))
 						require.ErrorIs(t, err, ErrReleaseNotFound)
-						parts, err := backend.snapshotMultipartParts(ctx, namespace.Name, stored.Name, stored.Revision, nil, nil)
+						parts, err := backend.multipartMetadata(ctx, namespace.Name, stored.Name, stored.Revision)
 						require.NoError(t, err)
 						assert.Empty(t, parts)
 
@@ -290,8 +285,6 @@ func TestMultipartKubernetesReadOnly(t *testing.T) {
 			rls.Namespace = ns.Name
 			require.NoError(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rls)))
 			revision := Revision{Name: rls.Name, Namespace: ns.Name, Version: 1}
-			before, _, err := backend.readMultipartState(ctx, revision)
-			require.NoError(t, err)
 			head, err := backend.get(ctx, ns.Name, storageKey(rls.Name, 1))
 			require.NoError(t, err)
 			release, err := decodeStoredObject(head)
@@ -303,20 +296,22 @@ func TestMultipartKubernetesReadOnly(t *testing.T) {
 
 			head.Labels[storageLabelStatus] = helmreleasecommon.StatusUninstalling.String()
 			require.NoError(t, backend.update(ctx, head))
+			before, _, err := backend.readMultipartState(ctx, revision)
+			require.NoError(t, err)
 
 			readerBackend := newKubeStorageBackend(kind, readerClient, readerMetadata)
 			readerStorage := newReleaseStorage(ns.Name, readerBackend, 0)
 			loaded, err := getTestRelease(ctx, readerStorage, rls.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rls.Config, loaded.Config())
-			assert.Equal(t, helmreleasecommon.StatusDeployed.String(), loaded.Status())
+			assert.Equal(t, helmreleasecommon.StatusUninstalling.String(), loaded.Status())
 
 			summaries, err := readerStorage.ListRevisionSummaries(ctx, rls.Name, ListRevisionSummariesOptions{})
 			require.NoError(t, err)
 			require.Len(t, summaries, 1)
-			assert.Equal(t, helmreleasecommon.StatusDeployed.String(), summaries[0].Revision.Status)
+			assert.Equal(t, helmreleasecommon.StatusUninstalling.String(), summaries[0].Revision.Status)
 
-			latest, err := readerStorage.ListLatestSummaries(ctx, ListLatestSummariesOptions{LabelSelector: "status=deployed"})
+			latest, err := readerStorage.ListLatestSummaries(ctx, ListLatestSummariesOptions{LabelSelector: "status=uninstalling"})
 			require.NoError(t, err)
 			require.Len(t, latest, 1)
 

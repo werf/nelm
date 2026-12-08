@@ -249,8 +249,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 	log.Default.Debug(ctx, "Build release history")
 
 	history, err := release.BuildHistory(ctx, opts.ReleaseName, releaseStorage, release.BuildHistoryOptions{
-		HandleFailedHelmOperationsOptions: release.HandleFailedHelmOperationsOptions{ReadOnly: true},
-		SkipHandleFailedHelmOperations:    !opts.Remote,
+		SkipHandleFailedHelmOperations: !opts.Remote,
 	})
 	if err != nil {
 		return fmt.Errorf("build release history: %w", err)

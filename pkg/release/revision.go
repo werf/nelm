@@ -12,10 +12,8 @@ import (
 )
 
 type Revision struct {
-	HeadStatus    string `json:"-"`
-	Multipart     bool   `json:"multipart,omitempty"`
-	PayloadAbsent bool   `json:"payloadAbsent,omitempty"`
-	Deleting      bool   `json:"deleting,omitempty"`
+	Multipart bool `json:"multipart,omitempty"`
+	Deleting  bool `json:"deleting,omitempty"`
 	// Annotations is nil when they must be read from the body.
 	Annotations map[string]string `json:"annotations,omitempty"`
 	Name        string            `json:"name"`
@@ -64,7 +62,7 @@ type ReleaseSummaryChart struct {
 
 // DeployedRevisions expects revisions sorted by ascending Version.
 func DeployedRevisions(revisions []Revision) []Revision {
-	revisions = lo.Filter(revisions, func(revision Revision, _ int) bool { return !revision.PayloadAbsent && !revision.Deleting })
+	revisions = lo.Filter(revisions, func(revision Revision, _ int) bool { return !revision.Deleting })
 	_, lastUninstalledIndex, lastUninstalledFound := lo.FindLastIndexOf(revisions, func(r Revision) bool {
 		return r.Status == helmreleasecommon.StatusUninstalled.String() ||
 			r.Status == helmreleasecommon.StatusUninstalling.String()
@@ -88,11 +86,7 @@ func DeployedRevisions(revisions []Revision) []Revision {
 func deletingRevisionError(r Revision) error {
 	key := r.deletingObject
 	if key == "" {
-		if r.Multipart {
-			key = multipartStateName(r.Name, r.Version)
-		} else {
-			key = storageKey(r.Name, r.Version)
-		}
+		key = storageKey(r.Name, r.Version)
 	}
 
 	return fmt.Errorf("%w: release %s/%s revision %d, storage object %q", ErrRevisionDeleting, r.Namespace, r.Name, r.Version, key)

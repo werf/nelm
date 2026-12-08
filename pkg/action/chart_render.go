@@ -279,8 +279,7 @@ func ChartRender(ctx context.Context, opts ChartRenderOptions) (*ChartRenderResu
 	log.Default.Debug(ctx, "Build release history")
 
 	history, err := release.BuildHistory(ctx, opts.ReleaseName, releaseStorage, release.BuildHistoryOptions{
-		HandleFailedHelmOperationsOptions: release.HandleFailedHelmOperationsOptions{ReadOnly: true},
-		SkipHandleFailedHelmOperations:    !opts.Remote,
+		SkipHandleFailedHelmOperations: !opts.Remote,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build release history: %w", err)

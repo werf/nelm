@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,17 +13,18 @@ import (
 	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	chartv2 "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
+	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
-func TestMultipartLargeDescriptionStaysInState(t *testing.T) {
+func TestMultipartLargeDescriptionStaysInHead(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rls := multipartTestRelease(t, 1)
-			rls.Info.Description = rls.Config["large"].(string)[:multipartObjectLimit-2000]
+			rls.Info.Description = strings.Repeat("Upgrade complete. ", multipartObjectLimit/18)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{})
 			require.NoError(t, err)
@@ -32,12 +34,177 @@ func TestMultipartLargeDescriptionStaysInState(t *testing.T) {
 			stub, err := decodeStoredObject(head)
 			require.NoError(t, err)
 			assert.Equal(t, multipartMessage, stub.Info.Description)
+			assert.Equal(t, rls.Info.Description, stub.Chart.Metadata.Annotations[multipartDescriptionAnnotation])
 
 			full, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rls.Info.Description, full.Releaser().(*helmrelease.Release).Info.Description)
 		})
 	}
+}
+
+func TestMultipartHeadRoundTrip(t *testing.T) {
+	rls := multipartTestRelease(t, 3)
+	rls.Info.Description = "Upgrade complete"
+	rls.Info.Annotations = map[string]string{"example.org/note": "kept"}
+	rls.Labels = map[string]string{"team": "a"}
+	state, head := newTestMultipartHead(t, rls)
+	head.UID, head.ResourceVersion = "uid", "1"
+
+	decoded, err := decodeMultipartState(head)
+	require.NoError(t, err)
+	assert.Equal(t, state, decoded)
+	assert.Equal(t, multipartHeadRole, head.Labels[multipartRoleLabel])
+	assert.Equal(t, "a", head.Labels["team"])
+	assert.Equal(t, "kept", head.Annotations["example.org/note"])
+	assert.NotContains(t, head.Labels, multipartPlaceholderLabel)
+
+	stub, err := decodeStoredObject(head)
+	require.NoError(t, err)
+	assert.Equal(t, multipartManifest, stub.Manifest)
+	assert.Equal(t, multipartMessage, stub.Info.Description)
+	assert.Equal(t, multipartMessage, stub.Info.Notes)
+
+	state.Info.Status, state.Info.Description = helmreleasecommon.StatusSuperseded, "Superseded by 4"
+	head.Labels["external"] = "yes"
+	updated, err := newMultipartStub(state, head, "")
+	require.NoError(t, err)
+	assert.Equal(t, "yes", updated.Labels["external"])
+	assert.Equal(t, "kept", updated.Annotations["example.org/note"])
+	decoded, err = decodeMultipartState(updated)
+	require.NoError(t, err)
+	assert.Equal(t, state, decoded)
+
+	state.Info.Description = ""
+	updated, err = newMultipartStub(state, head, "")
+	require.NoError(t, err)
+	stub, err = decodeStoredObject(updated)
+	require.NoError(t, err)
+	assert.NotContains(t, stub.Chart.Metadata.Annotations, multipartDescriptionAnnotation)
+
+	decoded, err = decodeMultipartState(updated)
+	require.NoError(t, err)
+	assert.Empty(t, decoded.Info.Description)
+}
+
+func TestMultipartHeadStatusComesFromHelmInfo(t *testing.T) {
+	created := multipartTestRelease(t, 1)
+	created.Info.Description = "description"
+	_, head := newTestMultipartHead(t, created)
+	rls, err := decodeStoredObject(head)
+	require.NoError(t, err)
+
+	// Helm marks a superseded head through its own release info and status label.
+	rls.Info.Status = helmreleasecommon.StatusSuperseded
+	head.Body, err = encodeRelease(rls)
+	require.NoError(t, err)
+
+	head.Labels[storageLabelStatus] = rls.Info.Status.String()
+
+	state, err := decodeMultipartState(head)
+	require.NoError(t, err)
+	assert.Equal(t, helmreleasecommon.StatusSuperseded, state.Info.Status)
+	assert.Equal(t, "description", state.Info.Description)
+}
+
+func TestMultipartPlaceholderIsNotPublishedHead(t *testing.T) {
+	rls := multipartTestRelease(t, 2)
+	state, head := newTestMultipartHead(t, rls)
+
+	placeholder, err := newMultipartStub(state, head, "attempt")
+	require.NoError(t, err)
+	assert.Equal(t, "attempt", multipartPlaceholderAttempt(placeholder))
+	assert.NotContains(t, placeholder.Labels, multipartRoleLabel)
+
+	stub, err := decodeStoredObject(placeholder)
+	require.NoError(t, err)
+	assert.True(t, stub.Info.Status.IsPending())
+
+	_, err = decodeMultipartState(placeholder)
+	require.ErrorIs(t, err, ErrReleaseNotFound)
+}
+
+func TestDecodeMultipartStateRejectsUnauthenticHeads(t *testing.T) {
+	for name, corrupt := range map[string]func(t *testing.T, head *storedObject){
+		"empty placeholder label": func(t *testing.T, head *storedObject) {
+			head.Labels[multipartPlaceholderLabel] = ""
+		},
+		"placeholder label of another revision": func(t *testing.T, head *storedObject) {
+			head.Labels[multipartPlaceholderLabel] = "2.attempt"
+		},
+		"missing role": func(t *testing.T, head *storedObject) {
+			delete(head.Labels, multipartRoleLabel)
+		},
+		"nelm owner": func(t *testing.T, head *storedObject) {
+			head.Labels[storageLabelOwner] = multipartOwner
+		},
+		"status label differs": func(t *testing.T, head *storedObject) {
+			head.Labels[storageLabelStatus] = helmreleasecommon.StatusFailed.String()
+		},
+		"inherited role on ordinary upgrade": func(t *testing.T, head *storedObject) {
+			rls := newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusDeployed)
+			ordinary, err := newStoredObject(testNamespace, rls, storageLabelCreatedAt)
+			require.NoError(t, err)
+
+			head.Body = ordinary.Body
+		},
+		"copied by rollback": func(t *testing.T, head *storedObject) {
+			editTestMultipartHead(t, head, func(rls *helmrelease.Release) { rls.Version = 2 })
+			head.Key, head.Labels[storageLabelVersion] = storageKey("multipart", 2), "2"
+		},
+		"attempt origin": func(t *testing.T, head *storedObject) {
+			editTestMultipartHead(t, head, func(rls *helmrelease.Release) {
+				rls.Chart.Metadata.Annotations[multipartOriginAnnotation] = `{"name":"multipart","namespace":"` + testNamespace + `","revision":1,"attempt":"x"}`
+			})
+		},
+		"missing index": func(t *testing.T, head *storedObject) {
+			editTestMultipartHead(t, head, func(rls *helmrelease.Release) {
+				delete(rls.Chart.Metadata.Annotations, multipartGroupsAnnotation)
+			})
+		},
+		"unknown index version": func(t *testing.T, head *storedObject) {
+			editTestMultipartHead(t, head, func(rls *helmrelease.Release) {
+				annotations := rls.Chart.Metadata.Annotations
+				annotations[multipartGroupsAnnotation] = strings.Replace(annotations[multipartGroupsAnnotation], `"v1"`, `"v2"`, 1)
+			})
+		},
+		"incomplete index": func(t *testing.T, head *storedObject) {
+			editTestMultipartHead(t, head, func(rls *helmrelease.Release) {
+				rls.Chart.Metadata.Annotations[multipartGroupsAnnotation] = `{"formatVersion":"v1","groups":{"config":{"partCount":1,"compressedSize":1,"sha256":"` + strings.Repeat("0", 64) + `"}}}`
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, head := newTestMultipartHead(t, multipartTestRelease(t, 1))
+			_, err := decodeMultipartState(head)
+			require.NoError(t, err)
+
+			corrupt(t, head)
+			_, err = decodeMultipartState(head)
+			require.ErrorIs(t, err, ErrReleaseUndecodable)
+		})
+	}
+}
+
+func newTestMultipartHead(t *testing.T, rls *helmrelease.Release) (*multipartState, *storedObject) {
+	t.Helper()
+
+	ordinary, err := newStoredObject(testNamespace, rls, storageLabelCreatedAt)
+	require.NoError(t, err)
+	write, err := newTestMultipartStorage(t, kubeStorageKindSecret).backend.prepareMultipart(rls, ordinary)
+	require.NoError(t, err)
+
+	return write.state, write.object
+}
+
+func editTestMultipartHead(t *testing.T, head *storedObject, edit func(rls *helmrelease.Release)) {
+	t.Helper()
+
+	rls, err := decodeStoredObject(head)
+	require.NoError(t, err)
+	edit(rls)
+	head.Body, err = encodeRelease(rls)
+	require.NoError(t, err)
 }
 
 func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {

@@ -478,7 +478,7 @@ func TestReleaseInstall_PlanArtifactKeepsInstallHistoryLimit(t *testing.T) {
 		reads = append(reads, <-bodyReads)
 	}
 
-	assert.ElementsMatch(t, []string{"sh.helm.release.v1.progress-release.v3", "sh.helm.release.v1.progress-release.v4"}, reads)
+	assert.ElementsMatch(t, []string{"sh.helm.release.v1.progress-release.v1", "sh.helm.release.v1.progress-release.v2", "sh.helm.release.v1.progress-release.v3", "sh.helm.release.v1.progress-release.v4"}, reads, "validate each pruned head before deletion, without re-reading the retained revisions")
 	t.Logf("ordinary body GETs for saved DAG: %v", reads)
 	api.state.RTransaction(func(s *progressPhasesAPIState) {
 		raw, err := base64.StdEncoding.DecodeString(s.configMaps[previousKey].Data["release"])

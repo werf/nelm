@@ -441,7 +441,7 @@ func storedObjectDataKey(obj *storedObject) string {
 
 func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
 	obj := storedObjectFromKubeMeta(&configMap.ObjectMeta)
-	for _, key := range []string{kubeStorageDataKey, multipartStateKey, multipartChunkKey} {
+	for _, key := range []string{kubeStorageDataKey, multipartChunkKey} {
 		if value, found := configMap.Data[key]; found {
 			obj.DataKey, obj.Body = key, []byte(value)
 			break
@@ -458,7 +458,7 @@ func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
 
 func storedObjectFromKubeSecret(secret *corev1.Secret) *storedObject {
 	obj := storedObjectFromKubeMeta(&secret.ObjectMeta)
-	for _, key := range []string{kubeStorageDataKey, multipartStateKey, multipartChunkKey} {
+	for _, key := range []string{kubeStorageDataKey, multipartChunkKey} {
 		if value, found := secret.Data[key]; found {
 			obj.DataKey, obj.Body = key, value
 			break

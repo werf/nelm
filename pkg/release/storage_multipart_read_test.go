@@ -140,8 +140,7 @@ func TestMultipartConfigDiagnosticsAndReadErrors(t *testing.T) {
 			require.NoError(t, s.backend.update(ctx, part))
 			group.PartCount, group.CompressedSize, group.SHA256 = 1, len(part.Body), fmt.Sprintf("%x", sha256.Sum256(part.Body))
 			index.Groups["config"] = group
-			_, err = s.backend.changeMultipartState(ctx, obj, index)
-			require.NoError(t, err)
+			updateTestMultipartHead(ctx, t, s, obj, index)
 			_, err = s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
 			require.ErrorIs(t, err, ErrReleaseUndecodable)
 			require.ErrorContains(t, err, "config")
@@ -196,7 +195,6 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, revisions, 1)
 			assert.True(t, revisions[0].Deleting)
-			assert.False(t, revisions[0].PayloadAbsent)
 
 			revs, err := s.storage.LatestRevisions(ctx, LatestRevisionsOptions{})
 			require.NoError(t, err)
@@ -221,12 +219,12 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 			revs, err = s.storage.Revisions(ctx, rls.Name)
 			require.NoError(t, err)
 			assert.Empty(t, revs)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+			require.ErrorContains(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)), "without a published head", "parts left without a head keep the revision number occupied")
 		})
 	}
 }
 
-func TestMultipartStateDisappearsAfterReadingHead(t *testing.T) {
+func TestMultipartPartDisappearsAfterReadingHead(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, head := range []string{"unchanged", "deleted", "replaced", "latest pruned"} {
 			t.Run(string(kind)+"/"+head, func(t *testing.T) {
@@ -236,14 +234,16 @@ func TestMultipartStateDisappearsAfterReadingHead(t *testing.T) {
 				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, rel.Name, 1, helmreleasecommon.StatusDeployed)))
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 				gvr := s.backend.gvr()
-				stateKey := multipartStateName(rel.Name, rel.Version)
+				partKey := multipartPartName(&multipartState{Name: rel.Name, Revision: rel.Version}, "resources", 0)
+				removed := false
 				s.client.PrependReactor("get", gvr.Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-					if action.(k8stesting.GetAction).GetName() != stateKey {
+					if removed || action.(k8stesting.GetAction).GetName() != partKey {
 						return false, nil, nil
 					}
 
+					removed = true
 					tracker := s.client.Tracker()
-					require.NoError(t, tracker.Delete(gvr, rel.Namespace, stateKey))
+					require.NoError(t, tracker.Delete(gvr, rel.Namespace, partKey))
 
 					if head != "unchanged" {
 						require.NoError(t, tracker.Delete(gvr, rel.Namespace, storageKey(rel.Name, rel.Version)))
@@ -269,7 +269,10 @@ func TestMultipartStateDisappearsAfterReadingHead(t *testing.T) {
 					revision.Version = 0
 				}
 
-				data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
+				data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
+
+				require.True(t, removed)
+
 				switch head {
 				case "latest pruned":
 					require.NoError(t, err)
@@ -424,10 +427,7 @@ func TestOrphanMissingPartDoesNotHideOrdinaryRevision(t *testing.T) {
 
 	predecessor.UID, predecessor.ResourceVersion = head.UID, head.ResourceVersion
 	require.NoError(t, s.backend.update(ctx, predecessor))
-	_, state, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
-	require.NoError(t, err)
-
-	require.NoError(t, s.backend.delete(ctx, testNamespace, multipartPartName(state, "config", 0)))
+	require.NoError(t, s.backend.delete(ctx, testNamespace, multipartPartName(&multipartState{Name: rls.Name, Revision: 1}, "config", 0)))
 	got, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 	require.NoError(t, err)
 	assert.NotEqual(t, rls.Manifest, got.Manifest())
@@ -555,7 +555,7 @@ func TestMultipartReadsReturnIndependentFreshData(t *testing.T) {
 	}
 }
 
-func TestMultipartReadObservesStateOnlyChange(t *testing.T) {
+func TestMultipartReadObservesHeadChange(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -573,9 +573,8 @@ func TestMultipartReadObservesStateOnlyChange(t *testing.T) {
 			obj, state, err := s.backend.readMultipartState(ctx, revision)
 			require.NoError(t, err)
 
-			state.Info.Description = "state updated without syncing the stub"
-			_, err = s.backend.changeMultipartState(ctx, obj, state)
-			require.NoError(t, err)
+			state.Info.Description = "head updated after the first read"
+			updateTestMultipartHead(ctx, t, s, obj, state)
 			s.client.ClearActions()
 
 			for range 2 {
@@ -584,18 +583,18 @@ func TestMultipartReadObservesStateOnlyChange(t *testing.T) {
 				assert.Equal(t, state.Info.Description, got.State.Description)
 			}
 
-			stateReads := 0
+			headReads := 0
 			for _, action := range s.client.Actions() {
 				if get, ok := action.(k8stesting.GetAction); ok {
 					assert.NotContains(t, get.GetName(), ".part-")
 
 					if get.GetName() == obj.Key {
-						stateReads++
+						headReads++
 					}
 				}
 			}
 
-			assert.Equal(t, 2, stateReads, "independent reads must see current state")
+			assert.Equal(t, 2, headReads, "independent reads must see the current head")
 
 			withResources, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
@@ -604,4 +603,12 @@ func TestMultipartReadObservesStateOnlyChange(t *testing.T) {
 			assert.Equal(t, state.Info.Description, withResources.State.Description)
 		})
 	}
+}
+
+func updateTestMultipartHead(ctx context.Context, t *testing.T, s *testKubeStorage, head *storedObject, state *multipartState) {
+	t.Helper()
+
+	stub, err := newMultipartStub(state, head, "")
+	require.NoError(t, err)
+	require.NoError(t, s.backend.update(ctx, stub))
 }

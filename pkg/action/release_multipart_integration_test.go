@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -71,7 +72,7 @@ func TestMultipartProxyAuthentication(t *testing.T) {
 	require.Equal(t, 1, forwarded)
 }
 
-func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
+func TestMultipartRollbackAfterOrdinaryHelmRevisionsKubernetesAPI(t *testing.T) {
 	kubeconfig := os.Getenv("NELM_MULTIPART_KUBECONFIG")
 	if kubeconfig == "" {
 		t.Skip("NELM_MULTIPART_KUBECONFIG is not set")
@@ -86,7 +87,7 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 	for _, backend := range []string{"secret", "configmap"} {
 		for _, sourceHead := range []string{"linked", "missing", "ordinary", "incomplete"} {
 			t.Run(backend+"/"+sourceHead, func(t *testing.T) {
-				namespace, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-rescue-"}}, metav1.CreateOptions{})
+				namespace, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-rollback-"}}, metav1.CreateOptions{})
 				require.NoError(t, err)
 				t.Cleanup(func() {
 					require.NoError(t, client.CoreV1().Namespaces().Delete(ctx, namespace.Name, metav1.DeleteOptions{}))
@@ -121,6 +122,8 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 				require.Equal(t, json.Number("9007199254740993"), sourceConfig["exact"])
 
 				foreign.Chart.Files, foreign.Chart.Templates = nil, nil
+				foreign.Config = map[string]any{"variant": "ordinary"}
+
 				for _, status := range []string{"pending-rollback", "deployed"} {
 					foreign.Version++
 					foreign.Info.Status = helmreleasecommon.Status(status)
@@ -144,7 +147,7 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 						rendered, err := ChartRender(actionCtx, ChartRenderOptions{Chart: chart, Remote: true, OutputNoPrint: true, ReleaseName: "probe", ReleaseNamespace: namespace.Name, ReleaseStorageDriver: backend, KubeConnectionOptions: connection, TempDirPath: t.TempDir()})
 						require.NoError(t, err)
 						require.NotNil(t, rendered.installable)
-						assert.Equal(t, 2, rendered.installable.Revision)
+						assert.Equal(t, 3, rendered.installable.Revision, "the pending Helm rollback occupies revision 2")
 
 						revs, err := storage.Revisions(ctx, "probe")
 						require.NoError(t, err)
@@ -185,11 +188,29 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 				}
 
 				rollbackOpts := ReleaseRollbackOptions{Revision: 1, KubeConnectionOptions: connection, ReleaseStorageDriver: backend, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, TempDirPath: t.TempDir()}
+				sourceParts := metav1.ListOptions{LabelSelector: "owner=nelm,name=probe,version=1"}
+				countSourceParts := func() int {
+					if backend == "secret" {
+						items, err := client.CoreV1().Secrets(namespace.Name).List(ctx, sourceParts)
+						require.NoError(t, err)
+
+						return len(items.Items)
+					}
+
+					items, err := client.CoreV1().ConfigMaps(namespace.Name).List(ctx, sourceParts)
+					require.NoError(t, err)
+
+					return len(items.Items)
+				}
+
 				switch sourceHead {
 				case "missing":
+					orphans := countSourceParts()
+					require.NotZero(t, orphans)
 					require.ErrorIs(t, ReleaseRollback(actionCtx, "probe", namespace.Name, rollbackOpts), release.ErrReleaseNotFound)
 					_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
 					require.NoError(t, err)
+					assert.Equal(t, orphans, countSourceParts(), "parts without a head are never removed automatically")
 
 					return
 				case "ordinary":
@@ -204,9 +225,6 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 					return
 				}
 
-				_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
-				require.ErrorContains(t, err, "roll back explicitly to revision 1")
-
 				if sourceHead == "incomplete" {
 					filter := metav1.ListOptions{LabelSelector: "owner=nelm,name=probe,version=1,werf.io/release-group=config"}
 					if backend == "secret" {
@@ -216,17 +234,17 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 					}
 
 					require.NoError(t, err)
-					require.ErrorContains(t, ReleaseRollback(actionCtx, "probe", namespace.Name, rollbackOpts), "load multipart rollback source revision 1")
+					require.Error(t, ReleaseRollback(actionCtx, "probe", namespace.Name, rollbackOpts))
 
 					latest, err := getTestRelease(ctx, storage, namespace.Name, "probe", 0)
 					require.NoError(t, err)
 					assert.Equal(t, 3, latest.Version())
 
-					stateKey := "nelm.release.v1.probe.v1"
+					headKey := "sh.helm.release.v1.probe.v1"
 					if backend == "secret" {
-						_, err = client.CoreV1().Secrets(namespace.Name).Get(ctx, stateKey, metav1.GetOptions{})
+						_, err = client.CoreV1().Secrets(namespace.Name).Get(ctx, headKey, metav1.GetOptions{})
 					} else {
-						_, err = client.CoreV1().ConfigMaps(namespace.Name).Get(ctx, stateKey, metav1.GetOptions{})
+						_, err = client.CoreV1().ConfigMaps(namespace.Name).Get(ctx, headKey, metav1.GetOptions{})
 					}
 
 					require.NoError(t, err)
@@ -240,10 +258,10 @@ func TestMultipartRecoveryRollbackKubernetesAPI(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, sourceConfig, latest.Config())
 				assert.Equal(t, sourceManifest, latest.Manifest())
-				assert.Equal(t, 4, latest.Version(), "explicit rescue must publish a native revision even with no resource changes")
+				assert.Equal(t, 4, latest.Version())
 
 				_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
-				require.NoError(t, err, "successful rescue closes the unsupported history prefix")
+				require.NoError(t, err)
 				require.NoError(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, ReleaseUninstallOptions{KubeConnectionOptions: connection, ReleaseStorageDriver: backend, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, TempDirPath: t.TempDir()}))
 			})
 		}
@@ -261,7 +279,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 	client, err := kubernetes.NewForConfig(config)
 	require.NoError(t, err)
 
-	stateName := regexp.MustCompile(`^nelm\.release\.v1\.probe\.v[1-9][0-9]*$`)
+	headName := regexp.MustCompile(`^sh\.helm\.release\.v1\.probe\.v[1-9][0-9]*$`)
 
 	ctx := context.Background()
 	for _, backend := range []string{"secret", "configmap"} {
@@ -281,7 +299,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			proxy.Transport, err = rest.TransportFor(config)
 			require.NoError(t, err)
 
-			var failState, failResource atomic.Bool
+			var failHead, failResource atomic.Bool
 
 			type requestEvent struct {
 				method, path, accept, status string
@@ -291,7 +309,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			token := cryptorand.Text()
 			server := httptest.NewTLSServer(authenticatedMultipartProxy(token, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				event := requestEvent{method: request.Method, accept: request.Header.Get("Accept"), path: request.URL.Path}
-				if request.Method == http.MethodPut && stateName.MatchString(filepath.Base(request.URL.Path)) {
+				if (request.Method == http.MethodPut || request.Method == http.MethodPost) && request.Body != nil {
 					body, readErr := io.ReadAll(request.Body)
 					if readErr != nil {
 						http.Error(writer, readErr.Error(), http.StatusBadRequest)
@@ -301,42 +319,17 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 					request.Body = io.NopCloser(bytes.NewReader(body))
 
-					var stateBody []byte
-
-					decoded, _, decodeErr := scheme.Codecs.UniversalDeserializer().Decode(body, nil, nil)
-					if decodeErr != nil {
-						http.Error(writer, decodeErr.Error(), http.StatusBadRequest)
-
-						return
+					// Helm and Nelm both keep the revision status in the head label.
+					if decoded, _, decodeErr := scheme.Codecs.UniversalDeserializer().Decode(body, nil, nil); decodeErr == nil {
+						if object, accessorErr := apimeta.Accessor(decoded); accessorErr == nil && headName.MatchString(object.GetName()) {
+							event.status = object.GetLabels()["status"]
+						}
 					}
-
-					switch object := decoded.(type) {
-					case *corev1.Secret:
-						stateBody = object.Data["state.json"]
-					case *corev1.ConfigMap:
-						stateBody = []byte(object.Data["state.json"])
-					default:
-						http.Error(writer, "unexpected storage object", http.StatusBadRequest)
-						return
-					}
-
-					var state struct {
-						Info struct {
-							Status string `json:"status"`
-						} `json:"info"`
-					}
-					if err := json.Unmarshal(stateBody, &state); err != nil {
-						http.Error(writer, err.Error(), http.StatusBadRequest)
-
-						return
-					}
-
-					event.status = state.Info.Status
 				}
 
 				events <- event
 
-				if (failState.Load() && event.status == "uninstalling") || (failResource.Load() && request.Method == http.MethodDelete && strings.HasSuffix(request.URL.Path, "/configmaps/probe-b")) {
+				if (failHead.Load() && event.status == "uninstalling") || (failResource.Load() && request.Method == http.MethodDelete && strings.HasSuffix(request.URL.Path, "/configmaps/probe-b")) {
 					writer.Header().Set("Content-Type", "application/json")
 					writer.WriteHeader(http.StatusForbidden)
 
@@ -495,8 +488,8 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					require.Len(t, rels, 3)
 
 					var (
-						parts  []string
-						states []string
+						heads []string
+						parts []string
 					)
 					for len(events) > 0 {
 						event := <-events
@@ -505,8 +498,8 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 						}
 
 						name := filepath.Base(event.path)
-						if stateName.MatchString(name) {
-							states = append(states, name)
+						if headName.MatchString(name) {
+							heads = append(heads, name)
 						}
 
 						if strings.Contains(name, ".part-") {
@@ -524,8 +517,8 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					}
 
 					assert.ElementsMatch(t, expected, parts)
-					assert.ElementsMatch(t, []string{"nelm.release.v1.probe.v1", "nelm.release.v1.probe.v2", "nelm.release.v1.probe.v3", "nelm.release.v1.probe.v4"}, states)
-					t.Logf("distinct predecessors, autoRollback=%t: %v, state reads %v", autoRollback, parts, states)
+					assert.ElementsMatch(t, []string{"sh.helm.release.v1.probe.v1", "sh.helm.release.v1.probe.v2", "sh.helm.release.v1.probe.v3", "sh.helm.release.v1.probe.v4"}, heads, "each selected head is read once")
+					t.Logf("distinct predecessors, autoRollback=%t: %v, head reads %v", autoRollback, parts, heads)
 				}
 
 				for v := 2; v <= 4; v++ {
@@ -561,7 +554,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				TempDirPath:           t.TempDir(),
 			}
 
-			failState.Store(true)
+			failHead.Store(true)
 			require.Error(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, uninstallOptions))
 
 			for _, name := range []string{"probe-a", "probe-b"} {
@@ -576,7 +569,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				}
 			}
 
-			failState.Store(false)
+			failHead.Store(false)
 			failResource.Store(true)
 			require.Error(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, uninstallOptions))
 			result, err := ReleaseGet(actionCtx, "probe", namespace.Name, ReleaseGetOptions{
@@ -619,22 +612,36 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 			if backend == "secret" {
 				require.NoError(t, client.CoreV1().Secrets(namespace.Name).Delete(ctx, "sh.helm.release.v1.probe.v1", metav1.DeleteOptions{}))
-				require.NoError(t, client.CoreV1().Secrets(namespace.Name).Delete(ctx, "nelm.release.v1.probe.v1", metav1.DeleteOptions{}))
 			} else {
 				require.NoError(t, client.CoreV1().ConfigMaps(namespace.Name).Delete(ctx, "sh.helm.release.v1.probe.v1", metav1.DeleteOptions{}))
 			}
 
 			require.NoError(t, ReleaseUninstall(actionCtx, "probe", namespace.Name, uninstallOptions))
 
+			var orphans []metav1.ObjectMeta
+
 			listOpts := metav1.ListOptions{LabelSelector: "owner=nelm,name=probe"}
 			if backend == "secret" {
 				items, err := client.CoreV1().Secrets(namespace.Name).List(ctx, listOpts)
 				require.NoError(t, err)
-				assert.Empty(t, items.Items)
+
+				for _, item := range items.Items {
+					orphans = append(orphans, item.ObjectMeta)
+				}
 			} else {
 				items, err := client.CoreV1().ConfigMaps(namespace.Name).List(ctx, listOpts)
 				require.NoError(t, err)
-				assert.Empty(t, items.Items)
+
+				for _, item := range items.Items {
+					orphans = append(orphans, item.ObjectMeta)
+				}
+			}
+
+			require.NotEmpty(t, orphans, "uninstall of a release without heads must not remove parts it cannot attribute")
+
+			for _, orphan := range orphans {
+				assert.Equal(t, "part", orphan.Labels["werf.io/release-role"], orphan.Name)
+				assert.Equal(t, "1", orphan.Labels["version"], orphan.Name)
 			}
 		})
 	}
