@@ -152,7 +152,7 @@ func (s *ReleaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisio
 
 	latest := map[string]Revision{}
 	if err := s.backend.scanLatestCandidates(ctx, s.namespace, selector, false, !opts.SkipAnnotations, func(obj *storedObject) error {
-		revision, ok, err := s.listedRevision(ctx, obj)
+		revision, ok, err := s.listedRevision(ctx, obj, !opts.SkipAnnotations)
 		if err != nil || !ok {
 			return err
 		}
@@ -208,7 +208,7 @@ func (s *ReleaseStorage) ListLatestSummaries(ctx context.Context, opts ListLates
 	}
 
 	if err := s.backend.scanLatestCandidates(ctx, s.namespace, selector, true, true, func(obj *storedObject) error {
-		revision, ok, err := s.listedRevision(ctx, obj)
+		revision, ok, err := s.listedRevision(ctx, obj, true)
 		if err != nil || !ok {
 			return err
 		}
@@ -304,7 +304,7 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 			return err
 		}
 
-		revision, ok, err := revisionFromStoredObject(obj)
+		revision, ok, err := revisionFromStoredObject(obj, true)
 		if err != nil {
 			log.Default.Error(ctx, "Skipped storage object of release %q: %s", name, err)
 		} else if ok {
@@ -346,7 +346,7 @@ func (s *ReleaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 	}
 
 	if _, ok := s.backend.(*kubeStorageBackend); ok {
-		revision, _, err = revisionFromHead(obj)
+		revision, _, err = revisionFromHead(obj, true)
 		if err != nil {
 			return nil, err
 		}
@@ -583,7 +583,7 @@ func (s *ReleaseStorage) latestSummaryHeads(ctx context.Context, namespace, name
 
 	byVersion := make(map[int]summaryHead, len(objects))
 	for _, obj := range objects {
-		revision, ok, err := revisionFromHead(obj)
+		revision, ok, err := revisionFromHead(obj, true)
 		if err != nil {
 			if multipartMarked(obj) {
 				return nil, fmt.Errorf("read latest %d summaries for release %q: read multipart revision from %q: %w", limit, name, obj.Key, err)
@@ -601,12 +601,12 @@ func (s *ReleaseStorage) latestSummaryHeads(ctx context.Context, namespace, name
 	return heads[max(0, len(heads)-limit):], nil
 }
 
-func (s *ReleaseStorage) listedRevision(ctx context.Context, obj *storedObject) (Revision, bool, error) {
+func (s *ReleaseStorage) listedRevision(ctx context.Context, obj *storedObject, withAnnotations bool) (Revision, bool, error) {
 	if _, ok := s.backend.(*kubeStorageBackend); ok {
-		return listedHeadRevision(ctx, obj)
+		return listedHeadRevision(ctx, obj, withAnnotations)
 	}
 
-	revision, ok, err := revisionFromStoredObject(obj)
+	revision, ok, err := revisionFromStoredObject(obj, withAnnotations)
 	if err != nil {
 		log.Default.Error(ctx, "Skipped storage object: %s", err)
 	}
@@ -696,34 +696,20 @@ func (s *ReleaseStorage) revisionSummary(ctx context.Context, revision Revision,
 		return RevisionSummary{Revision: revision, DecodeErr: deletingRevisionError(revision)}
 	}
 
-	var body helmHeadDiagnostic
-	if err := decodeReleaseBody(obj.Body, &body); err != nil {
-		if kubernetes {
-			return RevisionSummary{Revision: revision, DecodeErr: fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, obj.Key, err)}
-		}
-
-		return RevisionSummary{Revision: revision, DecodeErr: fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)}
+	summary, multipart, err := decodeStoredSummary(obj, kubernetes)
+	if err != nil {
+		return RevisionSummary{Revision: revision, DecodeErr: err}
 	}
 
-	if kubernetes {
-		state, err := backend.headPayload(ctx, obj, revision, bool(body.MultipartManifest))
-		if err != nil {
+	if kubernetes && !multipart {
+		if err := backend.checkOrdinaryHead(ctx, obj, revision); err != nil {
 			return RevisionSummary{Revision: revision, DecodeErr: err}
 		}
-
-		revision.Multipart = state != nil
-		if state != nil {
-			return RevisionSummary{Revision: revision, Summary: &ReleaseSummary{
-				Annotations: maps.Clone(obj.Annotations),
-				Chart:       copyMultipartChartSummary(state.ChartSummary),
-				DeployedAt:  state.Info.LastDeployed,
-			}}
-		}
 	}
 
-	summary, err := storedSummary(obj, &body)
+	revision.Multipart = multipart
 
-	return RevisionSummary{Revision: revision, Summary: summary, DecodeErr: err}
+	return RevisionSummary{Revision: revision, Summary: summary}
 }
 
 func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject, metadata *historyMetadata) error {

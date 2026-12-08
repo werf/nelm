@@ -66,7 +66,16 @@ func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedO
 		return nil, nil, fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, head.Key, err)
 	}
 
-	state, err := b.headPayload(ctx, head, revision, bool(diagnostic.MultipartManifest))
+	var (
+		state *multipartState
+		err   error
+	)
+	if diagnostic.MultipartManifest {
+		state, err = decodeMultipartState(head)
+	} else {
+		err = b.checkOrdinaryHead(ctx, head, revision)
+	}
+
 	if err != nil {
 		return nil, nil, fmt.Errorf("identify payload of release head %q: %w", head.Key, err)
 	}

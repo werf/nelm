@@ -203,18 +203,16 @@ func (b *kubeStorageBackend) listBodies(ctx context.Context, namespace, selector
 	}
 }
 
-func (b *kubeStorageBackend) listMetadata(ctx context.Context, namespace, releaseName string, withAnnotations bool) ([]*storedObject, error) {
-	selector, err := kubeStorageSelector(storageOwner, releaseName, nil)
+// listMetadata always keeps annotations, so that a missing annotation of a Kubernetes head means
+// it is absent rather than not loaded.
+func (b *kubeStorageBackend) listMetadata(ctx context.Context, namespace, releaseName string, _ bool) ([]*storedObject, error) {
+	selector, err := kubeStorageSelector(releaseName, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build release metadata selector: %w", err)
 	}
 
 	var objects []*storedObject
 	if err := b.listMetadataPages(ctx, namespace, selector, func(obj *storedObject) error {
-		if !withAnnotations {
-			obj.Annotations = nil
-		}
-
 		objects = append(objects, obj)
 
 		return nil
@@ -267,7 +265,7 @@ func (b *kubeStorageBackend) listWithBodies(ctx context.Context, namespace, rele
 	if versions == nil {
 		selector, err = headListSelector(releaseName)
 	} else {
-		selector, err = kubeStorageSelector(storageOwner, releaseName, versions)
+		selector, err = kubeStorageSelector(releaseName, versions)
 	}
 
 	if err != nil {
@@ -285,7 +283,9 @@ func (b *kubeStorageBackend) listWithBodies(ctx context.Context, namespace, rele
 	return nil
 }
 
-func (b *kubeStorageBackend) scanLatestCandidates(ctx context.Context, namespace string, selector labels.Selector, withBodies, withAnnotations bool, fn func(obj *storedObject) error) error {
+// scanLatestCandidates keeps the annotations of every object, since they classify multipart heads
+// and the API server returns them anyway; callers omit them from revisions.
+func (b *kubeStorageBackend) scanLatestCandidates(ctx context.Context, namespace string, selector labels.Selector, withBodies, _ bool, fn func(obj *storedObject) error) error {
 	if selector == nil {
 		selector = labels.Everything()
 	}
@@ -301,18 +301,11 @@ func (b *kubeStorageBackend) scanLatestCandidates(ctx context.Context, namespace
 
 	combined := labels.Set{storageLabelOwner: storageOwner}.AsSelector().Add(requirements...)
 
-	visit := func(obj *storedObject) error {
-		if !withAnnotations {
-			obj.Annotations = nil
-		}
-
-		return fn(obj)
-	}
 	if withBodies {
-		return b.listBodies(ctx, namespace, combined.String(), visit)
+		return b.listBodies(ctx, namespace, combined.String(), fn)
 	}
 
-	return b.listMetadataPages(ctx, namespace, combined.String(), visit)
+	return b.listMetadataPages(ctx, namespace, combined.String(), fn)
 }
 
 func (b *kubeStorageBackend) update(ctx context.Context, obj *storedObject) error {
@@ -420,11 +413,8 @@ func kubeStorageError(err error) error {
 	return err
 }
 
-func kubeStorageSelector(owner, releaseName string, versions []int) (string, error) {
-	set := labels.Set{storageLabelOwner: owner}
-	if owner == multipartOwner {
-		set[multipartRoleLabel] = "state"
-	}
+func kubeStorageSelector(releaseName string, versions []int) (string, error) {
+	set := labels.Set{storageLabelOwner: storageOwner}
 
 	if releaseName != "" {
 		if errs := validation.IsValidLabelValue(releaseName); len(errs) != 0 {

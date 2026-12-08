@@ -122,6 +122,10 @@ func TestMultipartPlaceholderIsNotPublishedHead(t *testing.T) {
 
 	_, err = decodeMultipartState(placeholder)
 	require.ErrorIs(t, err, ErrReleaseNotFound)
+
+	placeholder.Body = []byte("not a release")
+	_, err = decodeMultipartState(placeholder)
+	require.ErrorIs(t, err, ErrReleaseNotFound)
 }
 
 func TestDecodeMultipartStateRejectsUnauthenticHeads(t *testing.T) {

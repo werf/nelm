@@ -1077,3 +1077,20 @@ func historyRevisions(t *testing.T, history *History) []Revision {
 
 	return revisions
 }
+
+func rewriteTestHeadBody(t *testing.T, s *testKubeStorage, name string, rewrite func(map[string]any)) {
+	t.Helper()
+
+	head, err := s.backend.get(t.Context(), testNamespace, storageKey(name, 1))
+	require.NoError(t, err)
+
+	var body map[string]any
+	require.NoError(t, decodeReleaseBody(head.Body, &body))
+	rewrite(body)
+
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+
+	head.Body = []byte(base64.StdEncoding.EncodeToString(raw))
+	require.NoError(t, s.backend.update(t.Context(), head))
+}

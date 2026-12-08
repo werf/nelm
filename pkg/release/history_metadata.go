@@ -98,7 +98,7 @@ func (m *historyMetadata) head(namespace string, version int) *storedObject {
 
 // recordRevision accepts decoded only for a head verified as a genuine multipart head.
 func (m *historyMetadata) recordRevision(head *storedObject, decoded *multipartState) error {
-	revision, valid, err := revisionFromStoredObject(head)
+	revision, valid, err := revisionFromStoredObject(head, false)
 	if err != nil {
 		return fmt.Errorf("read revision from head %q: %w", head.Key, err)
 	}
@@ -107,7 +107,7 @@ func (m *historyMetadata) recordRevision(head *storedObject, decoded *multipartS
 		return nil
 	}
 
-	classified, visible, err := revisionFromHead(head)
+	classified, visible, err := revisionFromHead(head, true)
 	if err != nil {
 		return fmt.Errorf("classify revision %d: %w", revision.Version, err)
 	}

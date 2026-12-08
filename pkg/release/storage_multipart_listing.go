@@ -3,22 +3,15 @@ package release
 import (
 	"context"
 	"fmt"
-	"maps"
-	"regexp"
 	"sort"
-	"strconv"
-	"strings"
 
-	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
-var multipartPartKeyPattern = regexp.MustCompile(`^nelm\.release\.v1\..+\.v[1-9][0-9]*\.(resources|config|defaults|archive)\.part-(0|[1-9][0-9]*)$`)
-
-func listedHeadRevision(ctx context.Context, head *storedObject) (Revision, bool, error) {
-	revision, ok, err := revisionFromHead(head)
+func listedHeadRevision(ctx context.Context, head *storedObject, withAnnotations bool) (Revision, bool, error) {
+	revision, ok, err := revisionFromHead(head, withAnnotations)
 	if err != nil {
 		if multipartMarked(head) {
 			return Revision{}, false, fmt.Errorf("read multipart revision from %q: %w", head.Key, err)
@@ -53,7 +46,7 @@ func (b *kubeStorageBackend) listHelmHeads(ctx context.Context, namespace, name 
 
 func (s *ReleaseStorage) historySummary(ctx context.Context, body *storedObject, selected map[string]summaryHead) (RevisionSummary, bool, error) {
 	if selected == nil {
-		revision, ok, err := listedHeadRevision(ctx, body)
+		revision, ok, err := listedHeadRevision(ctx, body, true)
 		if err != nil || !ok {
 			return RevisionSummary{}, false, err
 		}
@@ -81,7 +74,7 @@ func (s *ReleaseStorage) historySummary(ctx context.Context, body *storedObject,
 func objectRevisions(ctx context.Context, heads []*storedObject, withAnnotations, strict bool) ([]Revision, error) {
 	var revisions []Revision
 	for _, head := range heads {
-		revision, ok, err := revisionFromHead(head)
+		revision, ok, err := revisionFromHead(head, withAnnotations)
 		if err != nil {
 			if strict || multipartMarked(head) {
 				return nil, fmt.Errorf("read revision from storage object %q: %w", head.Key, err)
@@ -96,10 +89,6 @@ func objectRevisions(ctx context.Context, heads []*storedObject, withAnnotations
 			continue
 		}
 
-		if !withAnnotations {
-			revision.Annotations = nil
-		}
-
 		revisions = append(revisions, revision)
 	}
 
@@ -108,9 +97,11 @@ func objectRevisions(ctx context.Context, heads []*storedObject, withAnnotations
 	return revisions, nil
 }
 
-// revisionFromHead reads revision metadata of a Helm head without its body. Multipart is only
-// a hint from the role label, since Helm copies labels to ordinary revisions.
-func revisionFromHead(head *storedObject) (Revision, bool, error) {
+// revisionFromHead reads revision metadata of a Helm head without its body. Only the role label
+// together with the external release-version annotation confirms a multipart head: Helm copies
+// labels, but not annotations, to the revisions it writes, so the label alone is ambiguous until
+// the body is read. The head must carry its annotations even when withAnnotations is false.
+func revisionFromHead(head *storedObject, withAnnotations bool) (Revision, bool, error) {
 	if _, placeholder := head.Labels[multipartPlaceholderLabel]; placeholder {
 		if multipartPlaceholderAttempt(head) == "" {
 			return Revision{}, false, fmt.Errorf("%w: malformed multipart reservation on %q", ErrReleaseUndecodable, head.Key)
@@ -119,7 +110,7 @@ func revisionFromHead(head *storedObject) (Revision, bool, error) {
 		return Revision{}, false, nil
 	}
 
-	revision, ok, err := revisionFromStoredObject(head)
+	revision, ok, err := revisionFromStoredObject(head, withAnnotations)
 	if err != nil {
 		return revision, ok, fmt.Errorf("read revision metadata: %w", err)
 	}
@@ -131,7 +122,7 @@ func revisionFromHead(head *storedObject) (Revision, bool, error) {
 	switch role := head.Labels[multipartRoleLabel]; role {
 	case "":
 	case multipartHeadRole:
-		revision.Multipart = true
+		revision.Multipart = head.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1
 	default:
 		return revision, false, fmt.Errorf("%w: release head %q has unexpected storage role %q", ErrReleaseUndecodable, head.Key, role)
 	}
@@ -156,39 +147,4 @@ func headListSelector(name string) (string, error) {
 	}
 
 	return selector, nil
-}
-
-// multipartPartRevision validates the identity of a multipart part. Any other Nelm-owned object,
-// including a state object of the unsupported format, is rejected.
-func multipartPartRevision(obj *storedObject) (Revision, error) {
-	if obj.Labels[storageLabelOwner] != multipartOwner || obj.Labels[multipartRoleLabel] != "part" || !multipartPartKeyPattern.MatchString(obj.Key) {
-		return Revision{}, fmt.Errorf("%w: unrecognized multipart object %q; preserving its data", ErrReleaseUndecodable, obj.Key)
-	}
-
-	name := obj.Labels[storageLabelName]
-
-	version, err := strconv.Atoi(obj.Labels[storageLabelVersion])
-	if err != nil || name == "" || version <= 0 || obj.Labels[storageLabelVersion] != strconv.Itoa(version) {
-		return Revision{}, fmt.Errorf("%w: invalid multipart object identity %q", ErrReleaseUndecodable, obj.Key)
-	}
-
-	group := obj.Labels[multipartGroupLabel]
-	state := &multipartState{Name: name, Revision: version}
-
-	indexStart := strings.LastIndex(obj.Key, ".part-")
-
-	index, err := strconv.Atoi(obj.Key[indexStart+len(".part-"):])
-	if err != nil || !lo.Contains(multipartGroups, group) || obj.Key != multipartPartName(state, group, index) {
-		return Revision{}, fmt.Errorf("%w: unrecognized multipart object %q; preserving its data", ErrReleaseUndecodable, obj.Key)
-	}
-
-	return Revision{
-		Name:        name,
-		Namespace:   obj.Namespace,
-		Version:     version,
-		Status:      obj.Labels[storageLabelStatus],
-		Annotations: maps.Clone(obj.Annotations),
-		Multipart:   true,
-		Deleting:    obj.deleting,
-	}, nil
 }

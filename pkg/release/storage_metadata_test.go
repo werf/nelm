@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -86,4 +87,96 @@ func TestReleaseStorage_VersionReadsDoNotKeepAnnotations(t *testing.T) {
 	loaded, err := getTestRelease(ctx, storage, "app", 0)
 	require.NoError(t, err)
 	assert.Equal(t, revisions[0].Annotations, loaded.Annotations())
+}
+
+func TestKubeMetadataConfirmsMultipartHeadOnlyWithReleaseVersion(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			genuine := multipartTestRelease(t, 1)
+			genuine.Name = "genuine"
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, genuine)))
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+			putTestCopiedMultipartHead(t, s, "multipart", 1, 2)
+
+			for _, skip := range []bool{true, false} {
+				s.client.ClearActions()
+				s.metadataClient.ClearActions()
+
+				revisions, err := s.storage.LatestRevisions(ctx, LatestRevisionsOptions{SkipAnnotations: skip})
+				require.NoError(t, err)
+				assert.Empty(t, s.client.Actions())
+				require.Len(t, s.metadataClient.Actions(), 1)
+				assert.Equal(t, "list", s.metadataClient.Actions()[0].GetVerb())
+
+				require.Len(t, revisions, 2)
+				assert.Equal(t, Revision{Name: "genuine", Namespace: testNamespace, Version: 1, Status: common.StatusDeployed.String(), Multipart: true}, withoutTestAnnotations(revisions[0]))
+				assert.Equal(t, Revision{Name: "multipart", Namespace: testNamespace, Version: 2, Status: common.StatusPendingRollback.String()}, withoutTestAnnotations(revisions[1]))
+				assert.Nil(t, revisions[1].Annotations)
+
+				if skip {
+					assert.Nil(t, revisions[0].Annotations)
+				} else {
+					assert.Equal(t, storageAnnotationReleaseVersionV1, revisions[0].Annotations[storageAnnotationReleaseVersion])
+				}
+			}
+
+			revisions, err := s.storage.Revisions(ctx, "multipart")
+			require.NoError(t, err)
+			require.Len(t, revisions, 2)
+			assert.True(t, revisions[0].Multipart)
+			assert.False(t, revisions[1].Multipart)
+		})
+	}
+}
+
+func TestKubeMultipartMetadataUpdateOfAmbiguousHeadChecksHistory(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, changed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s changed=%t", kind, changed), func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+
+				head, err := s.backend.get(ctx, testNamespace, storageKey("multipart", 1))
+				require.NoError(t, err)
+				delete(head.Annotations, storageAnnotationReleaseVersion)
+				require.NoError(t, s.backend.update(ctx, head))
+
+				h, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+				require.NoError(t, err)
+				assert.False(t, historyRevisions(t, h)[0].Multipart)
+
+				if changed {
+					require.NoError(t, s.backend.updateLabels(ctx, testNamespace, head.Key, map[string]string{"external": "change"}))
+				}
+
+				s.metadataClient.ClearActions()
+
+				revision := Revision{Name: "multipart", Namespace: testNamespace, Version: 1}
+				err = s.storage.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{labels: map[string]string{"team": "platform"}}, &h.snapshot)
+				assert.Empty(t, s.metadataClient.Actions())
+
+				if changed {
+					require.ErrorContains(t, err, "changed since the history was read")
+
+					return
+				}
+
+				require.NoError(t, err)
+
+				updated, err := s.backend.get(ctx, testNamespace, head.Key)
+				require.NoError(t, err)
+				assert.Equal(t, "platform", updated.Labels["team"])
+				assert.Equal(t, storageAnnotationReleaseVersionV1, updated.Annotations[storageAnnotationReleaseVersion])
+			})
+		}
+	}
+}
+
+func withoutTestAnnotations(revision Revision) Revision {
+	revision.Annotations = nil
+
+	return revision
 }

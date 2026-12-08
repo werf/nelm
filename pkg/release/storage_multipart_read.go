@@ -25,6 +25,8 @@ type helmHeadDiagnostic struct {
 	Info              *struct {
 		Status           string            `json:"status"`
 		Annotations      map[string]string `json:"annotations"`
+		FirstDeployed    json.RawMessage   `json:"first_deployed"`
+		Deleted          json.RawMessage   `json:"deleted"`
 		LastDeployed     json.RawMessage   `json:"last_deployed"`
 		Description      string            `json:"description"`
 		RollbackRevision *int              `json:"rollback_revision"`
@@ -140,7 +142,7 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 
 	var state *multipartState
 	if kubernetes {
-		state, err = backend.headPayload(ctx, head, revision, rls.Manifest == multipartManifest)
+		state, err = backend.headPayload(ctx, head, revision, rls)
 		if err != nil {
 			return nil, fmt.Errorf("identify payload of revision %d: %w", revision.Version, err)
 		}
@@ -188,15 +190,9 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	return data, nil
 }
 
-// headPayload classifies a Helm head by its labels and by whether its body is the multipart guard.
-func (b *kubeStorageBackend) headPayload(ctx context.Context, head *storedObject, revision Revision, guard bool) (*multipartState, error) {
-	if guard {
-		state, err := decodeMultipartState(head)
-		if err != nil {
-			return nil, fmt.Errorf("decode multipart head: %w", err)
-		}
-
-		return state, nil
+func (b *kubeStorageBackend) headPayload(ctx context.Context, head *storedObject, revision Revision, rls *helmrelease.Release) (*multipartState, error) {
+	if rls.Manifest == multipartManifest {
+		return multipartStateFromRelease(head, rls)
 	}
 
 	if err := b.checkOrdinaryHead(ctx, head, revision); err != nil {

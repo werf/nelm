@@ -231,7 +231,7 @@ func (b *kubeStorageBackend) deleteRevisionHead(ctx context.Context, head *store
 // deletableRevisionGroups returns the group index of a multipart head or placeholder, or an empty
 // index for a decodable ordinary head. Any other head is an error.
 func deletableRevisionGroups(head *storedObject, name string, version int) (map[string]multipartGroup, error) {
-	r, valid, err := revisionFromStoredObject(head)
+	r, valid, err := revisionFromStoredObject(head, false)
 	if err != nil || !valid || head.Labels[storageLabelOwner] != storageOwner || r.Name != name || r.Version != version || head.Key != storageKey(name, version) {
 		return nil, errors.New("invalid identity of release head")
 	}
@@ -246,7 +246,7 @@ func deletableRevisionGroups(head *storedObject, name string, version int) (map[
 	}
 
 	if rls.Manifest == multipartManifest {
-		state, err := decodeMultipartState(head)
+		state, err := multipartStateFromRelease(head, rls)
 		if err != nil {
 			return nil, fmt.Errorf("verify multipart head: %w", err)
 		}
@@ -364,7 +364,8 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 		switch {
 		case update.full != nil && entry.ordinaryObserved && !entry.revision.Multipart:
 			helmHead, full = entry.helmHead, update.full
-		case entry.multipartState != nil || entry.revision.Multipart:
+		// A head marked as multipart by its label alone may still be one, so it stays checked against the history.
+		case entry.multipartState != nil || (!entry.ordinaryObserved && entry.helmHead.Labels[multipartRoleLabel] == multipartHeadRole):
 			helmHead = entry.helmHead
 		}
 	}
@@ -414,20 +415,6 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 // updateMultipartRevisionMetadata rewrites the multipart head in one conditional update. The
 // payload parts are not touched.
 func (b *kubeStorageBackend) updateMultipartRevisionMetadata(ctx context.Context, head *storedObject, stored *multipartState, update revisionMetadataUpdate, metadata *historyMetadata) error {
-	// A cached head may come from a listing without annotations, which the rewrite must keep.
-	if _, found := head.Annotations[storageAnnotationReleaseVersion]; !found {
-		current, err := b.getObjectMetadata(ctx, head.Namespace, head.Key)
-		if err != nil {
-			return fmt.Errorf("read metadata of release head %q: %w", head.Key, err)
-		}
-
-		if !cachedObjectMatches(current, head) {
-			return fmt.Errorf("release head %q changed since the history was read; retry the command", head.Key)
-		}
-
-		head = current
-	}
-
 	state := *stored
 	if update.state != nil {
 		state.Info = *update.state

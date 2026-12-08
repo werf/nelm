@@ -365,33 +365,6 @@ func TestDeletingRevisionOnlyAffectsSelectedResults(t *testing.T) {
 	}
 }
 
-func TestMultipartPartRevisionValidatesIdentity(t *testing.T) {
-	state := &multipartState{Name: "app", Revision: 1}
-	part := func(key, role, group string) *storedObject {
-		return &storedObject{Namespace: "team", Key: key, Labels: map[string]string{
-			storageLabelOwner: multipartOwner, storageLabelName: "app", storageLabelVersion: "1", multipartRoleLabel: role, multipartGroupLabel: group,
-		}}
-	}
-
-	revision, err := multipartPartRevision(part(multipartPartName(state, "config", 2), "part", "config"))
-	require.NoError(t, err)
-
-	revision.Annotations = nil
-	assert.Equal(t, Revision{Name: "app", Namespace: "team", Version: 1, Multipart: true}, revision)
-
-	for name, obj := range map[string]*storedObject{
-		"legacy state":   part(multipartStateName("app", 1), "state", ""),
-		"head role":      part(multipartPartName(state, "config", 0), multipartHeadRole, "config"),
-		"wrong group":    part(multipartPartName(state, "config", 0), "part", "archive"),
-		"unknown group":  part("nelm.release.v1.app.v1.other.part-0", "part", "other"),
-		"leading zero":   part("nelm.release.v1.app.v1.config.part-01", "part", "config"),
-		"other revision": part(multipartPartName(&multipartState{Name: "app", Revision: 2}, "config", 0), "part", "config"),
-	} {
-		_, err := multipartPartRevision(obj)
-		require.ErrorIs(t, err, ErrReleaseUndecodable, name)
-	}
-}
-
 func TestMultipartHistoryListsOnlyHeads(t *testing.T) {
 	ctx := t.Context()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
@@ -828,5 +801,98 @@ func TestLimitedRevisionSummariesDetectChangedBody(t *testing.T) {
 				assert.Nil(t, rows[0].Summary)
 			})
 		}
+	}
+}
+
+func TestSummaryIgnoresInvalidPayloadFieldsButFullReadAndDeletionRejectThem(t *testing.T) {
+	ctx := t.Context()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for field, invalid := range map[string]any{"hooks": "bogus", "config": 42} {
+			t.Run(string(kind)+"/"+field, func(t *testing.T) {
+				s := newTestMultipartStorage(t, kind)
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+				require.NoError(t, s.backend.create(ctx, newTestStoredObject(t, newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed))))
+
+				for _, name := range []string{"multipart", "ordinary"} {
+					rewriteTestHeadBody(t, s, name, func(body map[string]any) { body[field] = invalid })
+				}
+
+				latest, err := s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
+				require.NoError(t, err)
+				require.Len(t, latest, 2)
+
+				for _, row := range latest {
+					require.NoError(t, row.DecodeErr)
+					require.NotNil(t, row.Summary)
+					history, err := s.storage.ListRevisionSummaries(ctx, row.Revision.Name, ListRevisionSummariesOptions{})
+					require.NoError(t, err)
+					require.Equal(t, []RevisionSummary{row}, history)
+					summary, err := s.storage.LoadRevisionSummary(ctx, row.Revision)
+					require.NoError(t, err)
+					assert.Equal(t, row.Summary, summary)
+
+					_, err = getTestRelease(ctx, s.storage, row.Revision.Name, 1)
+					require.ErrorIs(t, err, ErrReleaseUndecodable)
+					s.client.ClearActions()
+					require.ErrorIs(t, deleteTestRevision(ctx, t, s.storage, row.Revision.Name, 1), ErrReleaseUndecodable)
+					assert.Zero(t, countActions(s.client.Actions(), "delete"))
+				}
+			})
+		}
+	}
+}
+
+func TestMultipartSummaryWithoutChartFieldsOrVersionMarker(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+			rewriteTestHeadBody(t, s, "multipart", func(body map[string]any) {
+				meta := body["chart"].(map[string]any)["metadata"].(map[string]any)
+				for _, field := range []string{"name", "version", "appVersion"} {
+					delete(meta, field)
+				}
+			})
+
+			head, err := s.backend.get(ctx, testNamespace, storageKey("multipart", 1))
+			require.NoError(t, err)
+
+			head.Annotations = map[string]string{"team": "platform"}
+			require.NoError(t, s.backend.update(ctx, head))
+
+			summaries, err := s.storage.ListRevisionSummaries(ctx, "multipart", ListRevisionSummariesOptions{})
+			require.NoError(t, err)
+			require.Len(t, summaries, 1)
+			require.NoError(t, summaries[0].DecodeErr)
+			assert.True(t, summaries[0].Revision.Multipart)
+			assert.Nil(t, summaries[0].Revision.Annotations)
+			assert.Nil(t, summaries[0].Summary.Chart)
+			assert.Equal(t, map[string]string{"team": "platform"}, summaries[0].Summary.Annotations)
+		})
+	}
+}
+
+func TestMultipartSummaryValidatesHeadMetadata(t *testing.T) {
+	for name, corrupt := range map[string]func(map[string]any){
+		"status":           func(body map[string]any) { body["info"].(map[string]any)["status"] = "failed" },
+		"first deployment": func(body map[string]any) { body["info"].(map[string]any)["first_deployed"] = "yesterday" },
+		"deletion time":    func(body map[string]any) { body["info"].(map[string]any)["deleted"] = "today" },
+		"index": func(body map[string]any) {
+			meta := body["chart"].(map[string]any)["metadata"].(map[string]any)
+			meta["annotations"].(map[string]any)[multipartGroupsAnnotation] = `{"formatVersion":"v1","groups":{}}`
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestMultipartStorage(t, kubeStorageKindSecret)
+			_, head := newTestMultipartHead(t, multipartTestRelease(t, 1))
+			require.NoError(t, s.backend.create(t.Context(), head))
+			rewriteTestHeadBody(t, s, "multipart", corrupt)
+
+			rows, err := s.storage.ListLatestSummaries(t.Context(), ListLatestSummariesOptions{})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.ErrorIs(t, rows[0].DecodeErr, ErrReleaseUndecodable)
+		})
 	}
 }
