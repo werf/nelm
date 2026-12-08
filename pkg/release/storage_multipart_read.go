@@ -13,32 +13,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
-
-type helmHeadDiagnostic struct {
-	Name              string                  `json:"name"`
-	Namespace         string                  `json:"namespace"`
-	Version           int                     `json:"version"`
-	MultipartManifest multipartManifestMarker `json:"manifest"`
-	Info              *struct {
-		Status           string            `json:"status"`
-		Annotations      map[string]string `json:"annotations"`
-		FirstDeployed    json.RawMessage   `json:"first_deployed"`
-		Deleted          json.RawMessage   `json:"deleted"`
-		LastDeployed     json.RawMessage   `json:"last_deployed"`
-		Description      string            `json:"description"`
-		RollbackRevision *int              `json:"rollback_revision"`
-	} `json:"info"`
-	Chart *struct {
-		Metadata *struct {
-			ReleaseSummaryChart
-
-			Annotations map[string]string `json:"annotations"`
-		} `json:"metadata"`
-	} `json:"chart"`
-}
 
 type multipartManifestMarker bool
 
@@ -64,8 +42,139 @@ func (m *multipartManifestMarker) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type helmHeadDiagnostic struct {
+	Name              string                  `json:"name"`
+	Namespace         string                  `json:"namespace"`
+	Version           int                     `json:"version"`
+	MultipartManifest multipartManifestMarker `json:"manifest"`
+	Info              *struct {
+		Status           string            `json:"status"`
+		Annotations      map[string]string `json:"annotations"`
+		FirstDeployed    json.RawMessage   `json:"first_deployed"`
+		Deleted          json.RawMessage   `json:"deleted"`
+		LastDeployed     json.RawMessage   `json:"last_deployed"`
+		Description      string            `json:"description"`
+		RollbackRevision *int              `json:"rollback_revision"`
+	} `json:"info"`
+	Chart *headChartSummary `json:"chart"`
+}
+
+type headChartSummary struct {
+	Metadata *ReleaseSummaryChart `json:"metadata"`
+}
+
 func (s *ReleaseStorage) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
 	return s.loadRevision(ctx, revision, nil, opts)
+}
+
+func (b *kubeStorageBackend) checkOrdinaryHead(ctx context.Context, head *storedObject, revision Revision) error {
+	switch role := head.Labels[multipartRoleLabel]; role {
+	case "":
+		return nil
+	case multipartHeadRole:
+	default:
+		return fmt.Errorf("%w: release head %q has unexpected storage role %q", ErrReleaseUndecodable, head.Key, role)
+	}
+
+	// Helm upgrades and rollbacks copy user-visible labels, so an ordinary revision may inherit the
+	// multipart role. It is ordinary only when the revision has no multipart objects of its own.
+	objects, err := b.multipartMetadata(ctx, head.Namespace, revision.Name, revision.Version)
+	if err != nil {
+		return fmt.Errorf("check multipart objects of revision %d: %w", revision.Version, err)
+	}
+
+	if len(objects) != 0 {
+		return fmt.Errorf("%w: release head %q is marked as multipart and revision %d has multipart object %q, but the head is not a multipart guard", ErrReleaseUndecodable, head.Key, revision.Version, objects[0].Key)
+	}
+
+	return nil
+}
+
+func (b *kubeStorageBackend) headPayload(ctx context.Context, head *storedObject, revision Revision, rls *helmrelease.Release) (*multipartState, error) {
+	if rls.Manifest == multipartManifest {
+		return multipartStateFromRelease(head, rls)
+	}
+
+	if err := b.checkOrdinaryHead(ctx, head, revision); err != nil {
+		return nil, err
+	}
+
+	return nil, nil //nolint:nilnil // A nil state without an error is an ordinary revision.
+}
+
+func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
+	data := &RevisionData{
+		Revision: Revision{
+			Multipart:   true,
+			Name:        state.Name,
+			Namespace:   state.Namespace,
+			Version:     state.Revision,
+			Status:      state.Info.Status.String(),
+			Annotations: maps.Clone(obj.Annotations),
+		},
+		State:     state.Info,
+		Chart:     copyMultipartChartSummary(state.ChartSummary),
+		Labels:    multipartUserLabels(obj.Labels),
+		Loaded:    opts,
+		Multipart: true,
+		Published: true,
+	}
+	for _, name := range multipartGroups {
+		wanted := map[string]bool{
+			"resources": opts.Resources,
+			"config":    opts.Config,
+			"defaults":  opts.Defaults,
+			"archive":   opts.Archive,
+		}[name]
+		if !wanted {
+			continue
+		}
+
+		if err := b.loadMultipartGroup(ctx, obj, state, name, data); err != nil {
+			return nil, fmt.Errorf("release %q revision %d group %q: %w", state.Name, state.Revision, name, err)
+		}
+	}
+
+	return data, nil
+}
+
+func (b *kubeStorageBackend) loadMultipartGroup(ctx context.Context, obj *storedObject, state *multipartState, name string, data *RevisionData) error {
+	body, err := b.readMultipartGroup(ctx, obj, state, name)
+	if err != nil {
+		return fmt.Errorf("read multipart group data: %w", err)
+	}
+
+	descriptor := state.Groups[name]
+	switch name {
+	case "resources":
+		data.Resources = &RevisionResources{}
+
+		err = decodeMultipartGroup(body, descriptor, data.Resources)
+		if len(data.Resources.Hooks) == 0 {
+			data.Resources.Hooks = nil
+		}
+	case "config":
+		err = decodeMultipartGroup(body, descriptor, &data.Config)
+		if len(data.Config) == 0 {
+			data.Config = nil
+		}
+	case "defaults":
+		err = decodeMultipartGroup(body, descriptor, &data.Defaults)
+	case "archive":
+		var archive multipartArchive
+		if err = decodeMultipartGroup(body, descriptor, &archive); err == nil {
+			data.Archive = archive.Chart
+			if len(archive.Resources) != 0 {
+				data.ArchiveResources, err = decodeArchivedResources(archive.Resources)
+			}
+		}
+	}
+
+	if err != nil {
+		return fmt.Errorf("%w: decode group: %w", ErrReleaseUndecodable, err)
+	}
+
+	return nil
 }
 
 // loadRevision reads through the history snapshot of the release when one is given.
@@ -97,6 +206,55 @@ func (s *ReleaseStorage) loadRevision(ctx context.Context, revision Revision, sn
 
 		return data, nil
 	}
+}
+
+func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *storedObject, state *multipartState, name string) ([]byte, error) {
+	namespace := obj.Namespace
+	descriptor := state.Groups[name]
+
+	var body bytes.Buffer
+	for index := 0; index < descriptor.PartCount; index++ {
+		key := multipartPartName(state, name, index)
+
+		part, err := b.get(ctx, namespace, key)
+		if errors.Is(err, ErrReleaseNotFound) {
+			current, checkErr := b.get(ctx, namespace, obj.Key)
+			if errors.Is(checkErr, ErrReleaseNotFound) || checkErr == nil && current.UID != obj.UID {
+				return nil, fmt.Errorf("%w: release head %q changed while reading part %q", ErrReleaseNotFound, obj.Key, key)
+			}
+
+			if checkErr != nil {
+				return nil, fmt.Errorf("check head for missing part %q: %w", key, checkErr)
+			}
+
+			return nil, fmt.Errorf("%w: part %q is missing", ErrReleaseUndecodable, key)
+		}
+
+		if err != nil {
+			return nil, fmt.Errorf("read part %q: %w", key, err)
+		}
+
+		labels := part.Labels
+		if part.Namespace != namespace ||
+			part.Key != key ||
+			part.DataKey != multipartChunkKey ||
+			labels[storageLabelOwner] != multipartOwner ||
+			labels[storageLabelName] != state.Name ||
+			labels[storageLabelVersion] != fmt.Sprint(state.Revision) ||
+			labels[multipartRoleLabel] != "part" ||
+			labels[multipartGroupLabel] != name {
+			return nil, fmt.Errorf("%w: part %q has invalid ownership or identity", ErrReleaseUndecodable, key)
+		}
+
+		chunk := part.Body
+		if len(chunk) == 0 || body.Len()+len(chunk) > descriptor.CompressedSize {
+			return nil, fmt.Errorf("%w: part %q exceeds declared group size or is empty", ErrReleaseUndecodable, key)
+		}
+
+		body.Write(chunk)
+	}
+
+	return body.Bytes(), nil
 }
 
 func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, snapshot *historyMetadata, opts LoadRevisionOptions) (*RevisionData, error) {
@@ -190,114 +348,33 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	return data, nil
 }
 
-func (b *kubeStorageBackend) headPayload(ctx context.Context, head *storedObject, revision Revision, rls *helmrelease.Release) (*multipartState, error) {
-	if rls.Manifest == multipartManifest {
-		return multipartStateFromRelease(head, rls)
+func (o LoadRevisionOptions) selected(version int, status string) LoadRevisionOptions {
+	if slices.Contains(o.FullForVersions, version) {
+		return LoadRevisionOptions{Archive: true, Config: true, Defaults: true, Resources: true}
 	}
 
-	if err := b.checkOrdinaryHead(ctx, head, revision); err != nil {
-		return nil, err
-	}
+	compare := o.CompareDeployed && status == "deployed"
 
-	return nil, nil //nolint:nilnil // A nil state without an error is an ordinary revision.
+	return LoadRevisionOptions{Archive: o.Archive, Config: o.Config || compare, Defaults: o.Defaults, Resources: o.Resources || compare}
 }
 
-func (b *kubeStorageBackend) checkOrdinaryHead(ctx context.Context, head *storedObject, revision Revision) error {
-	switch role := head.Labels[multipartRoleLabel]; role {
-	case "":
-		return nil
-	case multipartHeadRole:
-	default:
-		return fmt.Errorf("%w: release head %q has unexpected storage role %q", ErrReleaseUndecodable, head.Key, role)
+func FullRevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
+	if !data.Published || !data.Loaded.Resources || !data.Loaded.Config || !data.Loaded.Defaults || !data.Loaded.Archive {
+		return nil, errors.New("a full published revision is required")
 	}
 
-	// Helm upgrades and rollbacks copy user-visible labels, so an ordinary revision may inherit the
-	// multipart role. It is ordinary only when the revision has no multipart objects of its own.
-	objects, err := b.multipartMetadata(ctx, head.Namespace, revision.Name, revision.Version)
-	if err != nil {
-		return fmt.Errorf("check multipart objects of revision %d: %w", revision.Version, err)
-	}
-
-	if len(objects) != 0 {
-		return fmt.Errorf("%w: release head %q is marked as multipart and revision %d has multipart object %q, but the head is not a multipart guard", ErrReleaseUndecodable, head.Key, revision.Version, objects[0].Key)
-	}
-
-	return nil
+	return RevisionAccessor(ctx, data)
 }
 
-func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
-	data := &RevisionData{
-		Revision: Revision{
-			Multipart:   true,
-			Name:        state.Name,
-			Namespace:   state.Namespace,
-			Version:     state.Revision,
-			Status:      state.Info.Status.String(),
-			Annotations: maps.Clone(obj.Annotations),
-		},
-		State:     state.Info,
-		Chart:     copyMultipartChartSummary(state.ChartSummary),
-		Labels:    multipartUserLabels(obj.Labels),
-		Loaded:    opts,
-		Multipart: true,
-		Published: true,
-	}
-	for _, name := range multipartGroups {
-		wanted := map[string]bool{
-			"resources": opts.Resources,
-			"config":    opts.Config,
-			"defaults":  opts.Defaults,
-			"archive":   opts.Archive,
-		}[name]
-		if !wanted {
-			continue
-		}
-
-		if err := b.loadMultipartGroup(ctx, obj, state, name, data); err != nil {
-			return nil, fmt.Errorf("release %q revision %d group %q: %w", state.Name, state.Revision, name, err)
-		}
-	}
-
-	return data, nil
-}
-
-func (b *kubeStorageBackend) loadMultipartGroup(ctx context.Context, obj *storedObject, state *multipartState, name string, data *RevisionData) error {
-	body, err := b.readMultipartGroup(ctx, obj, state, name)
+// RevisionAccessor assembles a Helm release from the loaded groups of a revision. Groups that
+// were not loaded stay empty.
+func RevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
+	acc, err := helmrel.NewAccessor(revisionDataRelease(data))
 	if err != nil {
-		return fmt.Errorf("read multipart group data: %w", err)
+		return nil, fmt.Errorf("wrap release: %w", err)
 	}
 
-	descriptor := state.Groups[name]
-	switch name {
-	case "resources":
-		data.Resources = &RevisionResources{}
-
-		err = decodeMultipartGroup(body, descriptor, data.Resources)
-		if len(data.Resources.Hooks) == 0 {
-			data.Resources.Hooks = nil
-		}
-	case "config":
-		err = decodeMultipartGroup(body, descriptor, &data.Config)
-		if len(data.Config) == 0 {
-			data.Config = nil
-		}
-	case "defaults":
-		err = decodeMultipartGroup(body, descriptor, &data.Defaults)
-	case "archive":
-		var archive multipartArchive
-		if err = decodeMultipartGroup(body, descriptor, &archive); err == nil {
-			data.Archive = archive.Chart
-			if len(archive.Resources) != 0 {
-				data.ArchiveResources, err = decodeArchivedResources(archive.Resources)
-			}
-		}
-	}
-
-	if err != nil {
-		return fmt.Errorf("%w: decode group: %w", ErrReleaseUndecodable, err)
-	}
-
-	return nil
+	return acc, nil
 }
 
 func decodeArchivedResources(archived map[string][]json.RawMessage) (map[string][]runtime.Object, error) {
@@ -330,82 +407,49 @@ func decodeArchivedResources(archived map[string][]json.RawMessage) (map[string]
 	return resources, nil
 }
 
-func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *storedObject, state *multipartState, name string) ([]byte, error) {
-	namespace := obj.Namespace
-	descriptor := state.Groups[name]
-
-	var body bytes.Buffer
-	for index := 0; index < descriptor.PartCount; index++ {
-		key := multipartPartName(state, name, index)
-
-		part, err := b.get(ctx, namespace, key)
-		if errors.Is(err, ErrReleaseNotFound) {
-			current, checkErr := b.get(ctx, namespace, obj.Key)
-			if errors.Is(checkErr, ErrReleaseNotFound) || checkErr == nil && current.UID != obj.UID {
-				return nil, fmt.Errorf("%w: release head %q changed while reading part %q", ErrReleaseNotFound, obj.Key, key)
-			}
-
-			if checkErr != nil {
-				return nil, fmt.Errorf("check head for missing part %q: %w", key, checkErr)
-			}
-
-			return nil, fmt.Errorf("%w: part %q is missing", ErrReleaseUndecodable, key)
+// Helm can copy a guard without preserving its outer markers. Only in that case
+// do we need a second projection to read the guard's file from the same head.
+func inspectReleaseHead(obj *storedObject, kubernetes bool) (helmHeadDiagnostic, []*chartcommon.File, error) {
+	var head helmHeadDiagnostic
+	if !kubernetes || obj.Labels[multipartRoleLabel] != multipartHeadRole || obj.Annotations[storageAnnotationReleaseVersion] != storageAnnotationReleaseVersionV1 {
+		if err := decodeReleaseBody(obj.Body, &head); err != nil {
+			return head, nil, fmt.Errorf("decode release head: %w", err)
 		}
 
-		if err != nil {
-			return nil, fmt.Errorf("read part %q: %w", key, err)
+		if !kubernetes || !bool(head.MultipartManifest) {
+			return head, nil, nil
 		}
-
-		labels := part.Labels
-		if part.Namespace != namespace ||
-			part.Key != key ||
-			part.DataKey != multipartChunkKey ||
-			labels[storageLabelOwner] != multipartOwner ||
-			labels[storageLabelName] != state.Name ||
-			labels[storageLabelVersion] != fmt.Sprint(state.Revision) ||
-			labels[multipartRoleLabel] != "part" ||
-			labels[multipartGroupLabel] != name {
-			return nil, fmt.Errorf("%w: part %q has invalid ownership or identity", ErrReleaseUndecodable, key)
-		}
-
-		chunk := part.Body
-		if len(chunk) == 0 || body.Len()+len(chunk) > descriptor.CompressedSize {
-			return nil, fmt.Errorf("%w: part %q exceeds declared group size or is empty", ErrReleaseUndecodable, key)
-		}
-
-		body.Write(chunk)
 	}
 
-	return body.Bytes(), nil
-}
+	guard := struct {
+		*helmHeadDiagnostic
 
-func (o LoadRevisionOptions) selected(version int, status string) LoadRevisionOptions {
-	if slices.Contains(o.FullForVersions, version) {
-		return LoadRevisionOptions{Archive: true, Config: true, Defaults: true, Resources: true}
+		Chart *struct {
+			headChartSummary
+
+			Files json.RawMessage `json:"files"`
+		} `json:"chart"`
+	}{helmHeadDiagnostic: &head}
+	if err := decodeReleaseBody(obj.Body, &guard); err != nil {
+		return head, nil, fmt.Errorf("decode multipart head: %w", err)
 	}
 
-	compare := o.CompareDeployed && status == "deployed"
-
-	return LoadRevisionOptions{Archive: o.Archive, Config: o.Config || compare, Defaults: o.Defaults, Resources: o.Resources || compare}
-}
-
-// RevisionAccessor assembles a Helm release from the loaded groups of a revision. Groups that
-// were not loaded stay empty.
-func RevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
-	acc, err := helmrel.NewAccessor(revisionDataRelease(data))
-	if err != nil {
-		return nil, fmt.Errorf("wrap release: %w", err)
+	if guard.Chart == nil {
+		return head, nil, nil
 	}
 
-	return acc, nil
-}
+	head.Chart = &guard.Chart.headChartSummary
 
-func FullRevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
-	if !data.Published || !data.Loaded.Resources || !data.Loaded.Config || !data.Loaded.Defaults || !data.Loaded.Archive {
-		return nil, errors.New("a full published revision is required")
+	if !head.MultipartManifest || len(guard.Chart.Files) == 0 {
+		return head, nil, nil
 	}
 
-	return RevisionAccessor(ctx, data)
+	var files []*chartcommon.File
+	if err := json.Unmarshal(guard.Chart.Files, &files); err != nil {
+		return head, nil, fmt.Errorf("decode multipart chart files: %w", err)
+	}
+
+	return head, files, nil
 }
 
 func revisionDataRelease(data *RevisionData) *helmrelease.Release {

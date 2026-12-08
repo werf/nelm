@@ -96,15 +96,6 @@ func newStoredObject(namespace string, rls *helmrelease.Release, timestampLabel 
 	}, nil
 }
 
-func decodeRelease(body []byte) (*helmrelease.Release, error) {
-	rls := &helmrelease.Release{}
-	if err := decodeReleaseBody(body, rls); err != nil {
-		return nil, fmt.Errorf("decode release body: %w", err)
-	}
-
-	return rls, nil
-}
-
 func decodeStoredObject(obj *storedObject) (*helmrelease.Release, error) {
 	rls, err := decodeRelease(obj.Body)
 	if err != nil {
@@ -125,6 +116,74 @@ func decodeStoredObject(obj *storedObject) (*helmrelease.Release, error) {
 	}
 
 	return rls, nil
+}
+
+func decodeRelease(body []byte) (*helmrelease.Release, error) {
+	rls := &helmrelease.Release{}
+	if err := decodeReleaseBody(body, rls); err != nil {
+		return nil, fmt.Errorf("decode release body: %w", err)
+	}
+
+	return rls, nil
+}
+
+func decodeStoredSummary(obj *storedObject, kubernetes bool) (*ReleaseSummary, bool, error) {
+	body, files, err := inspectReleaseHead(obj, kubernetes)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
+	}
+
+	multipart := kubernetes && bool(body.MultipartManifest)
+	if multipart && multipartPlaceholderAttempt(obj) != "" {
+		return nil, false, fmt.Errorf("%w: release head %q is an unpublished multipart placeholder", ErrReleaseNotFound, obj.Key)
+	}
+
+	if body.Info == nil {
+		return nil, false, fmt.Errorf("%w: object %q (namespace: %q): release info is required", ErrReleaseUndecodable, obj.Key, obj.Namespace)
+	}
+
+	if multipart {
+		if body.Chart == nil || body.Chart.Metadata == nil {
+			return nil, false, fmt.Errorf("%w: multipart guard has no chart metadata", ErrReleaseUndecodable)
+		}
+
+		if body.Namespace == "" {
+			body.Namespace = obj.Namespace
+		}
+
+		if _, err := releaseTime(body.Info.FirstDeployed); err != nil {
+			return nil, false, fmt.Errorf("%w: object %q: decode first deployment time: %w", ErrReleaseUndecodable, obj.Key, err)
+		}
+
+		if _, err := releaseTime(body.Info.Deleted); err != nil {
+			return nil, false, fmt.Errorf("%w: object %q: decode deletion time: %w", ErrReleaseUndecodable, obj.Key, err)
+		}
+
+		revision := Revision{Name: body.Name, Namespace: body.Namespace, Version: body.Version, Status: body.Info.Status}
+		if _, err := publishedReleaseFile(obj, revision, files); err != nil {
+			return nil, false, fmt.Errorf("verify multipart head: %w", err)
+		}
+	}
+
+	summary := &ReleaseSummary{Annotations: body.Info.Annotations}
+	if multipart || obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+		summary.Annotations = maps.Clone(obj.Annotations)
+	}
+
+	deployedAt, err := releaseTime(body.Info.LastDeployed)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: object %q (namespace: %q): decode last deployment time: %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
+	}
+
+	summary.DeployedAt = deployedAt
+	if body.Chart != nil && body.Chart.Metadata != nil {
+		chart := body.Chart.Metadata
+		if !multipart || *chart != (ReleaseSummaryChart{}) {
+			summary.Chart = chart
+		}
+	}
+
+	return summary, multipart, nil
 }
 
 func decodeReleaseBody(body []byte, target any) error {
@@ -191,6 +250,18 @@ func encodeRelease(rls *helmrelease.Release) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// Helm also treats an empty date string as a zero time.
+func releaseTime(raw json.RawMessage) (time.Time, error) {
+	var t time.Time
+	if len(raw) != 0 && string(raw) != `""` {
+		if err := json.Unmarshal(raw, &t); err != nil {
+			return time.Time{}, fmt.Errorf("parse release time: %w", err)
+		}
+	}
+
+	return t, nil
+}
+
 func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
 	name := obj.Labels[storageLabelName]
 	if name == "" {
@@ -229,77 +300,6 @@ func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
 
 func storageKey(name string, version int) string {
 	return fmt.Sprintf("sh.helm.release.v1.%s.v%d", name, version)
-}
-
-func decodeStoredSummary(obj *storedObject, kubernetes bool) (*ReleaseSummary, bool, error) {
-	var body helmHeadDiagnostic
-	if err := decodeReleaseBody(obj.Body, &body); err != nil {
-		return nil, false, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
-	}
-
-	multipart := kubernetes && bool(body.MultipartManifest)
-	if multipart && multipartPlaceholderAttempt(obj) != "" {
-		return nil, false, fmt.Errorf("%w: release head %q is an unpublished multipart placeholder", ErrReleaseNotFound, obj.Key)
-	}
-
-	if body.Info == nil {
-		return nil, false, fmt.Errorf("%w: object %q (namespace: %q): release info is required", ErrReleaseUndecodable, obj.Key, obj.Namespace)
-	}
-
-	if multipart {
-		if body.Chart == nil || body.Chart.Metadata == nil {
-			return nil, false, fmt.Errorf("%w: multipart guard has no chart origin", ErrReleaseUndecodable)
-		}
-
-		if body.Namespace == "" {
-			body.Namespace = obj.Namespace
-		}
-
-		if _, err := releaseTime(body.Info.FirstDeployed); err != nil {
-			return nil, false, fmt.Errorf("%w: object %q: decode first deployment time: %w", ErrReleaseUndecodable, obj.Key, err)
-		}
-
-		if _, err := releaseTime(body.Info.Deleted); err != nil {
-			return nil, false, fmt.Errorf("%w: object %q: decode deletion time: %w", ErrReleaseUndecodable, obj.Key, err)
-		}
-
-		revision := Revision{Name: body.Name, Namespace: body.Namespace, Version: body.Version, Status: body.Info.Status}
-		if _, err := multipartHeadGroups(obj, revision, body.Chart.Metadata.Annotations); err != nil {
-			return nil, false, fmt.Errorf("verify multipart head: %w", err)
-		}
-	}
-
-	summary := &ReleaseSummary{Annotations: body.Info.Annotations}
-	if multipart || obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-		summary.Annotations = maps.Clone(obj.Annotations)
-	}
-
-	deployedAt, err := releaseTime(body.Info.LastDeployed)
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: object %q (namespace: %q): decode last deployment time: %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
-	}
-
-	summary.DeployedAt = deployedAt
-	if body.Chart != nil && body.Chart.Metadata != nil {
-		chart := &body.Chart.Metadata.ReleaseSummaryChart
-		if !multipart || *chart != (ReleaseSummaryChart{}) {
-			summary.Chart = chart
-		}
-	}
-
-	return summary, multipart, nil
-}
-
-// Helm also treats an empty date string as a zero time.
-func releaseTime(raw json.RawMessage) (time.Time, error) {
-	var t time.Time
-	if len(raw) != 0 && string(raw) != `""` {
-		if err := json.Unmarshal(raw, &t); err != nil {
-			return time.Time{}, fmt.Errorf("parse release time: %w", err)
-		}
-	}
-
-	return t, nil
 }
 
 func withoutSystemLabels(labels map[string]string) map[string]string {

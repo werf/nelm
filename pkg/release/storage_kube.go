@@ -258,29 +258,12 @@ func (b *kubeStorageBackend) listMetadataPages(ctx context.Context, namespace, s
 }
 
 func (b *kubeStorageBackend) listWithBodies(ctx context.Context, namespace, releaseName string, versions []int, fn func(obj *storedObject) error) error {
-	var (
-		selector string
-		err      error
-	)
-	if versions == nil {
-		selector, err = headListSelector(releaseName)
-	} else {
-		selector, err = kubeStorageSelector(releaseName, versions)
-	}
-
+	selector, err := kubeStorageSelector(releaseName, versions)
 	if err != nil {
 		return fmt.Errorf("build selector for revision summaries: %w", err)
 	}
 
-	if err := b.listBodies(ctx, namespace, selector, fn); err != nil {
-		if versions == nil {
-			return fmt.Errorf("list Helm heads for revision summaries: %w", err)
-		}
-
-		return fmt.Errorf("list bodies for selected revisions: %w", err)
-	}
-
-	return nil
+	return b.listBodies(ctx, namespace, selector, fn)
 }
 
 // scanLatestCandidates keeps the annotations of every object, since they classify multipart heads
@@ -405,6 +388,35 @@ func newKubeSecret(obj *storedObject) *corev1.Secret {
 	}
 }
 
+func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
+	obj := storedObjectFromKubeMeta(&configMap.ObjectMeta)
+	for _, key := range []string{kubeStorageDataKey, multipartChunkKey} {
+		if value, found := configMap.Data[key]; found {
+			obj.DataKey, obj.Body = key, []byte(value)
+			break
+		}
+
+		if value, found := configMap.BinaryData[key]; found {
+			obj.DataKey, obj.Body, obj.Binary = key, value, true
+			break
+		}
+	}
+
+	return obj
+}
+
+func storedObjectFromKubeSecret(secret *corev1.Secret) *storedObject {
+	obj := storedObjectFromKubeMeta(&secret.ObjectMeta)
+	for _, key := range []string{kubeStorageDataKey, multipartChunkKey} {
+		if value, found := secret.Data[key]; found {
+			obj.DataKey, obj.Body = key, value
+			break
+		}
+	}
+
+	return obj
+}
+
 func kubeStorageError(err error) error {
 	if apierrors.IsNotFound(err) {
 		return ErrReleaseNotFound
@@ -444,35 +456,6 @@ func storedObjectDataKey(obj *storedObject) string {
 	}
 
 	return kubeStorageDataKey
-}
-
-func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {
-	obj := storedObjectFromKubeMeta(&configMap.ObjectMeta)
-	for _, key := range []string{kubeStorageDataKey, multipartChunkKey} {
-		if value, found := configMap.Data[key]; found {
-			obj.DataKey, obj.Body = key, []byte(value)
-			break
-		}
-
-		if value, found := configMap.BinaryData[key]; found {
-			obj.DataKey, obj.Body, obj.Binary = key, value, true
-			break
-		}
-	}
-
-	return obj
-}
-
-func storedObjectFromKubeSecret(secret *corev1.Secret) *storedObject {
-	obj := storedObjectFromKubeMeta(&secret.ObjectMeta)
-	for _, key := range []string{kubeStorageDataKey, multipartChunkKey} {
-		if value, found := secret.Data[key]; found {
-			obj.DataKey, obj.Body = key, value
-			break
-		}
-	}
-
-	return obj
 }
 
 func storedObjectFromKubeMeta(meta *metav1.ObjectMeta) *storedObject {

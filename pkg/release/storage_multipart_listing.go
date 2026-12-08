@@ -5,44 +5,8 @@ import (
 	"fmt"
 	"sort"
 
-	"k8s.io/apimachinery/pkg/util/validation"
-
 	"github.com/werf/nelm/v2/pkg/log"
 )
-
-func listedHeadRevision(ctx context.Context, head *storedObject) (Revision, bool, error) {
-	revision, ok, err := revisionFromHead(head)
-	if err != nil {
-		if multipartMarked(head) {
-			return Revision{}, false, fmt.Errorf("read multipart revision from %q: %w", head.Key, err)
-		}
-
-		log.Default.Error(ctx, "Skipped storage object: %s", err)
-
-		return Revision{}, false, nil
-	}
-
-	return revision, ok, nil
-}
-
-// listHelmHeads returns the metadata of Helm heads. Multipart parts are not listed.
-func (b *kubeStorageBackend) listHelmHeads(ctx context.Context, namespace, name string) ([]*storedObject, error) {
-	selector, err := headListSelector(name)
-	if err != nil {
-		return nil, fmt.Errorf("build selector for revision metadata: %w", err)
-	}
-
-	var heads []*storedObject
-	if err := b.listMetadataPages(ctx, namespace, selector, func(obj *storedObject) error {
-		heads = append(heads, obj)
-
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("list revision metadata matching selector %q: %w", selector, err)
-	}
-
-	return heads, nil
-}
 
 func (s *ReleaseStorage) historySummary(ctx context.Context, body *storedObject, selected map[string]summaryHead) (RevisionSummary, bool, error) {
 	if selected == nil {
@@ -63,10 +27,45 @@ func (s *ReleaseStorage) historySummary(ctx context.Context, body *storedObject,
 	if (obj.UID != "" && body.UID != "" && obj.UID != body.UID) ||
 		(obj.ResourceVersion != "" && body.ResourceVersion != "" && obj.ResourceVersion != body.ResourceVersion) {
 		err := fmt.Errorf("storage object %q for release %s/%s revision %d changed since its metadata was read; retry reading", obj.Key, rev.Namespace, rev.Name, rev.Version)
+
 		return RevisionSummary{Revision: rev, DecodeErr: err}, true, nil
 	}
 
 	return s.revisionSummary(ctx, rev, body), true, nil
+}
+
+// listHelmHeads returns the metadata of Helm heads. Multipart parts are not listed.
+func (b *kubeStorageBackend) listHelmHeads(ctx context.Context, namespace, name string) ([]*storedObject, error) {
+	selector, err := kubeStorageSelector(name, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build selector for revision metadata: %w", err)
+	}
+
+	var heads []*storedObject
+	if err := b.listMetadataPages(ctx, namespace, selector, func(obj *storedObject) error {
+		heads = append(heads, obj)
+
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("list revision metadata matching selector %q: %w", selector, err)
+	}
+
+	return heads, nil
+}
+
+func listedHeadRevision(ctx context.Context, head *storedObject) (Revision, bool, error) {
+	revision, ok, err := revisionFromHead(head)
+	if err != nil {
+		if multipartMarked(head) {
+			return Revision{}, false, fmt.Errorf("read multipart revision from %q: %w", head.Key, err)
+		}
+
+		log.Default.Error(ctx, "Skipped storage object: %s", err)
+
+		return Revision{}, false, nil
+	}
+
+	return revision, ok, nil
 }
 
 // objectRevisions skips malformed ordinary heads unless strict. Errors of heads with multipart
@@ -95,6 +94,12 @@ func objectRevisions(ctx context.Context, heads []*storedObject, strict bool) ([
 	sort.Slice(revisions, func(i, j int) bool { return revisions[i].Version < revisions[j].Version })
 
 	return revisions, nil
+}
+
+func multipartMarked(head *storedObject) bool {
+	_, reserved := head.Labels[multipartPlaceholderLabel]
+
+	return reserved || head.Labels[multipartRoleLabel] != ""
 }
 
 // revisionFromHead reads revision metadata of a Helm head without its body. Only the role label
@@ -128,23 +133,4 @@ func revisionFromHead(head *storedObject) (Revision, bool, error) {
 	}
 
 	return revision, true, nil
-}
-
-func multipartMarked(head *storedObject) bool {
-	_, reserved := head.Labels[multipartPlaceholderLabel]
-
-	return reserved || head.Labels[multipartRoleLabel] != ""
-}
-
-func headListSelector(name string) (string, error) {
-	selector := storageLabelOwner + "=" + storageOwner
-	if name != "" {
-		if problems := validation.IsValidLabelValue(name); len(problems) > 0 {
-			return "", fmt.Errorf("invalid release name %q: %v", name, problems)
-		}
-
-		selector += "," + storageLabelName + "=" + name
-	}
-
-	return selector, nil
 }

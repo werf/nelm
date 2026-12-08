@@ -43,6 +43,7 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	chartv2 "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
@@ -50,6 +51,17 @@ import (
 )
 
 const testNamespace = "test-ns"
+
+var (
+	_ storageBackend    = (*instrumentedBackend)(nil)
+	_ http.RoundTripper = (*multipartCountingTransport)(nil)
+)
+
+type multipartTestTransport func(*http.Request) (*http.Response, error)
+
+func (f multipartTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
 
 type testKubeStorage struct {
 	backend        *kubeStorageBackend
@@ -191,6 +203,95 @@ func (c *pagedMetadataClient) Resource(schema.GroupVersionResource) metadata.Get
 	return c
 }
 
+type instrumentedBackend struct {
+	storageBackend
+
+	deleteErr    error
+	listErr      error
+	lists        int
+	writeCtxErrs []error
+	// writeErr is returned after the write is applied, like a lost response.
+	writeErr error
+}
+
+func (b *instrumentedBackend) create(ctx context.Context, obj *storedObject) error {
+	b.writeCtxErrs = append(b.writeCtxErrs, ctx.Err())
+
+	if err := b.storageBackend.create(ctx, obj); err != nil {
+		return fmt.Errorf("create test storage object: %w", err)
+	}
+
+	return b.writeErr
+}
+
+func (b *instrumentedBackend) delete(ctx context.Context, namespace, key string) error {
+	if b.deleteErr != nil {
+		return b.deleteErr
+	}
+
+	if err := b.storageBackend.delete(ctx, namespace, key); err != nil {
+		return fmt.Errorf("delete test storage object: %w", err)
+	}
+
+	return b.writeErr
+}
+
+func (b *instrumentedBackend) listMetadata(ctx context.Context, namespace, name string, withAnnotations bool) ([]*storedObject, error) {
+	b.lists++
+
+	if b.listErr != nil {
+		return nil, b.listErr
+	}
+
+	return b.storageBackend.listMetadata(ctx, namespace, name, withAnnotations)
+}
+
+func (b *instrumentedBackend) update(ctx context.Context, obj *storedObject) error {
+	b.writeCtxErrs = append(b.writeCtxErrs, ctx.Err())
+
+	if err := b.storageBackend.update(ctx, obj); err != nil {
+		return fmt.Errorf("update test storage object: %w", err)
+	}
+
+	return b.writeErr
+}
+
+type multipartCountingTransport struct {
+	next     http.RoundTripper
+	requests *atomic.Int64
+}
+
+func (t *multipartCountingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	t.requests.Add(1)
+
+	response, err := t.next.RoundTrip(request)
+	if err != nil {
+		return nil, fmt.Errorf("perform API request: %w", err)
+	}
+
+	return response, nil
+}
+
+type multipartMeasurement struct {
+	Sample              int           `json:"sample"`
+	Backend             string        `json:"backend"`
+	Corpus              string        `json:"corpus"`
+	StoredBytes         int           `json:"storedBytes"`
+	Objects             int           `json:"objects"`
+	WriteRequests       int64         `json:"writeRequests"`
+	FullReadRequests    int64         `json:"fullReadRequests"`
+	PartialReadRequests int64         `json:"partialReadRequests"`
+	StateWriteRequests  int64         `json:"stateWriteRequests"`
+	WriteDuration       time.Duration `json:"writeDurationNs"`
+	FullReadDuration    time.Duration `json:"fullReadDurationNs"`
+	PartialReadDuration time.Duration `json:"partialReadDurationNs"`
+	StateWriteDuration  time.Duration `json:"stateWriteDurationNs"`
+	DeleteRequests      int64         `json:"deleteRequests"`
+	DeleteDuration      time.Duration `json:"deleteDurationNs"`
+	QPS                 int           `json:"qps"`
+	Burst               int           `json:"burst"`
+}
+
 func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Revision) (*storedObject, *multipartState, error) {
 	obj, err := b.get(ctx, revision.Namespace, storageKey(revision.Name, revision.Version))
 	if err != nil {
@@ -205,47 +306,154 @@ func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Re
 	return obj, state, nil
 }
 
-func multipartTestPartIdentities(ctx context.Context, t *testing.T, backend *kubeStorageBackend, name string, version int) map[string]string {
+func testMultipartCommitOrder(t *testing.T, config *rest.Config, kubeconfig, namespace string, backend *kubeStorageBackend, order string) {
 	t.Helper()
+	ctx := t.Context()
+	kind, metaClient := backend.kind, backend.metadataClient
+	rel := multipartTestRelease(t, 1)
+	rel.Name, rel.Namespace = order, namespace
+	key := storageKey(rel.Name, 1)
 
-	objects, err := backend.multipartMetadata(ctx, testNamespace, name, version)
+	var commit func() int
+
+	injected := rest.CopyConfig(config)
+	injected.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return multipartTestTransport(func(req *http.Request) (*http.Response, error) {
+			if path.Base(req.URL.Path) == key && req.Method == http.MethodPut && commit == nil {
+				body, err := io.ReadAll(req.Body)
+				require.NoError(t, err)
+				require.NoError(t, req.Body.Close())
+
+				commit = func() int {
+					delayed := req.Clone(ctx)
+					delayed.Body = io.NopCloser(bytes.NewReader(body))
+					response, err := next.RoundTrip(delayed)
+					require.NoError(t, err)
+					require.NoError(t, response.Body.Close())
+
+					return response.StatusCode
+				}
+
+				return nil, context.DeadlineExceeded
+			}
+
+			if order == "commit-first" && path.Base(req.URL.Path) == key && req.Method == http.MethodDelete {
+				require.Equal(t, http.StatusOK, commit())
+			}
+
+			response, err := next.RoundTrip(req)
+			if err == nil && order == "during-cleanup" && path.Base(req.URL.Path) == key && req.Method == http.MethodDelete {
+				require.Contains(t, []int{http.StatusConflict, http.StatusNotFound}, commit())
+			}
+
+			if err != nil {
+				return nil, fmt.Errorf("submit Kubernetes request: %w", err)
+			}
+
+			return response, nil
+		})
+	})
+	clientWithDelay, err := kubernetes.NewForConfig(injected)
 	require.NoError(t, err)
 
-	identities := map[string]string{}
-	for _, obj := range objects {
-		if obj.Labels[multipartRoleLabel] != "part" {
-			continue
-		}
+	storage := newReleaseStorage(namespace, newKubeStorageBackend(kind, clientWithDelay, metaClient), 0)
+	require.ErrorIs(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rel)), context.DeadlineExceeded)
+	require.NotNil(t, commit)
 
-		require.NotEmpty(t, obj.UID, obj.Key)
-		require.NotEmpty(t, obj.ResourceVersion, obj.Key)
-		identities[obj.Key] = obj.UID + "/" + obj.ResourceVersion
+	placeholder, err := backend.get(ctx, namespace, key)
+	require.NoError(t, err)
+	stub, err := decodeStoredObject(placeholder)
+	require.NoError(t, err)
+	require.True(t, stub.Info.Status.IsPending())
+	require.Equal(t, multipartManifest, stub.Manifest)
+
+	if _, err := exec.LookPath("helm"); err == nil {
+		cmd := exec.CommandContext(ctx, "helm", "get", "manifest", order, "--revision", "1")
+
+		cmd.Env = append(os.Environ(), "HELM_DRIVER="+string(kind), "HELM_NAMESPACE="+namespace, "KUBECONFIG="+kubeconfig)
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		require.Contains(t, string(output), multipartManifest)
 	}
 
-	return identities
-}
+	err = storage.FinalizeUninstall(ctx, rel.Name)
+	if order == "commit-first" {
+		require.True(t, apierrors.IsConflict(err), "%v", err)
+		got, err := getTestRelease(ctx, storage, rel.Name, 1)
+		require.NoError(t, err)
+		require.Equal(t, rel.Config, got.Config())
 
-func assertNoMultipartGeneration(t *testing.T, obj *storedObject) {
-	t.Helper()
-
-	assert.NotContains(t, obj.Labels, "werf.io/nelm-storage-generation", obj.Key)
-
-	if obj.Labels[multipartRoleLabel] != multipartHeadRole {
 		return
 	}
 
-	rel, err := decodeStoredObject(obj)
 	require.NoError(t, err)
 
-	var index struct {
-		Groups map[string]map[string]json.RawMessage `json:"groups"`
+	if order == "after-cleanup" {
+		require.Contains(t, []int{http.StatusConflict, http.StatusNotFound}, commit())
 	}
-	require.NoError(t, json.Unmarshal([]byte(rel.Chart.Metadata.Annotations[multipartGroupsAnnotation]), &index))
-	require.NotEmpty(t, index.Groups)
 
-	for group, descriptor := range index.Groups {
-		assert.NotContains(t, descriptor, "generation", group)
-	}
+	_, err = getTestRelease(ctx, storage, rel.Name, 1)
+	require.ErrorIs(t, err, ErrReleaseNotFound)
+	objects, err := backend.multipartMetadata(ctx, namespace, rel.Name, 1)
+	require.NoError(t, err)
+	require.Empty(t, objects)
+}
+
+func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespace string) {
+	t.Helper()
+	ctx := t.Context()
+	storage := newReleaseStorage(namespace, backend, 0)
+	rel := multipartTestRelease(t, 1)
+	rel.Name, rel.Namespace = "quota-promotion", namespace
+	payload := rel.Config["large"].(string)
+	rel.Config["large"] = payload[:900000]
+	require.NoError(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rel)))
+	state := revisionStateFromRelease(rel)
+	state.Description = payload[900000:1150000]
+	objects, err := backend.metadataClient.Resource(backend.gvr()).Namespace(namespace).List(ctx, metav1.ListOptions{})
+	require.NoError(t, err)
+
+	quotas := backend.client.CoreV1().ResourceQuotas(namespace)
+	key := corev1.ResourceName("count/" + backend.gvr().Resource)
+	quota, err := quotas.Create(ctx, &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "promotion-"},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{key: *resource.NewQuantity(int64(len(objects.Items)+1), resource.DecimalSI)}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		current, err := quotas.Get(ctx, quota.Name, metav1.GetOptions{})
+		require.NoError(c, err)
+		assert.Contains(c, current.Status.Hard, key)
+	}, 30*time.Second, 200*time.Millisecond)
+
+	err = updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), state, updateRevisionStateOptions{})
+	require.True(t, apierrors.IsForbidden(err), "%v", err)
+	before, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{})
+	require.NoError(t, err)
+	require.False(t, before.Multipart)
+	require.NoError(t, quotas.Delete(ctx, quota.Name, metav1.DeleteOptions{}))
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		err := updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), state, updateRevisionStateOptions{})
+		assert.NoError(c, err)
+	}, 15*time.Second, 200*time.Millisecond)
+
+	after, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
+	require.NoError(t, err)
+	require.True(t, after.Multipart)
+	require.Equal(t, rel.Config, after.Config)
+	require.Equal(t, state.Description, after.State.Description)
+}
+
+func editTestMultipartReleaseFile(t *testing.T, body map[string]any, edit func(file map[string]any)) {
+	t.Helper()
+
+	file := multipartTestReleaseFile(t, body)
+	edit(file)
+
+	data, err := json.Marshal(file)
+	require.NoError(t, err)
+
+	multipartTestReleaseFileEntry(t, body)["data"] = base64.StdEncoding.EncodeToString(data)
 }
 
 func multipartTestRelease(t *testing.T, version int) *helmrelease.Release {
@@ -273,6 +481,50 @@ func newTestReleaseAccessor(t *testing.T, name string, version int, status helmr
 	require.NoError(t, err)
 
 	return acc
+}
+
+func assertNoMultipartGeneration(t *testing.T, obj *storedObject) {
+	t.Helper()
+
+	assert.NotContains(t, obj.Labels, "werf.io/nelm-storage-generation", obj.Key)
+
+	if obj.Labels[multipartRoleLabel] != multipartHeadRole {
+		return
+	}
+
+	rel, err := decodeStoredObject(obj)
+	require.NoError(t, err)
+
+	var index struct {
+		Groups map[string]map[string]json.RawMessage `json:"groups"`
+	}
+	require.NoError(t, json.Unmarshal(multipartTestReleaseFileData(t, rel), &index))
+	require.NotEmpty(t, index.Groups)
+
+	for group, descriptor := range index.Groups {
+		assert.NotContains(t, descriptor, "generation", group)
+	}
+}
+
+func coldHistoryRevisions(t *testing.T, storage *ReleaseStorage, name string) []Revision {
+	t.Helper()
+
+	history, err := BuildHistory(t.Context(), name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	require.NoError(t, err)
+
+	return historyRevisions(t, history)
+}
+
+func multipartTestReleaseFile(t *testing.T, body map[string]any) map[string]any {
+	t.Helper()
+
+	data, err := base64.StdEncoding.DecodeString(multipartTestReleaseFileEntry(t, body)["data"].(string))
+	require.NoError(t, err)
+
+	var file map[string]any
+	require.NoError(t, json.Unmarshal(data, &file))
+
+	return file
 }
 
 func newMemoryReleaseStorage(t *testing.T, rels ...*helmrelease.Release) *ReleaseStorage {
@@ -305,6 +557,22 @@ func putTestKubeRelease(t *testing.T, s *testKubeStorage, rls *helmrelease.Relea
 	putTestKubeObject(t, s, newTestStoredObject(t, rls))
 }
 
+func rewriteTestHeadBody(t *testing.T, s *testKubeStorage, name string, rewrite func(map[string]any)) {
+	t.Helper()
+
+	head, err := s.backend.get(t.Context(), testNamespace, storageKey(name, 1))
+	require.NoError(t, err)
+
+	editTestHeadBody(t, head, rewrite)
+	require.NoError(t, s.backend.update(t.Context(), head))
+}
+
+func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage *ReleaseStorage, rel helmrel.Accessor) error {
+	t.Helper()
+
+	return updateTestRevisionState(ctx, t, storage, NewRevisionFromAccessor(rel), RevisionState{}, updateRevisionStateOptions{Release: rel})
+}
+
 func countActions(actions []k8stesting.Action, verb string) int {
 	var count int
 	for _, action := range actions {
@@ -314,6 +582,45 @@ func countActions(actions []k8stesting.Action, verb string) int {
 	}
 
 	return count
+}
+
+func createTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStorage, rel helmrel.Accessor) error {
+	t.Helper()
+
+	history, err := BuildHistory(ctx, rel.Name(), storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	require.NoError(t, err)
+
+	if err := storage.createRevision(ctx, rel, &history.snapshot); err != nil {
+		return fmt.Errorf("create test revision: %w", err)
+	}
+
+	return nil
+}
+
+func deleteTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStorage, name string, version int) error {
+	t.Helper()
+
+	history, err := BuildHistory(ctx, name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	require.NoError(t, err)
+
+	if err := storage.removeRevision(ctx, name, version, &history.snapshot); err != nil {
+		return fmt.Errorf("delete test revision: %w", err)
+	}
+
+	return nil
+}
+
+func editTestHeadBody(t *testing.T, head *storedObject, rewrite func(map[string]any)) {
+	t.Helper()
+
+	var body map[string]any
+	require.NoError(t, decodeReleaseBody(head.Body, &body))
+	rewrite(body)
+
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+
+	head.Body = []byte(base64.StdEncoding.EncodeToString(raw))
 }
 
 func encodeHelmRelease(t *testing.T, rls *helmrelease.Release) []byte {
@@ -332,6 +639,42 @@ func encodeHelmRelease(t *testing.T, rls *helmrelease.Release) []byte {
 	require.NoError(t, writer.Close())
 
 	return []byte(base64.StdEncoding.EncodeToString(buf.Bytes()))
+}
+
+func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, version int) (helmrel.Accessor, error) {
+	data, err := storage.LoadRevision(ctx, Revision{Name: name, Namespace: storage.namespace, Version: version}, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	if err != nil {
+		return nil, fmt.Errorf("load test release %q revision %d: %w", name, version, err)
+	}
+
+	return FullRevisionAccessor(ctx, data)
+}
+
+func historyRevisions(t *testing.T, history *History) []Revision {
+	t.Helper()
+
+	revisions, err := history.Revisions(t.Context())
+	require.NoError(t, err)
+
+	return revisions
+}
+
+func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, bool, error) {
+	data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	if err != nil {
+		return nil, false, fmt.Errorf("load latest test revision: %w", err)
+	}
+
+	if !found {
+		return nil, false, nil
+	}
+
+	rel, err := FullRevisionAccessor(ctx, data)
+	if err != nil {
+		return rel, false, fmt.Errorf("assemble latest test release: %w", err)
+	}
+
+	return rel, true, nil
 }
 
 func listTestKubeSecrets(t *testing.T, s *testKubeStorage, namespace string) []corev1.Secret {
@@ -370,6 +713,66 @@ func multipartTestAccessor(t *testing.T, rls *helmrelease.Release) helmrel.Acces
 	require.NoError(t, err)
 
 	return accessor
+}
+
+func multipartTestPartIdentities(ctx context.Context, t *testing.T, backend *kubeStorageBackend, name string, version int) map[string]string {
+	t.Helper()
+
+	objects, err := backend.multipartMetadata(ctx, testNamespace, name, version)
+	require.NoError(t, err)
+
+	identities := map[string]string{}
+	for _, obj := range objects {
+		if obj.Labels[multipartRoleLabel] != "part" {
+			continue
+		}
+
+		require.NotEmpty(t, obj.UID, obj.Key)
+		require.NotEmpty(t, obj.ResourceVersion, obj.Key)
+		identities[obj.Key] = obj.UID + "/" + obj.ResourceVersion
+	}
+
+	return identities
+}
+
+func multipartTestReleaseFileData(t *testing.T, rls *helmrelease.Release) []byte {
+	t.Helper()
+
+	require.NotNil(t, rls.Chart)
+
+	files := lo.Filter(rls.Chart.Files, func(file *chartcommon.File, _ int) bool { return file != nil && file.Name == ".nelm/release.json" })
+	require.Len(t, files, 1)
+
+	return files[0].Data
+}
+
+func multipartTestReleaseFileEntry(t *testing.T, body map[string]any) map[string]any {
+	t.Helper()
+
+	chart, ok := body["chart"].(map[string]any)
+	require.True(t, ok, "release body has a chart")
+
+	files, _ := chart["files"].([]any)
+	entries := lo.Filter(files, func(file any, _ int) bool {
+		entry, ok := file.(map[string]any)
+
+		return ok && entry["name"] == ".nelm/release.json"
+	})
+	require.Len(t, entries, 1)
+
+	return entries[0].(map[string]any)
+}
+
+func newTestHistoryOfRevisions(name string, revisions []Revision) *History {
+	history := &History{releaseName: name, storage: newReleaseStorage(testNamespace, newMemoryStorageBackend(), 0)}
+	history.snapshot = historyMetadata{name: name, entries: make([]*historyEntry, 0, len(revisions))}
+
+	for _, revision := range revisions {
+		entry := history.snapshot.ensureEntry(revision.Version)
+		entry.revision, entry.visible = revision, true
+	}
+
+	return history
 }
 
 func newTestMetadataPage(next string, objectLabels ...map[string]string) *metav1.PartialObjectMetadataList {
@@ -541,40 +944,6 @@ func newTestStoredObject(t *testing.T, rls *helmrelease.Release) *storedObject {
 	return obj
 }
 
-func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*storedObject) *pagedMetadataClient {
-	t.Helper()
-
-	objects, err := s.backend.multipartMetadata(context.Background(), testNamespace, heads[0].Labels[storageLabelName], 0)
-	require.NoError(t, err)
-
-	objects = append(objects, heads...)
-	sort.Slice(objects, func(i, j int) bool {
-		left := lo.Must(strconv.Atoi(objects[i].Labels[storageLabelVersion]))
-
-		right := lo.Must(strconv.Atoi(objects[j].Labels[storageLabelVersion]))
-		if left != right {
-			return left < right
-		}
-
-		return objects[i].Key < objects[j].Key
-	})
-
-	items := lo.Map(objects, func(obj *storedObject, _ int) metav1.PartialObjectMetadata {
-		return metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
-			Name: obj.Key, Namespace: obj.Namespace, UID: types.UID(obj.UID), ResourceVersion: obj.ResourceVersion, Labels: maps.Clone(obj.Labels), Annotations: maps.Clone(obj.Annotations),
-		}}
-	})
-
-	middle := len(items) / 2
-	metadataClient := &pagedMetadataClient{ResourceInterface: s.metadataClient.Resource(s.backend.gvr()).Namespace(testNamespace), pages: map[string]*metav1.PartialObjectMetadataList{
-		"":     {ListMeta: metav1.ListMeta{Continue: "next"}, Items: items[:middle]},
-		"next": {Items: items[middle:]},
-	}}
-	s.backend.metadataClient = metadataClient
-
-	return metadataClient
-}
-
 func paginateTestKubeBodies(t *testing.T, s *testKubeStorage, first, second []*storedObject) {
 	t.Helper()
 
@@ -607,6 +976,40 @@ func paginateTestKubeBodies(t *testing.T, s *testKubeStorage, first, second []*s
 
 		return true, list, nil
 	})
+}
+
+func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*storedObject) *pagedMetadataClient {
+	t.Helper()
+
+	objects, err := s.backend.multipartMetadata(context.Background(), testNamespace, heads[0].Labels[storageLabelName], 0)
+	require.NoError(t, err)
+
+	objects = append(objects, heads...)
+	sort.Slice(objects, func(i, j int) bool {
+		left := lo.Must(strconv.Atoi(objects[i].Labels[storageLabelVersion]))
+
+		right := lo.Must(strconv.Atoi(objects[j].Labels[storageLabelVersion]))
+		if left != right {
+			return left < right
+		}
+
+		return objects[i].Key < objects[j].Key
+	})
+
+	items := lo.Map(objects, func(obj *storedObject, _ int) metav1.PartialObjectMetadata {
+		return metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
+			Name: obj.Key, Namespace: obj.Namespace, UID: types.UID(obj.UID), ResourceVersion: obj.ResourceVersion, Labels: maps.Clone(obj.Labels), Annotations: maps.Clone(obj.Annotations),
+		}}
+	})
+
+	middle := len(items) / 2
+	metadataClient := &pagedMetadataClient{ResourceInterface: s.metadataClient.Resource(s.backend.gvr()).Namespace(testNamespace), pages: map[string]*metav1.PartialObjectMetadataList{
+		"":     {ListMeta: metav1.ListMeta{Continue: "next"}, Items: items[:middle]},
+		"next": {Items: items[middle:]},
+	}}
+	s.backend.metadataClient = metadataClient
+
+	return metadataClient
 }
 
 func putTestCopiedMultipartHead(t *testing.T, s *testKubeStorage, name string, source, target int) {
@@ -729,97 +1132,6 @@ func testLatestBodySelectors(t *testing.T, create func(*storedObject), list func
 	})
 }
 
-type instrumentedBackend struct {
-	storageBackend
-
-	deleteErr    error
-	listErr      error
-	lists        int
-	writeCtxErrs []error
-	// writeErr is returned after the write is applied, like a lost response.
-	writeErr error
-}
-
-func (b *instrumentedBackend) create(ctx context.Context, obj *storedObject) error {
-	b.writeCtxErrs = append(b.writeCtxErrs, ctx.Err())
-
-	if err := b.storageBackend.create(ctx, obj); err != nil {
-		return fmt.Errorf("create test storage object: %w", err)
-	}
-
-	return b.writeErr
-}
-
-func (b *instrumentedBackend) delete(ctx context.Context, namespace, key string) error {
-	if b.deleteErr != nil {
-		return b.deleteErr
-	}
-
-	if err := b.storageBackend.delete(ctx, namespace, key); err != nil {
-		return fmt.Errorf("delete test storage object: %w", err)
-	}
-
-	return b.writeErr
-}
-
-func (b *instrumentedBackend) listMetadata(ctx context.Context, namespace, name string, withAnnotations bool) ([]*storedObject, error) {
-	b.lists++
-
-	if b.listErr != nil {
-		return nil, b.listErr
-	}
-
-	return b.storageBackend.listMetadata(ctx, namespace, name, withAnnotations)
-}
-
-func (b *instrumentedBackend) update(ctx context.Context, obj *storedObject) error {
-	b.writeCtxErrs = append(b.writeCtxErrs, ctx.Err())
-
-	if err := b.storageBackend.update(ctx, obj); err != nil {
-		return fmt.Errorf("update test storage object: %w", err)
-	}
-
-	return b.writeErr
-}
-
-func newTestHistoryOfRevisions(name string, revisions []Revision) *History {
-	history := &History{releaseName: name, storage: newReleaseStorage(testNamespace, newMemoryStorageBackend(), 0)}
-	history.snapshot = historyMetadata{name: name, entries: make([]*historyEntry, 0, len(revisions))}
-
-	for _, revision := range revisions {
-		entry := history.snapshot.ensureEntry(revision.Version)
-		entry.revision, entry.visible = revision, true
-	}
-
-	return history
-}
-
-func createTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStorage, rel helmrel.Accessor) error {
-	t.Helper()
-
-	history, err := BuildHistory(ctx, rel.Name(), storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-	require.NoError(t, err)
-
-	if err := storage.createRevision(ctx, rel, &history.snapshot); err != nil {
-		return fmt.Errorf("create test revision: %w", err)
-	}
-
-	return nil
-}
-
-func deleteTestRevision(ctx context.Context, t *testing.T, storage *ReleaseStorage, name string, version int) error {
-	t.Helper()
-
-	history, err := BuildHistory(ctx, name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-	require.NoError(t, err)
-
-	if err := storage.removeRevision(ctx, name, version, &history.snapshot); err != nil {
-		return fmt.Errorf("delete test revision: %w", err)
-	}
-
-	return nil
-}
-
 func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state RevisionState, opts updateRevisionStateOptions) error {
 	t.Helper()
 
@@ -833,39 +1145,6 @@ func updateTestRevisionState(ctx context.Context, t *testing.T, storage *Release
 	return nil
 }
 
-func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, version int) (helmrel.Accessor, error) {
-	data, err := storage.LoadRevision(ctx, Revision{Name: name, Namespace: storage.namespace, Version: version}, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
-	if err != nil {
-		return nil, fmt.Errorf("load test release %q revision %d: %w", name, version, err)
-	}
-
-	return FullRevisionAccessor(ctx, data)
-}
-
-func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, bool, error) {
-	data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
-	if err != nil {
-		return nil, false, fmt.Errorf("load latest test revision: %w", err)
-	}
-
-	if !found {
-		return nil, false, nil
-	}
-
-	rel, err := FullRevisionAccessor(ctx, data)
-	if err != nil {
-		return rel, false, fmt.Errorf("assemble latest test release: %w", err)
-	}
-
-	return rel, true, nil
-}
-
-func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage *ReleaseStorage, rel helmrel.Accessor) error {
-	t.Helper()
-
-	return updateTestRevisionState(ctx, t, storage, NewRevisionFromAccessor(rel), RevisionState{}, updateRevisionStateOptions{Release: rel})
-}
-
 func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *ReleaseStorage, rls *helmrelease.Release) error {
 	t.Helper()
 
@@ -873,224 +1152,4 @@ func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *Releas
 	require.NoError(t, err)
 
 	return storage.updateOrdinaryRelease(ctx, rls, obj, nil, nil)
-}
-
-type multipartCountingTransport struct {
-	next     http.RoundTripper
-	requests *atomic.Int64
-}
-
-func (t *multipartCountingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	t.requests.Add(1)
-
-	response, err := t.next.RoundTrip(request)
-	if err != nil {
-		return nil, fmt.Errorf("perform API request: %w", err)
-	}
-
-	return response, nil
-}
-
-type multipartMeasurement struct {
-	Sample              int           `json:"sample"`
-	Backend             string        `json:"backend"`
-	Corpus              string        `json:"corpus"`
-	StoredBytes         int           `json:"storedBytes"`
-	Objects             int           `json:"objects"`
-	WriteRequests       int64         `json:"writeRequests"`
-	FullReadRequests    int64         `json:"fullReadRequests"`
-	PartialReadRequests int64         `json:"partialReadRequests"`
-	StateWriteRequests  int64         `json:"stateWriteRequests"`
-	WriteDuration       time.Duration `json:"writeDurationNs"`
-	FullReadDuration    time.Duration `json:"fullReadDurationNs"`
-	PartialReadDuration time.Duration `json:"partialReadDurationNs"`
-	StateWriteDuration  time.Duration `json:"stateWriteDurationNs"`
-	DeleteRequests      int64         `json:"deleteRequests"`
-	DeleteDuration      time.Duration `json:"deleteDurationNs"`
-	QPS                 int           `json:"qps"`
-	Burst               int           `json:"burst"`
-}
-
-var (
-	_ storageBackend    = (*instrumentedBackend)(nil)
-	_ http.RoundTripper = (*multipartCountingTransport)(nil)
-)
-
-type multipartTestTransport func(*http.Request) (*http.Response, error)
-
-func (f multipartTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
-
-func testMultipartCommitOrder(t *testing.T, config *rest.Config, kubeconfig, namespace string, backend *kubeStorageBackend, order string) {
-	t.Helper()
-	ctx := t.Context()
-	kind, metaClient := backend.kind, backend.metadataClient
-	rel := multipartTestRelease(t, 1)
-	rel.Name, rel.Namespace = order, namespace
-	key := storageKey(rel.Name, 1)
-
-	var commit func() int
-
-	injected := rest.CopyConfig(config)
-	injected.Wrap(func(next http.RoundTripper) http.RoundTripper {
-		return multipartTestTransport(func(req *http.Request) (*http.Response, error) {
-			if path.Base(req.URL.Path) == key && req.Method == http.MethodPut && commit == nil {
-				body, err := io.ReadAll(req.Body)
-				require.NoError(t, err)
-				require.NoError(t, req.Body.Close())
-
-				commit = func() int {
-					delayed := req.Clone(ctx)
-					delayed.Body = io.NopCloser(bytes.NewReader(body))
-					response, err := next.RoundTrip(delayed)
-					require.NoError(t, err)
-					require.NoError(t, response.Body.Close())
-
-					return response.StatusCode
-				}
-
-				return nil, context.DeadlineExceeded
-			}
-
-			if order == "commit-first" && path.Base(req.URL.Path) == key && req.Method == http.MethodDelete {
-				require.Equal(t, http.StatusOK, commit())
-			}
-
-			response, err := next.RoundTrip(req)
-			if err == nil && order == "during-cleanup" && path.Base(req.URL.Path) == key && req.Method == http.MethodDelete {
-				require.Contains(t, []int{http.StatusConflict, http.StatusNotFound}, commit())
-			}
-
-			if err != nil {
-				return nil, fmt.Errorf("submit Kubernetes request: %w", err)
-			}
-
-			return response, nil
-		})
-	})
-	clientWithDelay, err := kubernetes.NewForConfig(injected)
-	require.NoError(t, err)
-
-	storage := newReleaseStorage(namespace, newKubeStorageBackend(kind, clientWithDelay, metaClient), 0)
-	require.ErrorIs(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rel)), context.DeadlineExceeded)
-	require.NotNil(t, commit)
-
-	placeholder, err := backend.get(ctx, namespace, key)
-	require.NoError(t, err)
-	stub, err := decodeStoredObject(placeholder)
-	require.NoError(t, err)
-	require.True(t, stub.Info.Status.IsPending())
-	require.Equal(t, multipartManifest, stub.Manifest)
-
-	if _, err := exec.LookPath("helm"); err == nil {
-		cmd := exec.CommandContext(ctx, "helm", "get", "manifest", order, "--revision", "1")
-
-		cmd.Env = append(os.Environ(), "HELM_DRIVER="+string(kind), "HELM_NAMESPACE="+namespace, "KUBECONFIG="+kubeconfig)
-		output, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%s", output)
-		require.Contains(t, string(output), multipartManifest)
-	}
-
-	err = storage.FinalizeUninstall(ctx, rel.Name)
-	if order == "commit-first" {
-		require.True(t, apierrors.IsConflict(err), "%v", err)
-		got, err := getTestRelease(ctx, storage, rel.Name, 1)
-		require.NoError(t, err)
-		require.Equal(t, rel.Config, got.Config())
-
-		return
-	}
-
-	require.NoError(t, err)
-
-	if order == "after-cleanup" {
-		require.Contains(t, []int{http.StatusConflict, http.StatusNotFound}, commit())
-	}
-
-	_, err = getTestRelease(ctx, storage, rel.Name, 1)
-	require.ErrorIs(t, err, ErrReleaseNotFound)
-	objects, err := backend.multipartMetadata(ctx, namespace, rel.Name, 1)
-	require.NoError(t, err)
-	require.Empty(t, objects)
-}
-
-func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespace string) {
-	t.Helper()
-	ctx := t.Context()
-	storage := newReleaseStorage(namespace, backend, 0)
-	rel := multipartTestRelease(t, 1)
-	rel.Name, rel.Namespace = "quota-promotion", namespace
-	payload := rel.Config["large"].(string)
-	rel.Config["large"] = payload[:900000]
-	require.NoError(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rel)))
-	state := revisionStateFromRelease(rel)
-	state.Description = payload[900000:1150000]
-	objects, err := backend.metadataClient.Resource(backend.gvr()).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	require.NoError(t, err)
-
-	quotas := backend.client.CoreV1().ResourceQuotas(namespace)
-	key := corev1.ResourceName("count/" + backend.gvr().Resource)
-	quota, err := quotas.Create(ctx, &corev1.ResourceQuota{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: "promotion-"},
-		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{key: *resource.NewQuantity(int64(len(objects.Items)+1), resource.DecimalSI)}},
-	}, metav1.CreateOptions{})
-	require.NoError(t, err)
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		current, err := quotas.Get(ctx, quota.Name, metav1.GetOptions{})
-		require.NoError(c, err)
-		assert.Contains(c, current.Status.Hard, key)
-	}, 30*time.Second, 200*time.Millisecond)
-
-	err = updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), state, updateRevisionStateOptions{})
-	require.True(t, apierrors.IsForbidden(err), "%v", err)
-	before, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{})
-	require.NoError(t, err)
-	require.False(t, before.Multipart)
-	require.NoError(t, quotas.Delete(ctx, quota.Name, metav1.DeleteOptions{}))
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		err := updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), state, updateRevisionStateOptions{})
-		assert.NoError(c, err)
-	}, 15*time.Second, 200*time.Millisecond)
-
-	after, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
-	require.NoError(t, err)
-	require.True(t, after.Multipart)
-	require.Equal(t, rel.Config, after.Config)
-	require.Equal(t, state.Description, after.State.Description)
-}
-
-func coldHistoryRevisions(t *testing.T, storage *ReleaseStorage, name string) []Revision {
-	t.Helper()
-
-	history, err := BuildHistory(t.Context(), name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-	require.NoError(t, err)
-
-	return historyRevisions(t, history)
-}
-
-func historyRevisions(t *testing.T, history *History) []Revision {
-	t.Helper()
-
-	revisions, err := history.Revisions(t.Context())
-	require.NoError(t, err)
-
-	return revisions
-}
-
-func rewriteTestHeadBody(t *testing.T, s *testKubeStorage, name string, rewrite func(map[string]any)) {
-	t.Helper()
-
-	head, err := s.backend.get(t.Context(), testNamespace, storageKey(name, 1))
-	require.NoError(t, err)
-
-	var body map[string]any
-	require.NoError(t, decodeReleaseBody(head.Body, &body))
-	rewrite(body)
-
-	raw, err := json.Marshal(body)
-	require.NoError(t, err)
-
-	head.Body = []byte(base64.StdEncoding.EncodeToString(raw))
-	require.NoError(t, s.backend.update(t.Context(), head))
 }

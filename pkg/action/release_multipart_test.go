@@ -289,19 +289,28 @@ func TestMultipartRevisionStoresOnlyHelmHeadAndParts(t *testing.T) {
 
 		body := decodeMultipartTestHead(t, head)
 		assert.NotEqual(t, manifest, body["manifest"], "the head carries a diagnostic manifest instead of the payload")
-		annotations := body["chart"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
-		assert.NotEqual(t, "Install complete", body["info"].(map[string]any)["description"], "Helm sees the diagnostic description")
-		assert.Equal(t, "Install complete", annotations["werf.io/release-description"])
+		chart := body["chart"].(map[string]any)
+		assert.NotContains(t, chart["metadata"], "annotations", "Nelm metadata lives in the release file")
+		assert.Equal(t, "This release uses Nelm multipart storage. Manage it with Nelm.", body["info"].(map[string]any)["description"], "Helm sees the diagnostic description")
 
-		var origin struct {
-			Name      string `json:"name"`
-			Namespace string `json:"namespace"`
-			Revision  int    `json:"revision"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(annotations["werf.io/release-origin"].(string)), &origin))
-		assert.Equal(t, name, origin.Name)
-		assert.Equal(t, ns, origin.Namespace)
-		assert.Equal(t, 1, origin.Revision)
+		files := chart["files"].([]any)
+		require.Len(t, files, 1)
+		assert.Equal(t, ".nelm/release.json", files[0].(map[string]any)["name"])
+		data, err := base64.StdEncoding.DecodeString(files[0].(map[string]any)["data"].(string))
+		require.NoError(t, err)
+
+		var file map[string]any
+
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		require.NoError(t, decoder.Decode(&file))
+		assert.ElementsMatch(t, []string{"formatVersion", "name", "namespace", "revision", "groups", "description"}, slices.Collect(maps.Keys(file)))
+		assert.Equal(t, "v1", file["formatVersion"])
+		assert.Equal(t, name, file["name"])
+		assert.Equal(t, ns, file["namespace"])
+		assert.Equal(t, json.Number("1"), file["revision"])
+		assert.Equal(t, "Install complete", file["description"])
+		assert.ElementsMatch(t, []string{"archive", "config", "defaults", "resources"}, slices.Collect(maps.Keys(file["groups"].(map[string]any))))
 
 		groups := map[string]bool{}
 		for key, cm := range s.configMaps {
