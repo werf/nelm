@@ -764,3 +764,69 @@ func TestLimitedRevisionSummariesDuringPrune(t *testing.T) {
 		}
 	}
 }
+
+func TestLimitedRevisionSummariesDetectChangedBody(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, change := range []string{"none", "uid", "resourceVersion"} {
+			t.Run(fmt.Sprintf("%s/%s", kind, change), func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				changed := multipartTestRelease(t, 2)
+				changed.Info.Status = helmreleasecommon.StatusFailed
+				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, changed.Name, 1, helmreleasecommon.StatusDeployed)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, changed)))
+				head, _, err := s.backend.readMultipartState(ctx, revisionFromRelease(changed))
+				require.NoError(t, err)
+
+				gvr := s.backend.gvr()
+				s.client.PrependReactor("list", gvr.Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if change == "none" || !action.(k8stesting.ListAction).GetListRestrictions().Labels.Matches(labels.Set(head.Labels)) {
+						return false, nil, nil
+					}
+
+					tracked, err := s.client.Tracker().Get(gvr, changed.Namespace, head.Key)
+					require.NoError(t, err)
+
+					meta := tracked.(metav1.Object)
+					if change == "uid" {
+						meta.SetUID("replacement")
+					} else {
+						meta.SetResourceVersion("changed")
+					}
+
+					require.NoError(t, s.client.Tracker().Update(gvr, tracked, changed.Namespace))
+
+					return false, nil, nil
+				})
+				s.client.ClearActions()
+				s.metadataClient.ClearActions()
+
+				rows, err := s.storage.ListRevisionSummaries(ctx, changed.Name, ListRevisionSummariesOptions{Limit: 2})
+				require.NoError(t, err)
+				assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "list"))
+				assert.Equal(t, 1, countActions(s.client.Actions(), "list"))
+				assert.Zero(t, countActions(s.client.Actions(), "get"))
+				assert.Zero(t, countActions(s.metadataClient.Actions(), "get"))
+
+				require.Len(t, rows, 2)
+				rows = lo.Filter(rows, func(row RevisionSummary, _ int) bool { return row.Revision.Version == 2 })
+				require.Len(t, rows, 1)
+				assert.Equal(t, changed.Name, rows[0].Revision.Name)
+				assert.Equal(t, changed.Namespace, rows[0].Revision.Namespace)
+				assert.Equal(t, helmreleasecommon.StatusFailed.String(), rows[0].Revision.Status)
+				assert.True(t, rows[0].Revision.Multipart)
+
+				if change == "none" {
+					require.NoError(t, rows[0].DecodeErr)
+					require.NotNil(t, rows[0].Summary)
+
+					return
+				}
+
+				require.ErrorContains(t, rows[0].DecodeErr, "changed since its metadata was read")
+				require.ErrorContains(t, rows[0].DecodeErr, head.Key)
+				assert.Nil(t, rows[0].Summary)
+			})
+		}
+	}
+}

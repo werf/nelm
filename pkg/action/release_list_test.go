@@ -223,12 +223,12 @@ func TestBuildReleaseListResultMetadataAnnotationsOnlyForLibrary(t *testing.T) {
 	}
 }
 
-func TestBuildReleaseListResultProjectsAndSorts(t *testing.T) {
+func TestBuildReleaseListResultProjectsStorageSummaries(t *testing.T) {
 	ctx := context.Background()
 	storage := &latestReleaseListStorager{latestSummaries: []release.RevisionSummary{
-		newLatestRevisionSummary("z", "same", 3),
-		newLatestRevisionSummary("a", "same", 10),
 		newLatestRevisionSummary("a", "other", 1),
+		newLatestRevisionSummary("a", "same", 10),
+		newLatestRevisionSummary("z", "same", 3),
 	}}
 
 	result, err := buildReleaseListResult(ctx, storage, "packageChecksum")

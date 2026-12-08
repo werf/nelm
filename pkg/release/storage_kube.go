@@ -260,12 +260,29 @@ func (b *kubeStorageBackend) listMetadataPages(ctx context.Context, namespace, s
 }
 
 func (b *kubeStorageBackend) listWithBodies(ctx context.Context, namespace, releaseName string, versions []int, fn func(obj *storedObject) error) error {
-	selector, err := kubeStorageSelector(storageOwner, releaseName, versions)
-	if err != nil {
-		return fmt.Errorf("build release body selector: %w", err)
+	var (
+		selector string
+		err      error
+	)
+	if versions == nil {
+		selector, err = headListSelector(releaseName)
+	} else {
+		selector, err = kubeStorageSelector(storageOwner, releaseName, versions)
 	}
 
-	return b.listBodies(ctx, namespace, selector, fn)
+	if err != nil {
+		return fmt.Errorf("build selector for revision summaries: %w", err)
+	}
+
+	if err := b.listBodies(ctx, namespace, selector, fn); err != nil {
+		if versions == nil {
+			return fmt.Errorf("list Helm heads for revision summaries: %w", err)
+		}
+
+		return fmt.Errorf("list bodies for selected revisions: %w", err)
+	}
+
+	return nil
 }
 
 func (b *kubeStorageBackend) scanLatestCandidates(ctx context.Context, namespace string, selector labels.Selector, withBodies, withAnnotations bool, fn func(obj *storedObject) error) error {

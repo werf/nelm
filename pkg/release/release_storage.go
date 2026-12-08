@@ -145,10 +145,6 @@ func newReleaseStorage(namespace string, backend storageBackend, historyLimit in
 }
 
 func (s *ReleaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Revision, error) {
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		return s.latestKubeRevisions(ctx, backend, opts)
-	}
-
 	selector, err := labels.Parse(opts.LabelSelector)
 	if err != nil {
 		return nil, fmt.Errorf("parse release label selector: %w", err)
@@ -156,15 +152,9 @@ func (s *ReleaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisio
 
 	latest := map[string]Revision{}
 	if err := s.backend.scanLatestCandidates(ctx, s.namespace, selector, false, !opts.SkipAnnotations, func(obj *storedObject) error {
-		revision, ok, err := revisionFromStoredObject(obj)
-		if err != nil {
-			log.Default.Error(ctx, "Skipped storage object: %s", err)
-
-			return nil
-		}
-
-		if !ok {
-			return nil
+		revision, ok, err := s.listedRevision(ctx, obj)
+		if err != nil || !ok {
+			return err
 		}
 
 		id := revision.Namespace + "/" + revision.Name
@@ -193,10 +183,6 @@ func (s *ReleaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisio
 }
 
 func (s *ReleaseStorage) ListLatestSummaries(ctx context.Context, opts ListLatestSummariesOptions) ([]RevisionSummary, error) {
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		return backend.listLatestSummaries(ctx, s.namespace, opts)
-	}
-
 	selector, err := labels.Parse(opts.LabelSelector)
 	if err != nil {
 		return nil, fmt.Errorf("parse release label selector: %w", err)
@@ -215,25 +201,16 @@ func (s *ReleaseStorage) ListLatestSummaries(ctx context.Context, opts ListLates
 			return
 		}
 
-		summary, decodeErr := decodeStoredSummary(candidate)
-		latest[candidateRevision.Namespace+"/"+candidateRevision.Name] = RevisionSummary{
-			DecodeErr: decodeErr,
-			Revision:  candidateRevision,
-			Summary:   summary,
-		}
+		id := candidateRevision.Namespace + "/" + candidateRevision.Name
+		latest[id] = s.revisionSummary(ctx, candidateRevision, candidate)
+
 		candidate = nil
 	}
 
 	if err := s.backend.scanLatestCandidates(ctx, s.namespace, selector, true, true, func(obj *storedObject) error {
-		revision, ok, err := revisionFromStoredObject(obj)
-		if err != nil {
-			log.Default.Error(ctx, "Skipped storage object: %s", err)
-
-			return nil
-		}
-
-		if !ok {
-			return nil
+		revision, ok, err := s.listedRevision(ctx, obj)
+		if err != nil || !ok {
+			return err
 		}
 
 		id := revision.Namespace + "/" + revision.Name
@@ -280,60 +257,74 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 		return nil, errors.New("release name is required")
 	}
 
-	if backend, ok := s.backend.(*kubeStorageBackend); ok {
-		return backend.listRevisionSummaries(ctx, namespace, name, opts)
-	}
+	_, kubernetes := s.backend.(*kubeStorageBackend)
 
 	var (
 		result   []RevisionSummary
 		versions []int
+		selected map[string]summaryHead
 	)
-
 	if opts.Limit > 0 {
-		revisions, err := s.readableRevisions(ctx, namespace, name)
-		if err != nil {
+		heads, err := s.latestSummaryHeads(ctx, namespace, name, opts.Limit)
+		if err != nil || len(heads) == 0 {
 			return nil, err
 		}
 
-		if len(revisions) == 0 {
-			return nil, nil
+		result = make([]RevisionSummary, 0, len(heads))
+
+		if kubernetes {
+			selected = make(map[string]summaryHead, len(heads))
 		}
 
-		if len(revisions) > opts.Limit {
-			revisions = revisions[len(revisions)-opts.Limit:]
+		for _, head := range heads {
+			if kubernetes && head.revision.Deleting {
+				result = append(result, RevisionSummary{Revision: head.revision, DecodeErr: deletingRevisionError(head.revision)})
+				continue
+			}
+
+			if kubernetes {
+				selected[head.object.Key] = head
+			}
+
+			versions = append(versions, head.revision.Version)
 		}
 
-		versions = lo.Map(revisions, func(revision Revision, _ int) int { return revision.Version })
-		result = make([]RevisionSummary, 0, len(versions))
+		if len(versions) == 0 {
+			return result, nil
+		}
 	}
 
 	if err := s.backend.listWithBodies(ctx, namespace, name, versions, func(obj *storedObject) error {
+		if kubernetes {
+			row, ok, err := s.historySummary(ctx, obj, selected)
+			if ok {
+				result = append(result, row)
+			}
+
+			return err
+		}
+
 		revision, ok, err := revisionFromStoredObject(obj)
 		if err != nil {
 			log.Default.Error(ctx, "Skipped storage object of release %q: %s", name, err)
-
-			return nil
+		} else if ok {
+			result = append(result, s.revisionSummary(ctx, revision, obj))
 		}
-
-		if !ok {
-			return nil
-		}
-
-		summary, decodeErr := decodeStoredSummary(obj)
-		result = append(result, RevisionSummary{
-			DecodeErr: decodeErr,
-			Revision:  revision,
-			Summary:   summary,
-		})
 
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("list release objects of release %q (namespace: %q): %w", name, namespace, err)
+		if !kubernetes {
+			return nil, fmt.Errorf("list release objects of release %q (namespace: %q): %w", name, namespace, err)
+		}
+
+		if opts.Limit > 0 {
+			return nil, fmt.Errorf("read latest %d summaries for release %q: %w", opts.Limit, name, err)
+		}
+
+		return nil, fmt.Errorf("list summary candidates for release %q: %w", name, err)
 	}
 
-	sort.Slice(result, func(i, j int) bool {
-		return result[i].Revision.Version < result[j].Revision.Version
-	})
+	sort.Slice(result, func(i, j int) bool { return result[i].Revision.Version < result[j].Revision.Version })
 
 	return result, nil
 }
@@ -354,16 +345,16 @@ func (s *ReleaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 		return nil, fmt.Errorf("read revision %d head %q for summary: %w", revision.Version, key, err)
 	}
 
-	if b, ok := s.backend.(*kubeStorageBackend); ok {
-		summary, err := b.summarizeHead(ctx, obj, obj)
+	if _, ok := s.backend.(*kubeStorageBackend); ok {
+		revision, _, err = revisionFromHead(obj)
 		if err != nil {
-			return nil, fmt.Errorf("summarize release object %q: %w", key, err)
+			return nil, err
 		}
-
-		return summary.Summary, summary.DecodeErr
 	}
 
-	return decodeStoredSummary(obj)
+	row := s.revisionSummary(ctx, revision, obj)
+
+	return row.Summary, row.DecodeErr
 }
 
 func (s *ReleaseStorage) Revisions(ctx context.Context, name string) ([]Revision, error) {
@@ -569,6 +560,60 @@ func (s *ReleaseStorage) deleteRevision(ctx context.Context, name string, versio
 	return nil
 }
 
+type summaryHead struct {
+	object   *storedObject
+	revision Revision
+}
+
+func (s *ReleaseStorage) latestSummaryHeads(ctx context.Context, namespace, name string, limit int) ([]summaryHead, error) {
+	backend, kubernetes := s.backend.(*kubeStorageBackend)
+	if !kubernetes {
+		revisions, err := s.readableRevisions(ctx, namespace, name)
+		if err != nil {
+			return nil, err
+		}
+
+		return lo.Map(revisions[max(0, len(revisions)-limit):], func(r Revision, _ int) summaryHead { return summaryHead{revision: r} }), nil
+	}
+
+	objects, err := backend.listHelmHeads(ctx, namespace, name)
+	if err != nil {
+		return nil, fmt.Errorf("read latest %d summaries for release %q: list objects for release history: %w", limit, name, err)
+	}
+
+	byVersion := make(map[int]summaryHead, len(objects))
+	for _, obj := range objects {
+		revision, ok, err := revisionFromHead(obj)
+		if err != nil {
+			if multipartMarked(obj) {
+				return nil, fmt.Errorf("read latest %d summaries for release %q: read multipart revision from %q: %w", limit, name, obj.Key, err)
+			}
+
+			log.Default.Error(ctx, "Skipped storage object: %s", err)
+		} else if ok {
+			byVersion[revision.Version] = summaryHead{object: obj, revision: revision}
+		}
+	}
+
+	heads := lo.Values(byVersion)
+	sort.Slice(heads, func(i, j int) bool { return heads[i].revision.Version < heads[j].revision.Version })
+
+	return heads[max(0, len(heads)-limit):], nil
+}
+
+func (s *ReleaseStorage) listedRevision(ctx context.Context, obj *storedObject) (Revision, bool, error) {
+	if _, ok := s.backend.(*kubeStorageBackend); ok {
+		return listedHeadRevision(ctx, obj)
+	}
+
+	revision, ok, err := revisionFromStoredObject(obj)
+	if err != nil {
+		log.Default.Error(ctx, "Skipped storage object: %s", err)
+	}
+
+	return revision, ok, nil
+}
+
 func (s *ReleaseStorage) readableRevisions(ctx context.Context, namespace, name string) ([]Revision, error) {
 	objects, err := s.backend.listMetadata(ctx, namespace, name, false)
 	if err != nil {
@@ -639,6 +684,46 @@ func (s *ReleaseStorage) revisionSnapshot(ctx context.Context, name string) ([]*
 	}
 
 	return s.backend.listMetadata(ctx, namespace, name, true)
+}
+
+func (s *ReleaseStorage) revisionSummary(ctx context.Context, revision Revision, obj *storedObject) RevisionSummary {
+	backend, kubernetes := s.backend.(*kubeStorageBackend)
+	if kubernetes && obj.deleting && !revision.Deleting {
+		revision.Deleting, revision.deletingObject = true, obj.Key
+	}
+
+	if kubernetes && revision.Deleting {
+		return RevisionSummary{Revision: revision, DecodeErr: deletingRevisionError(revision)}
+	}
+
+	var body helmHeadDiagnostic
+	if err := decodeReleaseBody(obj.Body, &body); err != nil {
+		if kubernetes {
+			return RevisionSummary{Revision: revision, DecodeErr: fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, obj.Key, err)}
+		}
+
+		return RevisionSummary{Revision: revision, DecodeErr: fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)}
+	}
+
+	if kubernetes {
+		state, err := backend.headPayload(ctx, obj, revision, bool(body.MultipartManifest))
+		if err != nil {
+			return RevisionSummary{Revision: revision, DecodeErr: err}
+		}
+
+		revision.Multipart = state != nil
+		if state != nil {
+			return RevisionSummary{Revision: revision, Summary: &ReleaseSummary{
+				Annotations: maps.Clone(obj.Annotations),
+				Chart:       copyMultipartChartSummary(state.ChartSummary),
+				DeployedAt:  state.Info.LastDeployed,
+			}}
+		}
+	}
+
+	summary, err := storedSummary(obj, &body)
+
+	return RevisionSummary{Revision: revision, Summary: summary, DecodeErr: err}
 }
 
 func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject, metadata *historyMetadata) error {

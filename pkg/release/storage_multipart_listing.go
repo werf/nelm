@@ -5,13 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/samber/lo"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/werf/nelm/v2/pkg/log"
@@ -19,250 +17,24 @@ import (
 
 var multipartPartKeyPattern = regexp.MustCompile(`^nelm\.release\.v1\..+\.v[1-9][0-9]*\.(resources|config|defaults|archive)\.part-(0|[1-9][0-9]*)$`)
 
-func (s *ReleaseStorage) latestKubeRevisions(ctx context.Context, b *kubeStorageBackend, opts LatestRevisionsOptions) ([]Revision, error) {
-	selector, err := labels.Parse(opts.LabelSelector)
+func listedHeadRevision(ctx context.Context, head *storedObject) (Revision, bool, error) {
+	revision, ok, err := revisionFromHead(head)
 	if err != nil {
-		return nil, fmt.Errorf("parse release label selector: %w", err)
+		if multipartMarked(head) {
+			return Revision{}, false, fmt.Errorf("read multipart revision from %q: %w", head.Key, err)
+		}
+
+		log.Default.Error(ctx, "Skipped storage object: %s", err)
+
+		return Revision{}, false, nil
 	}
 
-	heads, err := b.listHelmHeads(ctx, s.namespace, "", selector.String())
-	if err != nil {
-		return nil, fmt.Errorf("list release objects matching label selector: %w", err)
-	}
-
-	latest := map[string]Revision{}
-	for _, head := range heads {
-		revision, ok, err := revisionFromHead(head)
-		if err != nil {
-			if multipartMarked(head) {
-				return nil, fmt.Errorf("read multipart revision from %q: %w", head.Key, err)
-			}
-
-			log.Default.Error(ctx, "Skipped storage object: %s", err)
-
-			continue
-		}
-
-		if !ok {
-			continue
-		}
-
-		key := revision.Namespace + "/" + revision.Name
-		if current, found := latest[key]; found && current.Version >= revision.Version {
-			continue
-		}
-
-		if opts.SkipAnnotations {
-			revision.Annotations = nil
-		}
-
-		latest[key] = revision
-	}
-
-	revisions := lo.Values(latest)
-	sort.Slice(revisions, func(i, j int) bool {
-		if revisions[i].Namespace != revisions[j].Namespace {
-			return revisions[i].Namespace < revisions[j].Namespace
-		}
-
-		return revisions[i].Name < revisions[j].Name
-	})
-
-	return revisions, nil
-}
-
-func (b *kubeStorageBackend) listLatestSummaries(ctx context.Context, namespace string, opts ListLatestSummariesOptions) ([]RevisionSummary, error) {
-	selector, err := labels.Parse(opts.LabelSelector)
-	if err != nil {
-		return nil, fmt.Errorf("parse release label selector: %w", err)
-	}
-
-	latest := map[string]RevisionSummary{}
-
-	var (
-		candidate         *storedObject
-		candidateRevision Revision
-		candidateID       string
-	)
-
-	summarize := func() {
-		if candidate != nil {
-			latest[candidateID] = b.summarizeHeadBody(ctx, candidateRevision, candidate)
-			candidate = nil
-		}
-	}
-
-	if err := b.listSummaryCandidates(ctx, namespace, "", selector.String(), func(revision Revision, obj *storedObject) {
-		id := revision.Namespace + "/" + revision.Name
-		if candidate != nil && id != candidateID {
-			summarize()
-		}
-
-		if current, found := latest[id]; found && revision.Version <= current.Revision.Version {
-			return
-		}
-
-		if candidate == nil || revision.Version > candidateRevision.Version {
-			candidate, candidateRevision, candidateID = obj, revision, id
-		}
-	}); err != nil {
-		return nil, fmt.Errorf("list candidates for latest release summaries: %w", err)
-	}
-
-	summarize()
-
-	result := lo.Values(latest)
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].Revision.Namespace != result[j].Revision.Namespace {
-			return result[i].Revision.Namespace < result[j].Revision.Namespace
-		}
-
-		return result[i].Revision.Name < result[j].Revision.Name
-	})
-
-	return result, nil
-}
-
-func (b *kubeStorageBackend) listLimitedRevisionSummaries(ctx context.Context, namespace, name string, limit int) ([]RevisionSummary, error) {
-	heads, err := b.listHelmHeads(ctx, namespace, name, "")
-	if err != nil {
-		return nil, fmt.Errorf("list objects for release history: %w", err)
-	}
-
-	byVersion := make(map[int]*storedObject, len(heads))
-	for _, head := range heads {
-		revision, ok, err := revisionFromHead(head)
-		if err != nil {
-			if multipartMarked(head) {
-				return nil, fmt.Errorf("read multipart revision from %q: %w", head.Key, err)
-			}
-
-			log.Default.Error(ctx, "Skipped storage object: %s", err)
-
-			continue
-		}
-
-		if ok {
-			byVersion[revision.Version] = head
-		}
-	}
-
-	versions := slices.Sorted(maps.Keys(byVersion))
-	if len(versions) > limit {
-		versions = versions[len(versions)-limit:]
-	}
-
-	if len(versions) == 0 {
-		return nil, nil
-	}
-
-	result := make([]RevisionSummary, 0, len(versions))
-
-	selected := make(map[string]*storedObject, len(versions))
-
-	var bodyVersions []int
-
-	for _, version := range versions {
-		head := byVersion[version]
-		if head.deleting {
-			summary, err := b.summarizeHead(ctx, head, nil)
-			if err != nil {
-				return nil, fmt.Errorf("summarize deleting revision %d: %w", version, err)
-			}
-
-			result = append(result, summary)
-
-			continue
-		}
-
-		selected[head.Key] = head
-
-		bodyVersions = append(bodyVersions, version)
-	}
-
-	if len(bodyVersions) == 0 {
-		return result, nil
-	}
-
-	selector, err := kubeStorageSelector(storageOwner, name, bodyVersions)
-	if err != nil {
-		return nil, fmt.Errorf("build selector for revision summaries: %w", err)
-	}
-
-	if err := b.listBodies(ctx, namespace, selector, func(body *storedObject) error {
-		head, found := selected[body.Key]
-		if !found {
-			return nil
-		}
-
-		summary, err := b.summarizeHead(ctx, head, body)
-		if err != nil {
-			return fmt.Errorf("summarize selected release object %q: %w", body.Key, err)
-		}
-
-		result = append(result, summary)
-
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("list bodies for selected revisions: %w", err)
-	}
-
-	return result, nil
-}
-
-func (b *kubeStorageBackend) listRevisionSummaries(ctx context.Context, namespace, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error) {
-	var result []RevisionSummary
-	if opts.Limit > 0 {
-		summaries, err := b.listLimitedRevisionSummaries(ctx, namespace, name, opts.Limit)
-		if err != nil {
-			return nil, fmt.Errorf("read latest %d summaries for release %q: %w", opts.Limit, name, err)
-		}
-
-		result = summaries
-	} else if err := b.listSummaryCandidates(ctx, namespace, name, "", func(revision Revision, obj *storedObject) {
-		result = append(result, b.summarizeHeadBody(ctx, revision, obj))
-	}); err != nil {
-		return nil, fmt.Errorf("list summary candidates for release %q: %w", name, err)
-	}
-
-	sort.Slice(result, func(i, j int) bool { return result[i].Revision.Version < result[j].Revision.Version })
-
-	return result, nil
-}
-
-func (b *kubeStorageBackend) listSummaryCandidates(ctx context.Context, namespace, name, filter string, visit func(Revision, *storedObject)) error {
-	selector, err := headListSelector(name, filter)
-	if err != nil {
-		return fmt.Errorf("build selector for revision summaries: %w", err)
-	}
-
-	if err := b.listBodies(ctx, namespace, selector, func(head *storedObject) error {
-		revision, ok, err := revisionFromHead(head)
-		if err != nil {
-			if multipartMarked(head) {
-				return fmt.Errorf("read multipart summary candidate %q: %w", head.Key, err)
-			}
-
-			log.Default.Error(ctx, "Skipped storage object: %s", err)
-
-			return nil
-		}
-
-		if ok {
-			visit(revision, head)
-		}
-
-		return nil
-	}); err != nil {
-		return fmt.Errorf("list Helm heads for revision summaries: %w", err)
-	}
-
-	return nil
+	return revision, ok, nil
 }
 
 // listHelmHeads returns the metadata of Helm heads. Multipart parts are not listed.
-func (b *kubeStorageBackend) listHelmHeads(ctx context.Context, namespace, name, filter string) ([]*storedObject, error) {
-	selector, err := headListSelector(name, filter)
+func (b *kubeStorageBackend) listHelmHeads(ctx context.Context, namespace, name string) ([]*storedObject, error) {
+	selector, err := headListSelector(name)
 	if err != nil {
 		return nil, fmt.Errorf("build selector for revision metadata: %w", err)
 	}
@@ -279,67 +51,29 @@ func (b *kubeStorageBackend) listHelmHeads(ctx context.Context, namespace, name,
 	return heads, nil
 }
 
-// summarizeHead reads the body of the head unless it is given.
-func (b *kubeStorageBackend) summarizeHead(ctx context.Context, head, body *storedObject) (RevisionSummary, error) {
-	revision, _, err := revisionFromHead(head)
-	if err != nil {
-		return RevisionSummary{Revision: revision, DecodeErr: err}, nil
-	}
-
-	if revision.Deleting {
-		return RevisionSummary{Revision: revision, DecodeErr: deletingRevisionError(revision)}, nil
-	}
-
-	if body == nil {
-		body, err = b.get(ctx, head.Namespace, head.Key)
-		if err != nil {
-			return RevisionSummary{}, fmt.Errorf("read release %s/%s revision %d from storage object %q: %w", revision.Namespace, revision.Name, revision.Version, head.Key, err)
-		}
-	}
-
-	if (head.UID != "" && body.UID != "" && head.UID != body.UID) ||
-		(head.ResourceVersion != "" && body.ResourceVersion != "" && head.ResourceVersion != body.ResourceVersion) {
-		err := fmt.Errorf("storage object %q for release %s/%s revision %d changed since its metadata was read; retry reading", head.Key, revision.Namespace, revision.Name, revision.Version)
-
-		return RevisionSummary{Revision: revision, DecodeErr: err}, nil
-	}
-
-	if body.deleting {
-		revision.Deleting, revision.deletingObject = true, body.Key
-	}
-
-	return b.summarizeHeadBody(ctx, revision, body), nil
-}
-
-func (b *kubeStorageBackend) summarizeHeadBody(ctx context.Context, revision Revision, body *storedObject) RevisionSummary {
-	if revision.Deleting {
-		return RevisionSummary{Revision: revision, DecodeErr: deletingRevisionError(revision)}
-	}
-
-	var diagnostic helmHeadDiagnostic
-	if err := decodeReleaseBody(body.Body, &diagnostic); err != nil {
-		return RevisionSummary{Revision: revision, DecodeErr: fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, body.Key, err)}
-	}
-
-	state, err := b.headPayload(ctx, body, revision, bool(diagnostic.MultipartManifest))
-	if err != nil {
-		return RevisionSummary{Revision: revision, DecodeErr: err}
-	}
-
-	revision.Multipart = state != nil
-	if state != nil {
-		summary := &ReleaseSummary{
-			Annotations: maps.Clone(body.Annotations),
-			Chart:       copyMultipartChartSummary(state.ChartSummary),
-			DeployedAt:  state.Info.LastDeployed,
+func (s *ReleaseStorage) historySummary(ctx context.Context, body *storedObject, selected map[string]summaryHead) (RevisionSummary, bool, error) {
+	if selected == nil {
+		revision, ok, err := listedHeadRevision(ctx, body)
+		if err != nil || !ok {
+			return RevisionSummary{}, false, err
 		}
 
-		return RevisionSummary{Revision: revision, Summary: summary}
+		return s.revisionSummary(ctx, revision, body), true, nil
 	}
 
-	summary, err := storedSummary(body, &diagnostic)
+	head, ok := selected[body.Key]
+	if !ok {
+		return RevisionSummary{}, false, nil
+	}
 
-	return RevisionSummary{Revision: revision, Summary: summary, DecodeErr: err}
+	obj, rev := head.object, head.revision
+	if (obj.UID != "" && body.UID != "" && obj.UID != body.UID) ||
+		(obj.ResourceVersion != "" && body.ResourceVersion != "" && obj.ResourceVersion != body.ResourceVersion) {
+		err := fmt.Errorf("storage object %q for release %s/%s revision %d changed since its metadata was read; retry reading", obj.Key, rev.Namespace, rev.Name, rev.Version)
+		return RevisionSummary{Revision: rev, DecodeErr: err}, true, nil
+	}
+
+	return s.revisionSummary(ctx, rev, body), true, nil
 }
 
 // objectRevisions skips malformed ordinary heads unless strict. Errors of heads with multipart
@@ -411,7 +145,7 @@ func multipartMarked(head *storedObject) bool {
 	return reserved || head.Labels[multipartRoleLabel] != ""
 }
 
-func headListSelector(name, filter string) (string, error) {
+func headListSelector(name string) (string, error) {
 	selector := storageLabelOwner + "=" + storageOwner
 	if name != "" {
 		if problems := validation.IsValidLabelValue(name); len(problems) > 0 {
@@ -419,10 +153,6 @@ func headListSelector(name, filter string) (string, error) {
 		}
 
 		selector += "," + storageLabelName + "=" + name
-	}
-
-	if filter != "" {
-		selector += "," + filter
 	}
 
 	return selector, nil

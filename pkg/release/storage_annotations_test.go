@@ -277,6 +277,7 @@ func TestStoredObject_EmptyAnnotationsHaveMarker(t *testing.T) {
 }
 
 func TestStoredObject_MetadataAndLegacyAnnotations(t *testing.T) {
+	storage := newReleaseStorage("ns", newMemoryStorageBackend(), 0)
 	rls := newTestRelease("ns", "app", 1, common.StatusDeployed)
 	rls.Info.Annotations = map[string]string{"team": "legacy"}
 	legacy := &storedObject{Namespace: "ns", Key: storageKey("app", 1), Body: encodeHelmRelease(t, rls)}
@@ -284,22 +285,24 @@ func TestStoredObject_MetadataAndLegacyAnnotations(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, rls.Info.Annotations, loaded.Info.Annotations)
 
-	summary, err := decodeStoredSummary(legacy)
-	require.NoError(t, err)
-	assert.Equal(t, rls.Info.Annotations, summary.Annotations)
+	row := storage.revisionSummary(t.Context(), Revision{}, legacy)
+	require.NoError(t, row.DecodeErr)
+
+	assert.Equal(t, rls.Info.Annotations, row.Summary.Annotations)
 
 	legacy.Annotations = map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "team": "metadata"}
 	loaded, err = decodeStoredObject(legacy)
 	require.NoError(t, err)
 	assert.Equal(t, legacy.Annotations, loaded.Info.Annotations)
-	summary, err = decodeStoredSummary(legacy)
-	require.NoError(t, err)
-	assert.Equal(t, legacy.Annotations, summary.Annotations)
+	row = storage.revisionSummary(t.Context(), Revision{}, legacy)
+	require.NoError(t, row.DecodeErr)
+	assert.Equal(t, legacy.Annotations, row.Summary.Annotations)
 	loaded.Info.Annotations["team"] = "changed"
 	assert.Equal(t, "metadata", legacy.Annotations["team"])
 }
 
 func TestStoredObject_ReleaseVersionControlsMetadataAnnotations(t *testing.T) {
+	storage := newReleaseStorage("ns", newMemoryStorageBackend(), 0)
 	for _, tt := range []struct {
 		name        string
 		annotations map[string]string
@@ -321,19 +324,20 @@ func TestStoredObject_ReleaseVersionControlsMetadataAnnotations(t *testing.T) {
 
 			loaded, err := decodeStoredObject(obj)
 			require.NoError(t, err)
-			summary, err := decodeStoredSummary(obj)
-			require.NoError(t, err)
+			row := storage.revisionSummary(t.Context(), Revision{}, obj)
+			require.NoError(t, row.DecodeErr)
+
 			revision, ok, err := revisionFromStoredObject(obj)
 			require.NoError(t, err)
 			require.True(t, ok)
 
 			if tt.known {
 				assert.Equal(t, tt.annotations, loaded.Info.Annotations)
-				assert.Equal(t, tt.annotations, summary.Annotations)
+				assert.Equal(t, tt.annotations, row.Summary.Annotations)
 				assert.Equal(t, tt.annotations, revision.Annotations)
 			} else {
 				assert.Equal(t, rls.Info.Annotations, loaded.Info.Annotations)
-				assert.Equal(t, rls.Info.Annotations, summary.Annotations)
+				assert.Equal(t, rls.Info.Annotations, row.Summary.Annotations)
 				assert.Nil(t, revision.Annotations)
 			}
 

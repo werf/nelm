@@ -106,7 +106,8 @@ func TestMultipartManifestMarker(t *testing.T) {
 	require.Error(t, json.Unmarshal([]byte(`{}`), &marker))
 }
 
-func TestDecodeStoredSummary_MatchesFullDecode(t *testing.T) {
+func TestRevisionSummary_MatchesFullDecode(t *testing.T) {
+	storage := newReleaseStorage("ns", newMemoryStorageBackend(), 0)
 	rls := newTestReleaseWithStatus("myrel", 3, helmreleasecommon.StatusDeployed)
 	rls.Manifest = "kind: ConfigMap"
 	rls.Info.LastDeployed = time.Date(2025, 1, 2, 3, 4, 5, 6, time.UTC)
@@ -114,20 +115,22 @@ func TestDecodeStoredSummary_MatchesFullDecode(t *testing.T) {
 	rls.Chart = &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "mychart", Version: "1.2.3", AppVersion: "4.5.6"}}
 	obj := &storedObject{Namespace: "ns", Key: "key", Body: encodeHelmRelease(t, rls)}
 
-	summary, err := decodeStoredSummary(obj)
-	require.NoError(t, err)
+	row := storage.revisionSummary(t.Context(), Revision{}, obj)
+	require.NoError(t, row.DecodeErr)
+
 	assert.Equal(t, &ReleaseSummary{
 		Annotations: map[string]string{"managed-by": "deckhouse"},
 		Chart:       &ReleaseSummaryChart{AppVersion: "4.5.6", Name: "mychart", Version: "1.2.3"},
 		DeployedAt:  rls.Info.LastDeployed,
-	}, summary)
+	}, row.Summary)
 
 	full, err := decodeStoredObject(obj)
 	require.NoError(t, err)
-	assert.True(t, full.Info.LastDeployed.Equal(summary.DeployedAt))
+	assert.True(t, full.Info.LastDeployed.Equal(row.Summary.DeployedAt))
 }
 
-func TestDecodeStoredSummary_OptionalFields(t *testing.T) {
+func TestRevisionSummary_OptionalFields(t *testing.T) {
+	storage := newReleaseStorage("ns", newMemoryStorageBackend(), 0)
 	for name, body := range map[string]string{
 		"no chart":           `{"info":{"status":"deployed"}}`,
 		"chart without meta": `{"info":{"status":"deployed"},"chart":{}}`,
@@ -135,15 +138,16 @@ func TestDecodeStoredSummary_OptionalFields(t *testing.T) {
 		"null deploy time":   `{"info":{"last_deployed":null}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			summary, err := decodeStoredSummary(&storedObject{Body: []byte(base64.StdEncoding.EncodeToString([]byte(body)))})
-			require.NoError(t, err)
-			assert.Nil(t, summary.Chart)
-			assert.True(t, summary.DeployedAt.IsZero())
+			row := storage.revisionSummary(t.Context(), Revision{}, &storedObject{Body: []byte(base64.StdEncoding.EncodeToString([]byte(body)))})
+			require.NoError(t, row.DecodeErr)
+			assert.Nil(t, row.Summary.Chart)
+			assert.True(t, row.Summary.DeployedAt.IsZero())
 		})
 	}
 }
 
-func TestDecodeStoredSummary_Undecodable(t *testing.T) {
+func TestRevisionSummary_Undecodable(t *testing.T) {
+	storage := newReleaseStorage("ns", newMemoryStorageBackend(), 0)
 	for name, body := range map[string][]byte{
 		"garbage":          []byte("not base64!"),
 		"no info":          []byte(base64.StdEncoding.EncodeToString([]byte(`{"name":"myrel"}`))),
@@ -152,8 +156,8 @@ func TestDecodeStoredSummary_Undecodable(t *testing.T) {
 		"trailing release": []byte(base64.StdEncoding.EncodeToString([]byte(`{"info":{}}{}`))),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := decodeStoredSummary(&storedObject{Namespace: "ns", Key: "key", Body: body})
-			require.ErrorIs(t, err, ErrReleaseUndecodable)
+			row := storage.revisionSummary(t.Context(), Revision{}, &storedObject{Namespace: "ns", Key: "key", Body: body})
+			require.ErrorIs(t, row.DecodeErr, ErrReleaseUndecodable)
 		})
 	}
 }

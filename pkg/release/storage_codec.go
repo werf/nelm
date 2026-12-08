@@ -127,15 +127,6 @@ func decodeStoredObject(obj *storedObject) (*helmrelease.Release, error) {
 	return rls, nil
 }
 
-func decodeStoredSummary(obj *storedObject) (*ReleaseSummary, error) {
-	var body helmHeadDiagnostic
-	if err := decodeReleaseBody(obj.Body, &body); err != nil {
-		return nil, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
-	}
-
-	return storedSummary(obj, &body)
-}
-
 func decodeReleaseBody(body []byte, target any) error {
 	reader := bufio.NewReader(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(body)))
 
