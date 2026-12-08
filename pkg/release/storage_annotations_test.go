@@ -327,7 +327,7 @@ func TestStoredObject_ReleaseVersionControlsMetadataAnnotations(t *testing.T) {
 			row := storage.revisionSummary(t.Context(), Revision{}, obj)
 			require.NoError(t, row.DecodeErr)
 
-			revision, ok, err := revisionFromStoredObject(obj, true)
+			revision, ok, err := revisionFromStoredObject(obj)
 			require.NoError(t, err)
 			require.True(t, ok)
 

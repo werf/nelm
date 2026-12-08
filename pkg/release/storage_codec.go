@@ -191,7 +191,7 @@ func encodeRelease(rls *helmrelease.Release) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func revisionFromStoredObject(obj *storedObject, withAnnotations bool) (Revision, bool, error) {
+func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
 	name := obj.Labels[storageLabelName]
 	if name == "" {
 		return Revision{}, false, nil
@@ -213,7 +213,7 @@ func revisionFromStoredObject(obj *storedObject, withAnnotations bool) (Revision
 
 	var annotations map[string]string
 
-	if withAnnotations && obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
 		annotations = maps.Clone(obj.Annotations)
 	}
 

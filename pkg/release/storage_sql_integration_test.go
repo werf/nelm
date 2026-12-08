@@ -738,7 +738,7 @@ func TestSQLStorageBackend_SelectorsPostgres(t *testing.T) {
 					continue
 				}
 
-				rev, ok, err := revisionFromStoredObject(obj, false)
+				rev, ok, err := revisionFromStoredObject(obj)
 				require.NoError(t, err)
 				require.True(t, ok)
 
@@ -755,7 +755,7 @@ func TestSQLStorageBackend_SelectorsPostgres(t *testing.T) {
 						return nil
 					}
 
-					rev, ok, err := revisionFromStoredObject(obj, false)
+					rev, ok, err := revisionFromStoredObject(obj)
 					require.NoError(t, err)
 					require.True(t, ok)
 					require.Equal(t, withBodies, len(obj.Body) > 0)

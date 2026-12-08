@@ -10,8 +10,8 @@ import (
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
-func listedHeadRevision(ctx context.Context, head *storedObject, withAnnotations bool) (Revision, bool, error) {
-	revision, ok, err := revisionFromHead(head, withAnnotations)
+func listedHeadRevision(ctx context.Context, head *storedObject) (Revision, bool, error) {
+	revision, ok, err := revisionFromHead(head)
 	if err != nil {
 		if multipartMarked(head) {
 			return Revision{}, false, fmt.Errorf("read multipart revision from %q: %w", head.Key, err)
@@ -46,7 +46,7 @@ func (b *kubeStorageBackend) listHelmHeads(ctx context.Context, namespace, name 
 
 func (s *ReleaseStorage) historySummary(ctx context.Context, body *storedObject, selected map[string]summaryHead) (RevisionSummary, bool, error) {
 	if selected == nil {
-		revision, ok, err := listedHeadRevision(ctx, body, true)
+		revision, ok, err := listedHeadRevision(ctx, body)
 		if err != nil || !ok {
 			return RevisionSummary{}, false, err
 		}
@@ -71,10 +71,10 @@ func (s *ReleaseStorage) historySummary(ctx context.Context, body *storedObject,
 
 // objectRevisions skips malformed ordinary heads unless strict. Errors of heads with multipart
 // markers are always returned, so that an unreadable multipart revision never yields its number.
-func objectRevisions(ctx context.Context, heads []*storedObject, withAnnotations, strict bool) ([]Revision, error) {
+func objectRevisions(ctx context.Context, heads []*storedObject, strict bool) ([]Revision, error) {
 	var revisions []Revision
 	for _, head := range heads {
-		revision, ok, err := revisionFromHead(head, withAnnotations)
+		revision, ok, err := revisionFromHead(head)
 		if err != nil {
 			if strict || multipartMarked(head) {
 				return nil, fmt.Errorf("read revision from storage object %q: %w", head.Key, err)
@@ -100,8 +100,8 @@ func objectRevisions(ctx context.Context, heads []*storedObject, withAnnotations
 // revisionFromHead reads revision metadata of a Helm head without its body. Only the role label
 // together with the external release-version annotation confirms a multipart head: Helm copies
 // labels, but not annotations, to the revisions it writes, so the label alone is ambiguous until
-// the body is read. The head must carry its annotations even when withAnnotations is false.
-func revisionFromHead(head *storedObject, withAnnotations bool) (Revision, bool, error) {
+// the body is read.
+func revisionFromHead(head *storedObject) (Revision, bool, error) {
 	if _, placeholder := head.Labels[multipartPlaceholderLabel]; placeholder {
 		if multipartPlaceholderAttempt(head) == "" {
 			return Revision{}, false, fmt.Errorf("%w: malformed multipart reservation on %q", ErrReleaseUndecodable, head.Key)
@@ -110,7 +110,7 @@ func revisionFromHead(head *storedObject, withAnnotations bool) (Revision, bool,
 		return Revision{}, false, nil
 	}
 
-	revision, ok, err := revisionFromStoredObject(head, withAnnotations)
+	revision, ok, err := revisionFromStoredObject(head)
 	if err != nil {
 		return revision, ok, fmt.Errorf("read revision metadata: %w", err)
 	}

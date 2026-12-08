@@ -231,7 +231,7 @@ func (b *kubeStorageBackend) deleteRevisionHead(ctx context.Context, head *store
 // deletableRevisionGroups returns the group index of a multipart head or placeholder, or an empty
 // index for a decodable ordinary head. Any other head is an error.
 func deletableRevisionGroups(head *storedObject, name string, version int) (map[string]multipartGroup, error) {
-	r, valid, err := revisionFromStoredObject(head, false)
+	r, valid, err := revisionFromStoredObject(head)
 	if err != nil || !valid || head.Labels[storageLabelOwner] != storageOwner || r.Name != name || r.Version != version || head.Key != storageKey(name, version) {
 		return nil, errors.New("invalid identity of release head")
 	}

@@ -152,7 +152,7 @@ func (s *ReleaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisio
 
 	latest := map[string]Revision{}
 	if err := s.backend.scanLatestCandidates(ctx, s.namespace, selector, false, !opts.SkipAnnotations, func(obj *storedObject) error {
-		revision, ok, err := s.listedRevision(ctx, obj, !opts.SkipAnnotations)
+		revision, ok, err := s.listedRevision(ctx, obj)
 		if err != nil || !ok {
 			return err
 		}
@@ -160,6 +160,10 @@ func (s *ReleaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisio
 		id := revision.Namespace + "/" + revision.Name
 		if current, found := latest[id]; found && current.Version >= revision.Version {
 			return nil
+		}
+
+		if opts.SkipAnnotations {
+			revision.Annotations = nil
 		}
 
 		latest[id] = revision
@@ -208,7 +212,7 @@ func (s *ReleaseStorage) ListLatestSummaries(ctx context.Context, opts ListLates
 	}
 
 	if err := s.backend.scanLatestCandidates(ctx, s.namespace, selector, true, true, func(obj *storedObject) error {
-		revision, ok, err := s.listedRevision(ctx, obj, true)
+		revision, ok, err := s.listedRevision(ctx, obj)
 		if err != nil || !ok {
 			return err
 		}
@@ -304,7 +308,7 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 			return err
 		}
 
-		revision, ok, err := revisionFromStoredObject(obj, true)
+		revision, ok, err := revisionFromStoredObject(obj)
 		if err != nil {
 			log.Default.Error(ctx, "Skipped storage object of release %q: %s", name, err)
 		} else if ok {
@@ -346,7 +350,7 @@ func (s *ReleaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 	}
 
 	if _, ok := s.backend.(*kubeStorageBackend); ok {
-		revision, _, err = revisionFromHead(obj, true)
+		revision, _, err = revisionFromHead(obj)
 		if err != nil {
 			return nil, err
 		}
@@ -363,7 +367,7 @@ func (s *ReleaseStorage) Revisions(ctx context.Context, name string) ([]Revision
 		return nil, fmt.Errorf("load revision metadata for release %q: %w", name, err)
 	}
 
-	return objectRevisions(ctx, objects, true, true)
+	return objectRevisions(ctx, objects, true)
 }
 
 func (s *ReleaseStorage) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
@@ -583,7 +587,7 @@ func (s *ReleaseStorage) latestSummaryHeads(ctx context.Context, namespace, name
 
 	byVersion := make(map[int]summaryHead, len(objects))
 	for _, obj := range objects {
-		revision, ok, err := revisionFromHead(obj, true)
+		revision, ok, err := revisionFromHead(obj)
 		if err != nil {
 			if multipartMarked(obj) {
 				return nil, fmt.Errorf("read latest %d summaries for release %q: read multipart revision from %q: %w", limit, name, obj.Key, err)
@@ -601,12 +605,12 @@ func (s *ReleaseStorage) latestSummaryHeads(ctx context.Context, namespace, name
 	return heads[max(0, len(heads)-limit):], nil
 }
 
-func (s *ReleaseStorage) listedRevision(ctx context.Context, obj *storedObject, withAnnotations bool) (Revision, bool, error) {
+func (s *ReleaseStorage) listedRevision(ctx context.Context, obj *storedObject) (Revision, bool, error) {
 	if _, ok := s.backend.(*kubeStorageBackend); ok {
-		return listedHeadRevision(ctx, obj, withAnnotations)
+		return listedHeadRevision(ctx, obj)
 	}
 
-	revision, ok, err := revisionFromStoredObject(obj, withAnnotations)
+	revision, ok, err := revisionFromStoredObject(obj)
 	if err != nil {
 		log.Default.Error(ctx, "Skipped storage object: %s", err)
 	}
@@ -620,7 +624,7 @@ func (s *ReleaseStorage) readableRevisions(ctx context.Context, namespace, name 
 		return nil, fmt.Errorf("list storage metadata of release %q (namespace: %q): %w", name, namespace, err)
 	}
 
-	return objectRevisions(ctx, objects, false, false)
+	return objectRevisions(ctx, objects, false)
 }
 
 func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, inventory multipartCleanupInventory) error {
