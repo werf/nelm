@@ -466,12 +466,10 @@ func TestMultipartPromotionRetryAfterPartFailure(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			ctx := t.Context()
 			s := newTestMultipartStorage(t, kind)
-			rel := multipartTestRelease(t, 1)
-			payload := rel.Config["large"].(string)
-			rel.Config["large"] = payload[:900000]
+			rel := statusGrowthTestRelease(t, testNamespace, "multipart")
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 			state := revisionStateFromRelease(rel)
-			state.Description = payload[900000:1150000]
+			state.Status = helmreleasecommon.StatusSuperseded
 			count := 0
 			s.client.PrependReactor("create", s.backend.gvr().Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
 				if multipartActionObject(t, kind, a).DataKey == multipartChunkKey {
@@ -668,9 +666,13 @@ func TestMultipartRevisionKeepsPartsAcrossStateUpdates(t *testing.T) {
 			promoted := multipartTestRelease(t, 2)
 			payload := promoted.Config["large"].(string)
 			promoted.Config["large"] = payload[:900000]
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, promoted)))
+			history, err := BuildHistory(ctx, promoted.Name, s.storage, BuildHistoryOptions{})
+			require.NoError(t, err)
+			full := multipartTestAccessor(t, promoted)
+			require.NoError(t, history.CreateRelease(ctx, full))
 			promoted.Info.Description = payload[900000:1150000]
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: promoted.Name, Namespace: testNamespace, Version: 2}, revisionStateFromRelease(promoted)))
+
+			require.NoError(t, history.UpdateReleaseState(ctx, full, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 
 			for _, rls := range []*helmrelease.Release{created, promoted} {
 				written := multipartTestPartIdentities(ctx, t, s.backend, rls.Name, rls.Version)

@@ -130,6 +130,11 @@ func (o *Operation) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("unmarshal %s operation config: %w", o.Type, err)
 	}
 
+	// The plan graph identifies an update-release operation by its release.
+	if config, ok := o.Config.(*OperationConfigUpdateRelease); ok && (config.Release == nil || config.Release.Accessor == nil) {
+		return fmt.Errorf("release is required for %s operation", o.Type)
+	}
+
 	return nil
 }
 

@@ -82,7 +82,7 @@ func TestReleaseStorage_CreateAndUpdateWriteHelmFormat(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
 			ctx := context.Background()
-			s := newTestKubeStorage(t, kind, testNamespace, 0)
+			s := newTestKubeHistoryStorage(t, kind, testNamespace, 0)
 
 			rls := newTestReleaseWithStatus("myrel", 1, helmreleasecommon.StatusPendingInstall)
 			rls.Labels = map[string]string{"custom": "value"}
@@ -614,7 +614,6 @@ func TestReleaseStorageMutationsRequireHistorySnapshot(t *testing.T) {
 
 	const name = "app"
 
-	revision := Revision{Name: name, Namespace: testNamespace, Version: 1}
 	acc := newTestReleaseAccessor(t, name, 1, helmreleasecommon.StatusPendingInstall)
 
 	for _, tc := range []struct {
@@ -633,9 +632,6 @@ func TestReleaseStorageMutationsRequireHistorySnapshot(t *testing.T) {
 		}},
 		{"delete", func(s *ReleaseStorage, snapshot *historyMetadata) error {
 			return s.removeRevision(ctx, name, 1, snapshot)
-		}},
-		{"update", func(s *ReleaseStorage, snapshot *historyMetadata) error {
-			return s.updateRevisionState(ctx, revision, helmreleasecommon.StatusDeployed, snapshot, UpdateReleaseStateOptions{})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -532,7 +532,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 			return fmt.Errorf("create release object %q (namespace: %q): %w", obj.Key, namespace, err)
 		}
 
-		if kubeBackend && !storedOrdinaryHeadMatches(obj, rls, namespace) {
+		if kubeBackend && !storedOrdinaryHeadMatches(obj, rel, namespace) {
 			return fmt.Errorf("stored object %q does not match created revision %d", obj.Key, rls.Version)
 		}
 
@@ -717,63 +717,91 @@ func (s *ReleaseStorage) revisionSummary(ctx context.Context, revision Revision,
 	return RevisionSummary{Revision: revision, Summary: summary}
 }
 
-func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrelease.Release, obj, predecessor *storedObject, metadata *historyMetadata) error {
+func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, obj *storedObject, rel helmrel.Accessor, keepDeployedTimestamps bool, metadata *historyMetadata) error {
+	if obj.Labels[multipartRoleLabel] == multipartHeadRole {
+		delete(obj.Labels, multipartRoleLabel)
+	}
+
+	var (
+		rls *helmrelease.Release
+		err error
+	)
+
+	if obj.Body == nil {
+		rls, err = ordinaryReleaseFromAccessor(obj, rel)
+		if err != nil {
+			return fmt.Errorf("prepare ordinary head %q: %w", obj.Key, err)
+		}
+
+		obj.Body, err = encodeRelease(rls)
+	} else {
+		obj.Body, err = encodeStoredOrdinaryHead(obj, rel, keepDeployedTimestamps)
+	}
+
+	if err != nil {
+		return fmt.Errorf("encode ordinary head %q: %w", obj.Key, err)
+	}
+
 	if err := s.backend.validate(obj); err != nil {
 		return fmt.Errorf("validate release object %q: %w", obj.Key, err)
 	}
 
-	if backend, ok := s.backend.(*kubeStorageBackend); ok && len(obj.Body) > multipartObjectLimit {
-		if predecessor != nil && len(predecessor.Body) > 0 {
-			obj.Annotations = maps.Clone(rls.Info.Annotations)
-		} else {
-			current, err := backend.get(ctx, obj.Namespace, obj.Key)
-			if err != nil {
-				return fmt.Errorf("get release object %q (namespace: %q): %w", obj.Key, obj.Namespace, err)
-			}
-
-			if predecessor != nil && !sameHistoryObject(predecessor, current) {
-				err := apierrors.NewConflict(backend.gvr().GroupResource(), obj.Key, errors.New("release changed since the revision was read"))
-
-				return fmt.Errorf("replace ordinary revision with a multipart one: %w", err)
-			}
-
-			predecessor = current
-		}
-
-		write, err := backend.prepareMultipart(rls, obj)
-		if err != nil {
-			return fmt.Errorf("prepare multipart replacement: %w", err)
-		}
-
-		head, err := backend.publishMultipart(ctx, write, predecessor)
-		if err != nil {
-			return fmt.Errorf("replace ordinary revision with a multipart one: %w", err)
-		}
-
-		if metadata != nil {
-			if err := metadata.recordRevision(head, write.state); err != nil {
-				return fmt.Errorf("record published multipart revision: %w", err)
-			}
-		}
-
-		return nil
+	backend, kubernetes := s.backend.(*kubeStorageBackend)
+	if kubernetes && len(obj.Body) > multipartObjectLimit {
+		return backend.promoteOrdinaryRevision(ctx, obj, rls, metadata)
 	}
 
 	if err := s.backend.update(ctx, obj); err != nil {
 		return fmt.Errorf("update release object %q (namespace: %q): %w", obj.Key, obj.Namespace, err)
 	}
 
-	if _, ok := s.backend.(*kubeStorageBackend); ok && !storedOrdinaryHeadMatches(obj, rls, s.namespace) {
-		return fmt.Errorf("stored object %q does not match updated revision %d", obj.Key, rls.Version)
+	if kubernetes && !storedOrdinaryHeadMatches(obj, rel, s.namespace) {
+		return fmt.Errorf("stored object %q does not match updated revision %d", obj.Key, rel.Version())
 	}
 
-	if metadata != nil {
-		if err := metadata.recordRevision(obj, nil); err != nil {
-			return fmt.Errorf("record stored revision: %w", err)
+	if err := metadata.recordRevision(obj, nil); err != nil {
+		return fmt.Errorf("record stored revision: %w", err)
+	}
+
+	entry := metadata.entry(rel.Version())
+	entry.ordinaryObserved = !entry.revision.Multipart
+
+	return nil
+}
+
+func (b *kubeStorageBackend) promoteOrdinaryRevision(ctx context.Context, obj *storedObject, rls *helmrelease.Release, metadata *historyMetadata) error {
+	if rls == nil {
+		stored, err := ordinaryReleaseForPromotion(obj)
+		if err != nil {
+			return fmt.Errorf("decode ordinary revision for multipart replacement: %w", err)
+		}
+
+		rls = stored
+		obj.Annotations = maps.Clone(rls.Info.Annotations)
+	} else {
+		current, err := b.get(ctx, obj.Namespace, obj.Key)
+		if err != nil {
+			return fmt.Errorf("get release object %q (namespace: %q): %w", obj.Key, obj.Namespace, err)
+		}
+
+		if !sameHistoryObject(obj, current) {
+			err := apierrors.NewConflict(b.gvr().GroupResource(), obj.Key, errors.New("release changed since the revision was read"))
+
+			return fmt.Errorf("replace ordinary revision with a multipart one: %w", err)
 		}
 	}
 
-	return nil
+	write, err := b.prepareMultipart(rls, obj)
+	if err != nil {
+		return fmt.Errorf("prepare multipart replacement: %w", err)
+	}
+
+	head, err := b.publishMultipart(ctx, write, obj)
+	if err != nil {
+		return fmt.Errorf("replace ordinary revision with a multipart one: %w", err)
+	}
+
+	return metadata.recordRevision(head, write.state)
 }
 
 func ReleaserToV1Release(releaser helmrel.Releaser) (*helmrelease.Release, error) {
@@ -805,9 +833,9 @@ func ReleaserVersion(releaser helmrel.Releaser) string {
 
 // storedOrdinaryHeadMatches tells whether an object returned by the API server, possibly changed by
 // admission, is still listed and parsed as the given revision.
-func storedOrdinaryHeadMatches(obj *storedObject, rls *helmrelease.Release, namespace string) bool {
-	return obj.Labels[storageLabelOwner] == storageOwner && obj.Labels[storageLabelName] == rls.Name &&
-		obj.Labels[storageLabelVersion] == strconv.Itoa(rls.Version) && obj.Namespace == namespace && obj.Key == storageKey(rls.Name, rls.Version)
+func storedOrdinaryHeadMatches(obj *storedObject, rel helmrel.Accessor, namespace string) bool {
+	return obj.Labels[storageLabelOwner] == storageOwner && obj.Labels[storageLabelName] == rel.Name() &&
+		obj.Labels[storageLabelVersion] == strconv.Itoa(rel.Version()) && obj.Namespace == namespace && obj.Key == storageKey(rel.Name(), rel.Version())
 }
 
 func v2ReleaseToV1Release(rel *v2release.Release) (*helmrelease.Release, error) {

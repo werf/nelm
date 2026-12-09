@@ -225,7 +225,7 @@ func decodeReleaseBody(body []byte, target any) error {
 	return nil
 }
 
-func encodeRelease(rls *helmrelease.Release) ([]byte, error) {
+func encodeRelease(rls any) ([]byte, error) {
 	var buf bytes.Buffer
 
 	base64Writer := base64.NewEncoder(base64.StdEncoding, &buf)

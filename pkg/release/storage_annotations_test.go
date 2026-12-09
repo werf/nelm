@@ -45,10 +45,10 @@ func TestReleaseStorage_KubeAndMemoryAnnotationsReplaceAndPreserve(t *testing.T)
 		t.Run(releaseCase.name, func(t *testing.T) {
 			for name, newBackend := range map[string]func(*testing.T) storageBackend{
 				"secret": func(t *testing.T) storageBackend {
-					return newTestKubeStorage(t, kubeStorageKindSecret, "ns", 0).backend
+					return newTestKubeHistoryStorage(t, kubeStorageKindSecret, "ns", 0).backend
 				},
 				"configmap": func(t *testing.T) storageBackend {
-					return newTestKubeStorage(t, kubeStorageKindConfigMap, "ns", 0).backend
+					return newTestKubeHistoryStorage(t, kubeStorageKindConfigMap, "ns", 0).backend
 				},
 				"memory": func(t *testing.T) storageBackend {
 					return newMemoryStorageBackend()
@@ -157,7 +157,7 @@ func TestReleaseStorage_KubeOlderWriterPreservesBodyAnnotations(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
 			ctx := context.Background()
-			s := newTestKubeStorage(t, kind, "ns", 0)
+			s := newTestKubeHistoryStorage(t, kind, "ns", 0)
 			rls := newTestRelease("ns", "app", 1, common.StatusPendingInstall)
 			rls.Info.Annotations = map[string]string{"team": "platform"}
 			accessor, err := helmrel.NewAccessor(rls)

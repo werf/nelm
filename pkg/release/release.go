@@ -312,6 +312,23 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 	return acc, nil
 }
 
+func ReleaseStatus(ctx context.Context, rel helmrel.Accessor) (helmreleasecommon.Status, error) {
+	if rel != nil {
+		switch r := rel.Releaser().(type) {
+		case *helmrelease.Release:
+			if r != nil && r.Info != nil && r.Info.Status != "" {
+				return r.Info.Status, nil
+			}
+		case *v2release.Release:
+			if r != nil && r.Info != nil && r.Info.Status != "" {
+				return r.Info.Status, nil
+			}
+		}
+	}
+
+	return "", fmt.Errorf("release info is required and must include a target status")
+}
+
 // Constructs ResourceSpecs from a Release object.
 func ReleaseToResourceSpecs(ctx context.Context, rel helmrel.Accessor, releaseNamespace string) ([]*spec.ResourceSpec, error) {
 	var resources []*spec.ResourceSpec

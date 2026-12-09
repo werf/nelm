@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -324,7 +323,7 @@ func TestMultipartMetadataUpdateRejectsChangedHead(t *testing.T) {
 	changed, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rls.Name, 1))
 	require.NoError(t, err)
 
-	err = history.UpdateReleaseState(ctx, revisions[0], helmreleasecommon.StatusFailed, UpdateReleaseStateOptions{})
+	err = history.UpdateReleaseState(ctx, newTestReleaseAccessor(t, rls.Name, 1, helmreleasecommon.StatusFailed), UpdateReleaseStateOptions{})
 	require.Error(t, err)
 
 	observed, err := s.backend.getObjectMetadata(ctx, testNamespace, changed.Key)
@@ -483,7 +482,7 @@ func TestMultipartStateUpdateRewritesOnlyTheHead(t *testing.T) {
 			s.client.ClearActions()
 
 			next := before.Info
-			next.Status, next.Description, next.LastDeployed = helmreleasecommon.StatusFailed, "failure", time.Now().UTC().Truncate(time.Second)
+			next.Status = helmreleasecommon.StatusFailed
 			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, next))
 
 			for _, action := range s.client.Actions() {
@@ -565,23 +564,13 @@ func TestOrdinaryStateUpdatePromotesToMultipart(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
-			rls := multipartTestRelease(t, 1)
-			payload := rls.Config["large"].(string)
-			rls.Config["large"] = payload[:900000]
-			ordinary, err := newStoredObject(testNamespace, rls, storageLabelCreatedAt)
-			require.NoError(t, err)
-			require.Less(t, len(ordinary.Body), multipartObjectLimit)
+			rls := statusGrowthTestRelease(t, testNamespace, "multipart")
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			head, err := s.backend.getObjectMetadata(ctx, testNamespace, ordinary.Key)
+			head, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rls.Name, 1))
 			require.NoError(t, err)
 
-			rls.Info.Description = payload[900000:1150000]
-			grown, err := newStoredObject(testNamespace, rls, storageLabelModifiedAt)
-			require.NoError(t, err)
-			require.Greater(t, len(grown.Body), multipartObjectLimit)
-
-			revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, revisionStateFromRelease(rls)))
+			revision := revisionFromRelease(rls)
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, RevisionState{Status: helmreleasecommon.StatusSuperseded}))
 
 			promoted, _, err := s.backend.readMultipartState(ctx, revision)
 			require.NoError(t, err)
@@ -803,7 +792,7 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 					return false, nil, nil
 				})
 
-				err = history.UpdateReleaseState(ctx, before[0], helmreleasecommon.StatusFailed, UpdateReleaseStateOptions{})
+				err = history.UpdateReleaseState(ctx, newTestReleaseAccessor(t, rel.Name, 1, helmreleasecommon.StatusFailed), UpdateReleaseStateOptions{})
 
 				require.ErrorContains(t, err, "does not match updated revision")
 
@@ -835,6 +824,21 @@ func TestStorageMutationFidelity(t *testing.T) {
 			got, err := s.storage.LoadRevisionSummary(ctx, revisionFromRelease(rls))
 			require.NoError(t, err)
 			assert.Equal(t, "legacy", got.Annotations["team"])
+		})
+		t.Run(string(kind)+"/promotion with unknown fields", func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := multipartTestRelease(t, 1)
+			obj := newTestStoredObject(t, rls)
+			editTestHeadBody(t, obj, func(body map[string]any) {
+				body["info"].(map[string]any)["extension"] = true
+			})
+			require.NoError(t, s.backend.create(ctx, obj))
+			s.client.ClearActions()
+
+			err := updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rls), RevisionState{Status: helmreleasecommon.StatusFailed})
+			require.ErrorContains(t, err, "without losing stored fields")
+			assert.Zero(t, countActions(s.client.Actions(), "create"))
+			assert.Zero(t, countActions(s.client.Actions(), "update"))
 		})
 		t.Run(string(kind)+"/foreign", func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)

@@ -185,16 +185,22 @@ func TestBuildUninstallReleaseInfos_RejectsMissingPublishedData(t *testing.T) {
 	require.ErrorContains(t, err, "revision 1 is absent from history")
 }
 
-func TestBuildUninstallReleaseInfos_UsesStateWithoutFullRelease(t *testing.T) {
+func TestBuildUninstallReleaseInfos_UsesProjectedReleaseForLastPublishedRevision(t *testing.T) {
 	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}, {Name: "myrelease", Namespace: "test-ns", Version: 3}}
 	data := &release.RevisionData{Revision: revisions[1], Multipart: true, Published: true, State: release.RevisionState{Status: helmreleasecommon.StatusDeployed}}
 	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, data)
 	require.NoError(t, err)
 	require.Len(t, infos, 3)
+
 	assert.Equal(t, ReleaseTypeDelete, infos[0].Must)
-	assert.Equal(t, ReleaseTypeUninstall, infos[1].Must)
+	assert.Nil(t, infos[0].Release, "delete op needs no release")
 	assert.Equal(t, ReleaseTypeDelete, infos[2].Must)
-	assert.Nil(t, infos[1].Release)
-	require.NotNil(t, infos[1].State)
-	assert.Equal(t, data.State, *infos[1].State)
+	assert.Nil(t, infos[2].Release, "delete op needs no release")
+
+	assert.Equal(t, ReleaseTypeUninstall, infos[1].Must)
+	assert.True(t, infos[1].MustFailOnFailedDeploy)
+	assert.Equal(t, revisions[1], infos[1].Revision)
+	require.NotNil(t, infos[1].Release)
+	assert.Equal(t, revisions[1].Version, infos[1].Release.Accessor.Version())
+	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), infos[1].Release.Accessor.Status())
 }

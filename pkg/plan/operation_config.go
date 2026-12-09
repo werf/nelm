@@ -176,25 +176,17 @@ func (c *OperationConfigCreateRelease) IDHuman() string {
 type OperationConfigUpdateRelease struct {
 	// IgnoreNotFound makes a revision deleted meanwhile, e.g. pruned by the history limit when the new
 	// revision was created, not an error.
-	IgnoreNotFound         bool `json:"ignoreNotFound,omitempty"`
-	KeepDeployedTimestamps bool `json:"keepDeployedTimestamps,omitempty"`
-	// Release already carries the state to store, unless State is set: then it is only the stored
-	// payload of the revision, if that was loaded.
-	Release          *release.VersionedRelease `json:"release"`
-	ReleaseName      string                    `json:"releaseName,omitempty"`
-	ReleaseNamespace string                    `json:"releaseNamespace,omitempty"`
-	ReleaseRevision  int                       `json:"releaseRevision,omitempty"`
-	// State is the state to store for the revision named by ReleaseName, ReleaseNamespace and
-	// ReleaseRevision.
-	State *release.RevisionState `json:"state,omitempty"`
+	IgnoreNotFound         bool                      `json:"ignoreNotFound,omitempty"`
+	KeepDeployedTimestamps bool                      `json:"keepDeployedTimestamps,omitempty"`
+	Release                *release.VersionedRelease `json:"release"`
 }
 
 func (c *OperationConfigUpdateRelease) ID() string {
-	return releaseID(updateReleaseIdentity(c))
+	return releaseID(c.Release.Accessor.Namespace(), c.Release.Accessor.Name(), c.Release.Accessor.Version())
 }
 
 func (c *OperationConfigUpdateRelease) IDHuman() string {
-	return releaseIDHuman(updateReleaseIdentity(c))
+	return releaseIDHuman(c.Release.Accessor.Namespace(), c.Release.Accessor.Name(), c.Release.Accessor.Version())
 }
 
 type OperationConfigDeleteRelease struct {
@@ -217,12 +209,4 @@ func releaseID(namespace, name string, revision int) string {
 
 func releaseIDHuman(namespace, name string, revision int) string {
 	return fmt.Sprintf("%s/%d (namespace=%s)", name, revision, namespace)
-}
-
-func updateReleaseIdentity(config *OperationConfigUpdateRelease) (string, string, int) {
-	if config.State != nil {
-		return config.ReleaseNamespace, config.ReleaseName, config.ReleaseRevision
-	}
-
-	return config.Release.Accessor.Namespace(), config.Release.Accessor.Name(), config.Release.Accessor.Version()
 }

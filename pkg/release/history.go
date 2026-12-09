@@ -10,63 +10,29 @@ import (
 	"github.com/samber/lo"
 
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
-	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
 
 var _ Historier = (*History)(nil)
 
 type Historier interface {
 	CreateRelease(ctx context.Context, rel helmrel.Accessor) error
-	UpdateReleaseState(ctx context.Context, revision Revision, targetStatus helmreleasecommon.Status, opts UpdateReleaseStateOptions) error
+	UpdateReleaseState(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseStateOptions) error
 	DeleteRelease(ctx context.Context, name string, revision int) error
 }
 
 type UpdateReleaseStateOptions struct {
-	// With KeepDeployedTimestamps, use the lifecycle's dates or keep the stored dates if Lifecycle is nil.
-	// Otherwise both dates are set to the same execution time.
+	// KeepDeployedTimestamps leaves the stored first and last deployment times unchanged.
 	KeepDeployedTimestamps bool
-	// FullRelease is a complete, already observed ordinary payload, not the desired state.
-	FullRelease helmrel.Accessor
-	// Nil keeps the stored lifecycle. A plan supplies a complete snapshot, including zero values.
-	// KeepDeployedTimestamps still controls whether the deployment dates are used.
-	Lifecycle *ReleaseLifecycle
-}
-
-type ReleaseLifecycle struct {
-	FirstDeployed time.Time
-	LastDeployed  time.Time
-	Deleted       time.Time
-	Description   string
+	// UseStoredPayload reads the ordinary release body when the accessor came from a saved plan.
+	UseStoredPayload bool
 }
 
 type History struct {
-	releaseName string
-	snapshot    historyMetadata
-	storage     *ReleaseStorage
-	updateLock  sync.Mutex
-
 	checkHelmOperations bool
-}
-
-// HandleFailedHelmOperations checks the history for interrupted Helm operations on multipart
-// revisions, and checks again whenever the history is reloaded.
-func (h *History) HandleFailedHelmOperations(ctx context.Context) error {
-	h.updateLock.Lock()
-	defer h.updateLock.Unlock()
-
-	h.checkHelmOperations = true
-
-	if h.snapshot.entries == nil || h.snapshot.stale {
-		return h.loadSnapshot(ctx)
-	}
-
-	if err := h.storage.handleFailedHelmOperations(ctx, h.releaseName, &h.snapshot); err != nil {
-		h.snapshot.stale = true
-
-		return fmt.Errorf("check storage history for release %q: %w", h.releaseName, err)
-	}
-
-	return nil
+	releaseName         string
+	snapshot            historyMetadata
+	storage             *ReleaseStorage
+	updateLock          sync.Mutex
 }
 
 func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error {
@@ -112,6 +78,27 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 		h.snapshot.stale = true
 
 		return fmt.Errorf("uninstall release %q (revision: %d): %w", name, revision, err)
+	}
+
+	return nil
+}
+
+// HandleFailedHelmOperations checks the history for interrupted Helm operations on multipart
+// revisions, and checks again whenever the history is reloaded.
+func (h *History) HandleFailedHelmOperations(ctx context.Context) error {
+	h.updateLock.Lock()
+	defer h.updateLock.Unlock()
+
+	h.checkHelmOperations = true
+
+	if h.snapshot.entries == nil || h.snapshot.stale {
+		return h.loadSnapshot(ctx)
+	}
+
+	if err := h.storage.handleFailedHelmOperations(ctx, h.releaseName, &h.snapshot); err != nil {
+		h.snapshot.stale = true
+
+		return fmt.Errorf("check storage history for release %q: %w", h.releaseName, err)
 	}
 
 	return nil
@@ -226,11 +213,15 @@ func (h *History) RollbackRevision(ctx context.Context, version int) (Revision, 
 	return Revision{}, fmt.Errorf("%w: no previous successfully deployed revision for release %q", ErrReleaseNotFound, h.releaseName)
 }
 
-func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, targetStatus helmreleasecommon.Status, opts UpdateReleaseStateOptions) error {
+func (h *History) UpdateReleaseState(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseStateOptions) error {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	if h.releaseName != revision.Name {
+	if _, err := ReleaseStatus(ctx, rel); err != nil {
+		return fmt.Errorf("get target release status: %w", err)
+	}
+
+	if h.releaseName != rel.Name() {
 		return errors.New("release name differs from history")
 	}
 
@@ -239,15 +230,31 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, tar
 		return fmt.Errorf("load history before updating revision: %w", err)
 	}
 
-	entry := h.snapshot.entry(revision.Version)
+	entry := h.snapshot.entry(rel.Version())
 	if entry == nil || !entry.visible {
 		return ErrReleaseNotFound
 	}
 
-	if err := h.storage.updateRevisionState(writeCtx, revision, targetStatus, &h.snapshot, opts); err != nil {
+	if rel.Namespace() != h.storage.namespace {
+		return fmt.Errorf("release namespace %q differs from storage namespace %q", rel.Namespace(), h.storage.namespace)
+	}
+
+	if !opts.KeepDeployedTimestamps {
+		now := time.Now()
+		rel.SetFirstDeployed(now)
+		rel.SetLastDeployed(now)
+	}
+
+	if err := h.storage.updateRevisionHeadState(writeCtx, entry, rel, &h.snapshot, opts); err != nil {
 		h.snapshot.stale = true
 
-		return fmt.Errorf("update release state: %w", err)
+		return fmt.Errorf("update state of revision %d: %w", rel.Version(), err)
+	}
+
+	if !entry.visible || entry.revision.Deleting || entry.revision.Status != rel.Status() {
+		h.snapshot.stale = true
+
+		return fmt.Errorf("updated revision %d of release %q was not stored as a readable %s revision", rel.Version(), rel.Name(), rel.Status())
 	}
 
 	return nil

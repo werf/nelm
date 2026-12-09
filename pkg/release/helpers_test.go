@@ -329,6 +329,47 @@ func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Re
 	return obj, state, nil
 }
 
+func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespace string) {
+	t.Helper()
+	ctx := t.Context()
+	storage := newReleaseStorage(namespace, backend, 0)
+	rel := statusGrowthTestRelease(t, namespace, "quota-promotion")
+	require.NoError(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rel)))
+	objects, err := backend.metadataClient.Resource(backend.gvr()).Namespace(namespace).List(ctx, metav1.ListOptions{})
+	require.NoError(t, err)
+
+	quotas := backend.client.CoreV1().ResourceQuotas(namespace)
+	key := corev1.ResourceName("count/" + backend.gvr().Resource)
+	quota, err := quotas.Create(ctx, &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "promotion-"},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{key: *resource.NewQuantity(int64(len(objects.Items)+1), resource.DecimalSI)}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		current, err := quotas.Get(ctx, quota.Name, metav1.GetOptions{})
+		require.NoError(c, err)
+		assert.Contains(c, current.Status.Hard, key)
+	}, 30*time.Second, 200*time.Millisecond)
+
+	err = updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), RevisionState{Status: helmreleasecommon.StatusSuperseded})
+	require.True(t, apierrors.IsForbidden(err), "%v", err)
+	before, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{})
+	require.NoError(t, err)
+	require.False(t, before.Multipart)
+	require.NoError(t, quotas.Delete(ctx, quota.Name, metav1.DeleteOptions{}))
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		err := updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), RevisionState{Status: helmreleasecommon.StatusSuperseded})
+		assert.NoError(c, err)
+	}, 15*time.Second, 200*time.Millisecond)
+
+	after, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
+	require.NoError(t, err)
+	require.True(t, after.Multipart)
+	require.Equal(t, rel.Config, after.Config)
+	require.Equal(t, helmreleasecommon.StatusSuperseded, after.State.Status)
+	require.Equal(t, rel.Info.Description, after.State.Description)
+}
+
 func newTestLifecycleRelease(t *testing.T, multipart bool) *helmrelease.Release {
 	t.Helper()
 
@@ -348,6 +389,33 @@ func newTestLifecycleRelease(t *testing.T, multipart bool) *helmrelease.Release 
 	rel.Info.Annotations = map[string]string{"team": "core"}
 
 	return rel
+}
+
+// statusGrowthTestRelease returns a failed ordinary release that fits one storage object, but needs
+// multipart storage once its status becomes superseded.
+func statusGrowthTestRelease(t *testing.T, namespace, name string) *helmrelease.Release {
+	t.Helper()
+
+	rls := multipartTestRelease(t, 1)
+	rls.Name, rls.Namespace = name, namespace
+	rls.Info.Description = "stored description"
+	payload := rls.Config["large"].(string)
+
+	size := func(length int, status helmreleasecommon.Status) int {
+		rls.Config["large"], rls.Info.Status = payload[:length], status
+		obj, err := newStoredObject(namespace, rls, storageLabelCreatedAt)
+		require.NoError(t, err)
+
+		return len(obj.Body)
+	}
+
+	length := sort.Search(len(payload), func(length int) bool {
+		return size(length, helmreleasecommon.StatusFailed) > multipartObjectLimit
+	}) - 1
+	require.Greater(t, size(length, helmreleasecommon.StatusSuperseded), multipartObjectLimit)
+	rls.Config["large"], rls.Info.Status = payload[:length], helmreleasecommon.StatusFailed
+
+	return rls
 }
 
 func testMultipartCommitOrder(t *testing.T, config *rest.Config, kubeconfig, namespace string, backend *kubeStorageBackend, order string) {
@@ -441,51 +509,6 @@ func testMultipartCommitOrder(t *testing.T, config *rest.Config, kubeconfig, nam
 	objects, err := backend.multipartMetadata(ctx, namespace, rel.Name, 1)
 	require.NoError(t, err)
 	require.Empty(t, objects)
-}
-
-func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespace string) {
-	t.Helper()
-	ctx := t.Context()
-	storage := newReleaseStorage(namespace, backend, 0)
-	rel := multipartTestRelease(t, 1)
-	rel.Name, rel.Namespace = "quota-promotion", namespace
-	payload := rel.Config["large"].(string)
-	rel.Config["large"] = payload[:900000]
-	require.NoError(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rel)))
-	state := revisionStateFromRelease(rel)
-	state.Description = payload[900000:1150000]
-	objects, err := backend.metadataClient.Resource(backend.gvr()).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	require.NoError(t, err)
-
-	quotas := backend.client.CoreV1().ResourceQuotas(namespace)
-	key := corev1.ResourceName("count/" + backend.gvr().Resource)
-	quota, err := quotas.Create(ctx, &corev1.ResourceQuota{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: "promotion-"},
-		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{key: *resource.NewQuantity(int64(len(objects.Items)+1), resource.DecimalSI)}},
-	}, metav1.CreateOptions{})
-	require.NoError(t, err)
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		current, err := quotas.Get(ctx, quota.Name, metav1.GetOptions{})
-		require.NoError(c, err)
-		assert.Contains(c, current.Status.Hard, key)
-	}, 30*time.Second, 200*time.Millisecond)
-
-	err = updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), state)
-	require.True(t, apierrors.IsForbidden(err), "%v", err)
-	before, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{})
-	require.NoError(t, err)
-	require.False(t, before.Multipart)
-	require.NoError(t, quotas.Delete(ctx, quota.Name, metav1.DeleteOptions{}))
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		err := updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), state)
-		assert.NoError(c, err)
-	}, 15*time.Second, 200*time.Millisecond)
-
-	after, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
-	require.NoError(t, err)
-	require.True(t, after.Multipart)
-	require.Equal(t, rel.Config, after.Config)
-	require.Equal(t, state.Description, after.State.Description)
 }
 
 func editTestMultipartReleaseFile(t *testing.T, body map[string]any, edit func(file map[string]any)) {
@@ -609,6 +632,41 @@ func rewriteTestHeadBody(t *testing.T, s *testKubeStorage, name string, rewrite 
 
 	editTestHeadBody(t, head, rewrite)
 	require.NoError(t, s.backend.update(t.Context(), head))
+}
+
+// staleTestLifecycleAccessor returns a full copy of the release with the target status and with
+// payload, description and dates that differ from the stored ones.
+func staleTestLifecycleAccessor(t *testing.T, rel *helmrelease.Release, status helmreleasecommon.Status) helmrel.Accessor {
+	t.Helper()
+
+	stale, err := multipartTestAccessor(t, rel).Copy()
+	require.NoError(t, err)
+
+	staleRelease := stale.Releaser().(*helmrelease.Release)
+	staleRelease.Manifest = "stale manifest"
+	staleRelease.Config = map[string]any{"stale": true}
+	staleRelease.Info.Description = "stale description"
+	staleRelease.Info.FirstDeployed = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	staleRelease.Info.LastDeployed = time.Date(2020, 1, 2, 0, 0, 0, 0, time.UTC)
+	staleRelease.Info.Deleted = time.Time{}
+
+	stale.SetStatus(status)
+
+	return stale
+}
+
+func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state RevisionState) error {
+	t.Helper()
+
+	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	require.NoError(t, err)
+
+	rel := multipartTestAccessor(t, &helmrelease.Release{Name: revision.Name, Namespace: revision.Namespace, Version: revision.Version, Info: releaseFromRevisionState(state)})
+	if err := history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}); err != nil {
+		return fmt.Errorf("update test revision: %w", err)
+	}
+
+	return nil
 }
 
 func countActions(actions []k8stesting.Action, verb string) int {
@@ -826,7 +884,7 @@ func newTestMetadataPage(next string, objectLabels ...map[string]string) *metav1
 
 func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorage {
 	t.Helper()
-	s := newTestKubeStorage(t, kind, testNamespace, 0)
+	s := newTestKubeHistoryStorage(t, kind, testNamespace, 0)
 
 	resource := s.backend.gvr().Resource
 	s.client.PrependReactor("*", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -902,9 +960,17 @@ func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorag
 
 		return false, nil, nil
 	})
-	s.metadataClient.PrependReactor("list", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+
+	return s
+}
+
+func newTestKubeHistoryStorage(t *testing.T, kind kubeStorageKind, namespace string, historyLimit int) *testKubeStorage {
+	t.Helper()
+	s := newTestKubeStorage(t, kind, namespace, historyLimit)
+
+	s.metadataClient.PrependReactor("list", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 		kindName := "Secret"
-		if kind == kubeStorageKindConfigMap {
+		if s.backend.kind == kubeStorageKindConfigMap {
 			kindName = "ConfigMap"
 		}
 
@@ -1221,23 +1287,7 @@ func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage *Release
 	history, err := BuildHistory(ctx, rel.Name(), storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
-	return storage.updateRevisionState(ctx, NewRevisionFromAccessor(rel), helmreleasecommon.Status(rel.Status()), &history.snapshot, UpdateReleaseStateOptions{KeepDeployedTimestamps: true})
-}
-
-func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state RevisionState) error {
-	t.Helper()
-
-	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-	require.NoError(t, err)
-
-	opts := UpdateReleaseStateOptions{KeepDeployedTimestamps: true, Lifecycle: &ReleaseLifecycle{
-		FirstDeployed: state.FirstDeployed, LastDeployed: state.LastDeployed, Deleted: state.Deleted, Description: state.Description,
-	}}
-	if err := storage.updateRevisionState(ctx, revision, state.Status, &history.snapshot, opts); err != nil {
-		return fmt.Errorf("update test revision: %w", err)
-	}
-
-	return nil
+	return history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true})
 }
 
 func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *ReleaseStorage, rls *helmrelease.Release) error {
@@ -1246,5 +1296,12 @@ func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *Releas
 	obj, err := newStoredObject(storage.namespace, rls, storageLabelModifiedAt)
 	require.NoError(t, err)
 
-	return storage.updateOrdinaryRelease(ctx, rls, obj, nil, nil)
+	current, err := storage.backend.get(ctx, obj.Namespace, obj.Key)
+	if err != nil {
+		return fmt.Errorf("read test revision: %w", err)
+	}
+
+	obj.UID, obj.ResourceVersion, obj.Body = current.UID, current.ResourceVersion, nil
+
+	return storage.updateOrdinaryRevisionState(ctx, obj, multipartTestAccessor(t, rls), true, &historyMetadata{name: rls.Name})
 }

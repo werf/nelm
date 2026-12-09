@@ -194,10 +194,7 @@ func addFailureReleaseOperations(failedPlan, plan *Plan, releaseInfos []*Release
 			continue
 		}
 
-		relID := releaseID(info.Revision.Namespace, info.Revision.Name, info.Revision.Version)
-		if info.State == nil {
-			relID = releaseID(info.Release.Accessor.Namespace(), info.Release.Accessor.Name(), info.Release.Accessor.Version())
-		}
+		relID := releaseID(info.Release.Accessor.Namespace(), info.Release.Accessor.Name(), info.Release.Accessor.Version())
 
 		releaseOpIDs := []string{
 			OperationID(OperationTypeCreateRelease, OperationVersionCreateRelease, 0, relID),
@@ -579,15 +576,6 @@ func addFailStuckReleaseOps(plan *Plan, info *ReleaseInfo) error {
 }
 
 func addFailedReleaseOps(plan *Plan, info *ReleaseInfo) error {
-	if info.State != nil {
-		state := *info.State
-		state.Status = helmreleasecommon.StatusFailed
-		op := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Config: &OperationConfigUpdateRelease{ReleaseName: info.Revision.Name, ReleaseNamespace: info.Revision.Namespace, ReleaseRevision: info.Revision.Version, State: &state, Release: info.Release}}
-		lo.Must0(plan.AddOperationChain().AddOperation(op).Stage(common.StageInit).Do())
-
-		return nil
-	}
-
 	failedRel, err := info.Release.Accessor.Copy()
 	if err != nil {
 		return fmt.Errorf("copy release: %w", err)
@@ -876,12 +864,33 @@ func addSupersedeReleaseOps(plan *Plan, info *ReleaseInfo) error {
 }
 
 func addUninstallReleaseOps(plan *Plan, info *ReleaseInfo) error {
-	state := *info.State
-	state.Status = helmreleasecommon.StatusUninstalling
-	uninstallingOp := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Config: &OperationConfigUpdateRelease{ReleaseName: info.Revision.Name, ReleaseNamespace: info.Revision.Namespace, ReleaseRevision: info.Revision.Version, State: &state, Release: info.Release}}
+	uninstallingRel, err := info.Release.Accessor.Copy()
+	if err != nil {
+		return fmt.Errorf("copy release: %w", err)
+	}
+
+	uninstallingRel.SetStatus(helmreleasecommon.StatusUninstalling)
+
+	uninstallingOp := &Operation{
+		Type:     OperationTypeUpdateRelease,
+		Version:  OperationVersionUpdateRelease,
+		Category: OperationCategoryRelease,
+		Config: &OperationConfigUpdateRelease{
+			Release: &release.VersionedRelease{Accessor: uninstallingRel},
+		},
+	}
 	lo.Must0(plan.AddOperationChain().AddOperation(uninstallingOp).Stage(common.StageInit).Do())
 
-	uninstalledOp := &Operation{Type: OperationTypeDeleteRelease, Version: OperationVersionDeleteRelease, Category: OperationCategoryRelease, Config: &OperationConfigDeleteRelease{ReleaseName: info.Revision.Name, ReleaseNamespace: info.Revision.Namespace, ReleaseRevision: info.Revision.Version}}
+	uninstalledOp := &Operation{
+		Type:     OperationTypeDeleteRelease,
+		Version:  OperationVersionDeleteRelease,
+		Category: OperationCategoryRelease,
+		Config: &OperationConfigDeleteRelease{
+			ReleaseName:      uninstallingRel.Name(),
+			ReleaseNamespace: uninstallingRel.Namespace(),
+			ReleaseRevision:  uninstallingRel.Version(),
+		},
+	}
 	lo.Must0(plan.AddOperationChain().AddOperation(uninstalledOp).Stage(common.StageFinal).Do())
 
 	return nil

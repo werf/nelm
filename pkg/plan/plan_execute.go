@@ -16,9 +16,7 @@ import (
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/kubedog/pkg/informer"
 	"github.com/werf/nelm/v2/pkg/common"
-	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
-	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
 	"github.com/werf/nelm/v2/pkg/release"
@@ -364,42 +362,22 @@ func execOpUpdate(ctx context.Context, op *Operation, releaseNamespace string, c
 func execOpUpdateRelease(ctx context.Context, op *Operation, history release.Historier) error {
 	opConfig := op.Config.(*OperationConfigUpdateRelease)
 
-	opts := release.UpdateReleaseStateOptions{KeepDeployedTimestamps: opConfig.KeepDeployedTimestamps}
-
-	var state release.RevisionState
-	if opConfig.State != nil {
-		state = *opConfig.State
-	} else {
-		if opConfig.Release == nil || opConfig.Release.Accessor == nil {
-			return errors.New("release or state is required for release update")
-		}
-
-		var info *helmrelease.Info
-		switch r := opConfig.Release.Accessor.Releaser().(type) {
-		case *helmrelease.Release:
-			info = r.Info
-		case *v2release.Release:
-			info = (*helmrelease.Info)(r.Info)
-		}
-
-		if info == nil {
-			return errors.New("release info is required for release update")
-		}
-
-		state = release.RevisionState{Status: info.Status, FirstDeployed: info.FirstDeployed, LastDeployed: info.LastDeployed, Deleted: info.Deleted, Description: info.Description}
+	if opConfig.Release == nil || opConfig.Release.Accessor == nil {
+		return errors.New("release is required for release update")
 	}
 
-	opts.Lifecycle = &release.ReleaseLifecycle{FirstDeployed: state.FirstDeployed, LastDeployed: state.LastDeployed, Deleted: state.Deleted, Description: state.Description}
-	if opConfig.Release != nil {
-		opts.FullRelease = opConfig.Release.Accessor
-	}
+	if err := history.UpdateReleaseState(ctx, opConfig.Release.Accessor, release.UpdateReleaseStateOptions{
+		KeepDeployedTimestamps: opConfig.KeepDeployedTimestamps,
+	}); err != nil {
+		if errors.Is(err, release.ErrReleaseNotFound) {
+			if opConfig.IgnoreNotFound {
+				return nil
+			}
 
-	namespace, name, version := updateReleaseIdentity(opConfig)
-
-	revision := release.Revision{Name: name, Namespace: namespace, Version: version}
-	if err := history.UpdateReleaseState(ctx, revision, state.Status, opts); err != nil {
-		if (opConfig.IgnoreNotFound || state.Status == helmreleasecommon.StatusSuperseded) && errors.Is(err, release.ErrReleaseNotFound) {
-			return nil
+			// Plans saved before supersede operations got IgnoreNotFound still rely on it.
+			if status, statusErr := release.ReleaseStatus(ctx, opConfig.Release.Accessor); statusErr == nil && status == helmreleasecommon.StatusSuperseded {
+				return nil
+			}
 		}
 
 		return fmt.Errorf("update release: %w", err)
