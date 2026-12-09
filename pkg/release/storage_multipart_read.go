@@ -95,11 +95,7 @@ func (b *kubeStorageBackend) headPayload(ctx context.Context, head *storedObject
 		return multipartStateFromRelease(head, rls)
 	}
 
-	if err := b.checkOrdinaryHead(ctx, head, revision); err != nil {
-		return nil, err
-	}
-
-	return nil, nil //nolint:nilnil // A nil state without an error is an ordinary revision.
+	return nil, b.checkOrdinaryHead(ctx, head, revision)
 }
 
 func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
