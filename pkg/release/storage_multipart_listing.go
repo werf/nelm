@@ -12,32 +12,6 @@ type revisionHead struct {
 	revision Revision
 }
 
-func (s *ReleaseStorage) historySummary(ctx context.Context, body *storedObject, selected map[string]revisionHead) (RevisionSummary, bool, error) {
-	if selected == nil {
-		revision, ok, err := listedHeadRevision(ctx, body)
-		if err != nil || !ok {
-			return RevisionSummary{}, false, err
-		}
-
-		return s.revisionSummary(ctx, revision, body), true, nil
-	}
-
-	head, ok := selected[body.Key]
-	if !ok {
-		return RevisionSummary{}, false, nil
-	}
-
-	obj, rev := head.object, head.revision
-	if (obj.UID != "" && body.UID != "" && obj.UID != body.UID) ||
-		(obj.ResourceVersion != "" && body.ResourceVersion != "" && obj.ResourceVersion != body.ResourceVersion) {
-		err := fmt.Errorf("storage object %q for release %s/%s revision %d changed since its metadata was read; retry reading", obj.Key, rev.Namespace, rev.Name, rev.Version)
-
-		return RevisionSummary{Revision: rev, DecodeErr: err}, true, nil
-	}
-
-	return s.revisionSummary(ctx, rev, body), true, nil
-}
-
 func listedHeadRevision(ctx context.Context, head *storedObject) (Revision, bool, error) {
 	revision, ok, err := revisionFromHead(head)
 	if err != nil {
@@ -51,6 +25,16 @@ func listedHeadRevision(ctx context.Context, head *storedObject) (Revision, bool
 	}
 
 	return revision, ok, nil
+}
+
+func checkHeadIdentity(head revisionHead, body *storedObject) error {
+	obj := head.object
+	if (obj.UID != "" && body.UID != "" && obj.UID != body.UID) ||
+		(obj.ResourceVersion != "" && body.ResourceVersion != "" && obj.ResourceVersion != body.ResourceVersion) {
+		return fmt.Errorf("storage object %q for release %s/%s revision %d changed since its metadata was read; retry reading", obj.Key, head.revision.Namespace, head.revision.Name, head.revision.Version)
+	}
+
+	return nil
 }
 
 func multipartMarked(head *storedObject) bool {

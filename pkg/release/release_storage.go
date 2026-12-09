@@ -261,12 +261,10 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 		return nil, errors.New("release name is required")
 	}
 
-	_, kubernetes := s.backend.(*kubeStorageBackend)
-
 	var (
-		result   []RevisionSummary
-		versions []int
-		selected map[string]revisionHead
+		result        []RevisionSummary
+		versions      []int
+		expectedHeads map[string]revisionHead
 	)
 	if opts.Limit > 0 {
 		heads, err := s.readableRevisions(ctx, namespace, name)
@@ -277,18 +275,16 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 		heads = heads[max(0, len(heads)-opts.Limit):]
 		result = make([]RevisionSummary, 0, len(heads))
 
-		if kubernetes {
-			selected = make(map[string]revisionHead, len(heads))
-		}
+		expectedHeads = make(map[string]revisionHead)
 
 		for _, head := range heads {
-			if kubernetes && head.revision.Deleting {
+			if head.revision.Deleting {
 				result = append(result, RevisionSummary{Revision: head.revision, DecodeErr: deletingRevisionError(head.revision)})
 				continue
 			}
 
-			if kubernetes {
-				selected[head.object.Key] = head
+			if head.object.UID != "" || head.object.ResourceVersion != "" {
+				expectedHeads[head.object.Key] = head
 			}
 
 			versions = append(versions, head.revision.Version)
@@ -300,33 +296,35 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 	}
 
 	if err := s.backend.listWithBodies(ctx, namespace, name, versions, func(obj *storedObject) error {
-		if kubernetes {
-			row, ok, err := s.historySummary(ctx, obj, selected)
-			if ok {
-				result = append(result, row)
+		var revision Revision
+		if head, ok := expectedHeads[obj.Key]; ok {
+			revision = head.revision
+			if err := checkHeadIdentity(head, obj); err != nil {
+				result = append(result, RevisionSummary{Revision: revision, DecodeErr: err})
+
+				return nil
+			}
+		} else {
+			var (
+				ok  bool
+				err error
+			)
+
+			revision, ok, err = s.listedRevision(ctx, obj)
+			if err != nil {
+				return fmt.Errorf("read revision from storage object %q: %w", obj.Key, err)
 			}
 
-			return err
+			if !ok {
+				return nil
+			}
 		}
 
-		revision, ok, err := revisionFromStoredObject(obj)
-		if err != nil {
-			log.Default.Error(ctx, "Skipped storage object of release %q: %s", name, err)
-		} else if ok {
-			result = append(result, s.revisionSummary(ctx, revision, obj))
-		}
+		result = append(result, s.revisionSummary(ctx, revision, obj))
 
 		return nil
 	}); err != nil {
-		if !kubernetes {
-			return nil, fmt.Errorf("list release objects of release %q (namespace: %q): %w", name, namespace, err)
-		}
-
-		if opts.Limit > 0 {
-			return nil, fmt.Errorf("read latest %d summaries for release %q: %w", opts.Limit, name, err)
-		}
-
-		return nil, fmt.Errorf("list summary candidates for release %q: %w", name, err)
+		return nil, fmt.Errorf("list revision summaries for release %q (namespace: %q): %w", name, namespace, err)
 	}
 
 	sort.Slice(result, func(i, j int) bool { return result[i].Revision.Version < result[j].Revision.Version })
@@ -586,7 +584,7 @@ func (s *ReleaseStorage) readableRevisions(ctx context.Context, namespace, name 
 
 	byVersion := make(map[int]revisionHead, len(objects))
 	for _, obj := range objects {
-		revision, ok, err := listedHeadRevision(ctx, obj)
+		revision, ok, err := s.listedRevision(ctx, obj)
 		if err != nil {
 			return nil, fmt.Errorf("select revisions of release %q: %w", name, err)
 		}
