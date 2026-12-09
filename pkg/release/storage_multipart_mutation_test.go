@@ -263,7 +263,7 @@ func TestMultipartMetadataUpdateFailureLeavesHeadIntact(t *testing.T) {
 						state := revisionStateFromRelease(rls)
 						state.Status = helmreleasecommon.StatusFailed
 
-						return updateTestRevisionState(ctx, t, s.storage, revision, state, updateRevisionStateOptions{})
+						return updateTestRevisionState(ctx, t, s.storage, revision, state)
 					case "labels":
 						return s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "new"})
 					default:
@@ -324,7 +324,7 @@ func TestMultipartMetadataUpdateRejectsChangedHead(t *testing.T) {
 	changed, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rls.Name, 1))
 	require.NoError(t, err)
 
-	err = history.UpdateReleaseState(ctx, revisions[0], RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{})
+	err = history.UpdateReleaseState(ctx, revisions[0], helmreleasecommon.StatusFailed, UpdateReleaseStateOptions{})
 	require.Error(t, err)
 
 	observed, err := s.backend.getObjectMetadata(ctx, testNamespace, changed.Key)
@@ -353,7 +353,7 @@ func TestMultipartOriginAnnotationAloneDoesNotAuthorizeOverwrite(t *testing.T) {
 	require.NoError(t, s.backend.update(ctx, replacement))
 	s.client.ClearActions()
 
-	err = updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, revisionStateFromRelease(rls), updateRevisionStateOptions{})
+	err = updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, revisionStateFromRelease(rls))
 	require.ErrorIs(t, err, ErrReleaseUndecodable)
 	assert.Zero(t, countActions(s.client.Actions(), "update"))
 
@@ -484,7 +484,7 @@ func TestMultipartStateUpdateRewritesOnlyTheHead(t *testing.T) {
 
 			next := before.Info
 			next.Status, next.Description, next.LastDeployed = helmreleasecommon.StatusFailed, "failure", time.Now().UTC().Truncate(time.Second)
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, next, updateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, next))
 
 			for _, action := range s.client.Actions() {
 				if action.GetVerb() == "get" {
@@ -529,7 +529,7 @@ func TestMultipartUnpublishedAttemptRejectsUpdates(t *testing.T) {
 	s.client.ClearActions()
 
 	require.ErrorIs(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"user": "new"}), ErrReleaseNotFound)
-	require.ErrorIs(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, RevisionState{Status: helmreleasecommon.StatusFailed}, updateRevisionStateOptions{}), ErrReleaseNotFound)
+	require.ErrorIs(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, RevisionState{Status: helmreleasecommon.StatusFailed}), ErrReleaseNotFound)
 
 	assert.Zero(t, countActions(s.metadataClient.Actions(), "patch"))
 
@@ -551,7 +551,7 @@ func TestOrdinaryMetadataUpdatePreservesProvenance(t *testing.T) {
 
 			state := revisionStateFromRelease(rls)
 			state.Status = helmreleasecommon.StatusSuperseded
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state, updateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state))
 			head, err := s.backend.get(ctx, testNamespace, obj.Key)
 			require.NoError(t, err)
 			assert.NotContains(t, head.Annotations, storageAnnotationReleaseVersion)
@@ -581,7 +581,7 @@ func TestOrdinaryStateUpdatePromotesToMultipart(t *testing.T) {
 			require.Greater(t, len(grown.Body), multipartObjectLimit)
 
 			revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, revisionStateFromRelease(rls), updateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, revisionStateFromRelease(rls)))
 
 			promoted, _, err := s.backend.readMultipartState(ctx, revision)
 			require.NoError(t, err)
@@ -609,7 +609,7 @@ func TestOrdinaryStateUpdateReusesReadObjects(t *testing.T) {
 
 			state := revisionStateFromRelease(rls)
 			state.Status = helmreleasecommon.StatusFailed
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state, updateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state))
 
 			for _, action := range s.client.Actions() {
 				if action.GetVerb() == "get" {
@@ -755,7 +755,7 @@ func TestRevisionMetadataRejectsNamespaceMismatch(t *testing.T) {
 	revision := Revision{Name: rls.Name, Namespace: "another-namespace", Version: 1}
 	state := revisionStateFromRelease(rls)
 	state.Status = helmreleasecommon.StatusFailed
-	require.Error(t, updateTestRevisionState(ctx, t, s.storage, revision, state, updateRevisionStateOptions{}))
+	require.Error(t, updateTestRevisionState(ctx, t, s.storage, revision, state))
 	assert.Empty(t, s.client.Actions())
 }
 
@@ -803,7 +803,7 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 					return false, nil, nil
 				})
 
-				err = history.UpdateReleaseState(ctx, before[0], RevisionState{Status: helmreleasecommon.StatusFailed}, UpdateReleaseStateOptions{})
+				err = history.UpdateReleaseState(ctx, before[0], helmreleasecommon.StatusFailed, UpdateReleaseStateOptions{})
 
 				require.ErrorContains(t, err, "does not match updated revision")
 
@@ -831,7 +831,7 @@ func TestStorageMutationFidelity(t *testing.T) {
 			obj.Body = encodeHelmRelease(t, rls)
 			obj.Annotations = map[string]string{"team": "other"}
 			require.NoError(t, s.backend.create(ctx, obj))
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rls), revisionStateFromRelease(rls), updateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rls), revisionStateFromRelease(rls)))
 			got, err := s.storage.LoadRevisionSummary(ctx, revisionFromRelease(rls))
 			require.NoError(t, err)
 			assert.Equal(t, "legacy", got.Annotations["team"])

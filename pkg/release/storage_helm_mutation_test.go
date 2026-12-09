@@ -69,7 +69,7 @@ func TestUninstallingRevisionsAcceptedByHelmOperationsCheck(t *testing.T) {
 			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
 			state := revisionStateFromRelease(multipartTestRelease(t, 1))
 			state.Status = helmreleasecommon.StatusUninstalling
-			require.NoError(t, updateTestRevisionState(t.Context(), t, s.storage, Revision{Name: "multipart", Namespace: testNamespace, Version: 1}, state, updateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(t.Context(), t, s.storage, Revision{Name: "multipart", Namespace: testNamespace, Version: 1}, state))
 		}},
 		{name: "older revision left by Helm", setup: func(t *testing.T, s *testKubeStorage) {
 			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))

@@ -635,7 +635,7 @@ func TestReleaseStorageMutationsRequireHistorySnapshot(t *testing.T) {
 			return s.removeRevision(ctx, name, 1, snapshot)
 		}},
 		{"update", func(s *ReleaseStorage, snapshot *historyMetadata) error {
-			return s.updateRevisionState(ctx, revision, RevisionState{Status: helmreleasecommon.StatusDeployed}, snapshot, updateRevisionStateOptions{})
+			return s.updateRevisionState(ctx, revision, helmreleasecommon.StatusDeployed, snapshot, UpdateReleaseStateOptions{})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

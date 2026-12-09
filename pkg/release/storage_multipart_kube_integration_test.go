@@ -181,7 +181,7 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 						start = time.Now()
 						state := projection.State
 						state.Status = helmreleasecommon.StatusFailed
-						require.NoError(t, updateTestRevisionState(ctx, t, storage, revision, state, updateRevisionStateOptions{}))
+						require.NoError(t, updateTestRevisionState(ctx, t, storage, revision, state))
 
 						measurement.StateWriteDuration, measurement.StateWriteRequests = time.Since(start), requests.Load()
 						obj, stored, err := backend.readMultipartState(ctx, revision)
@@ -193,7 +193,7 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 
 						stale.kubeMeta, stale.UID, stale.ResourceVersion = obj.kubeMeta, obj.UID, obj.ResourceVersion
 						state.Status = helmreleasecommon.StatusSuperseded
-						require.NoError(t, updateTestRevisionState(ctx, t, storage, revision, state, updateRevisionStateOptions{}))
+						require.NoError(t, updateTestRevisionState(ctx, t, storage, revision, state))
 						require.True(t, apierrors.IsConflict(backend.writeMultipartObject(ctx, stale, false)), "real API must reject a stale CAS")
 						requests.Store(0)
 

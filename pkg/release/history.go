@@ -10,22 +10,33 @@ import (
 	"github.com/samber/lo"
 
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
+	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
 
 var _ Historier = (*History)(nil)
 
 type Historier interface {
 	CreateRelease(ctx context.Context, rel helmrel.Accessor) error
-	UpdateReleaseState(ctx context.Context, revision Revision, state RevisionState, opts UpdateReleaseStateOptions) error
+	UpdateReleaseState(ctx context.Context, revision Revision, targetStatus helmreleasecommon.Status, opts UpdateReleaseStateOptions) error
 	DeleteRelease(ctx context.Context, name string, revision int) error
 }
 
 type UpdateReleaseStateOptions struct {
-	// KeepDeployedTimestamps leaves the first and last deployed times of the release as they are
-	// instead of setting them to now.
+	// With KeepDeployedTimestamps, use the lifecycle's dates or keep the stored dates if Lifecycle is nil.
+	// Otherwise both dates are set to the same execution time.
 	KeepDeployedTimestamps bool
-	Release                helmrel.Accessor
-	FullRelease            helmrel.Accessor
+	// FullRelease is a complete, already observed ordinary payload, not the desired state.
+	FullRelease helmrel.Accessor
+	// Nil keeps the stored lifecycle. A plan supplies a complete snapshot, including zero values.
+	// KeepDeployedTimestamps still controls whether the deployment dates are used.
+	Lifecycle *ReleaseLifecycle
+}
+
+type ReleaseLifecycle struct {
+	FirstDeployed time.Time
+	LastDeployed  time.Time
+	Deleted       time.Time
+	Description   string
 }
 
 type History struct {
@@ -215,7 +226,7 @@ func (h *History) RollbackRevision(ctx context.Context, version int) (Revision, 
 	return Revision{}, fmt.Errorf("%w: no previous successfully deployed revision for release %q", ErrReleaseNotFound, h.releaseName)
 }
 
-func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, state RevisionState, opts UpdateReleaseStateOptions) error {
+func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, targetStatus helmreleasecommon.Status, opts UpdateReleaseStateOptions) error {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
@@ -233,12 +244,7 @@ func (h *History) UpdateReleaseState(ctx context.Context, revision Revision, sta
 		return ErrReleaseNotFound
 	}
 
-	update := updateRevisionStateOptions{Release: opts.Release, FullRelease: opts.FullRelease}
-	if !opts.KeepDeployedTimestamps {
-		update.DeployedAt = time.Now()
-	}
-
-	if err := h.storage.updateRevisionState(writeCtx, revision, state, &h.snapshot, update); err != nil {
+	if err := h.storage.updateRevisionState(writeCtx, revision, targetStatus, &h.snapshot, opts); err != nil {
 		h.snapshot.stale = true
 
 		return fmt.Errorf("update release state: %w", err)

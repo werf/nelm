@@ -77,7 +77,7 @@ func TestKubeMultipartStateUpdateOfAmbiguousHeadChecksHistory(t *testing.T) {
 				s.metadataClient.ClearActions()
 
 				revision := Revision{Name: "multipart", Namespace: testNamespace, Version: 1}
-				err = h.UpdateReleaseState(ctx, revision, RevisionState{Status: common.StatusFailed}, UpdateReleaseStateOptions{})
+				err = h.UpdateReleaseState(ctx, revision, common.StatusFailed, UpdateReleaseStateOptions{})
 
 				assert.Empty(t, s.metadataClient.Actions())
 

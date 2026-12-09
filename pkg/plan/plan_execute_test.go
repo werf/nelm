@@ -15,6 +15,89 @@ import (
 	"github.com/werf/nelm/v2/pkg/release"
 )
 
+func TestExecUpdateReleaseWithoutState(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		config  string
+		wantErr string
+	}{
+		{name: "no release", config: `{}`, wantErr: "release or state is required"},
+		{name: "no release info", config: `{"release":{"version":"v1","release":{"name":"app","namespace":"ns","version":1}}}`, wantErr: "release info is required"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			history := newFrozenUpdateReleaseHistory(t)
+
+			op := &Operation{}
+			require.NoError(t, json.Unmarshal([]byte(`{"type":"update-release","version":1,"category":"release","config":`+tt.config+`}`), op))
+			require.ErrorContains(t, execOpUpdateRelease(t.Context(), op, history), tt.wantErr)
+
+			got, err := history.Release(t.Context(), 1)
+			require.NoError(t, err)
+			assert.Equal(t, string(status.StatusPendingUpgrade), got.Status())
+		})
+	}
+}
+
+func TestExecuteFrozenUpdateReleasePlan(t *testing.T) {
+	const releasePayload = `{"name":"app","namespace":"ns","version":1,"manifest":"planned manifest","info":{"status":"failed","description":"from release","first_deployed":"2001-01-01T00:00:00Z","last_deployed":"2002-01-01T00:00:00Z","deleted":"2003-01-01T00:00:00Z","notes":"planned notes","annotations":{"owner":"planned"}}}`
+
+	date := func(year int) time.Time { return time.Date(year, 1, 1, 0, 0, 0, 0, time.UTC) }
+
+	for _, tt := range []struct {
+		name   string
+		config string
+		want   release.RevisionState
+	}{
+		{
+			name:   "v1 release",
+			config: `{"keepDeployedTimestamps":true,"release":{"version":"v1","release":` + releasePayload + `}}`,
+			want:   release.RevisionState{Status: status.StatusFailed, Description: "from release", FirstDeployed: date(2001), LastDeployed: date(2002), Deleted: date(2003)},
+		},
+		{
+			name:   "v2 release",
+			config: `{"keepDeployedTimestamps":true,"release":{"version":"v2","release":` + releasePayload + `}}`,
+			want:   release.RevisionState{Status: status.StatusFailed, Description: "from release", FirstDeployed: date(2001), LastDeployed: date(2002), Deleted: date(2003)},
+		},
+		{
+			name:   "release with zero lifecycle",
+			config: `{"keepDeployedTimestamps":true,"release":{"version":"v1","release":{"name":"app","namespace":"ns","version":1,"info":{"status":"deployed"}}}}`,
+			want:   release.RevisionState{Status: status.StatusDeployed},
+		},
+		{
+			name:   "state overrides release",
+			config: `{"keepDeployedTimestamps":true,"releaseName":"app","releaseNamespace":"ns","releaseRevision":1,"state":{"status":"superseded","first_deployed":"2004-01-01T00:00:00Z","last_deployed":"2005-01-01T00:00:00Z","description":"from state"},"release":{"version":"v1","release":` + releasePayload + `}}`,
+			want:   release.RevisionState{Status: status.StatusSuperseded, Description: "from state", FirstDeployed: date(2004), LastDeployed: date(2005)},
+		},
+		{
+			name:   "state without release",
+			config: `{"keepDeployedTimestamps":true,"releaseName":"app","releaseNamespace":"ns","releaseRevision":1,"state":{"status":"uninstalled","deleted":"2006-01-01T00:00:00Z"}}`,
+			want:   release.RevisionState{Status: status.StatusUninstalled, Deleted: date(2006)},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := t.Context()
+			history := newFrozenUpdateReleaseHistory(t)
+
+			p := NewPlan()
+			require.NoError(t, json.Unmarshal([]byte(`{"operations":[{"type":"update-release","version":1,"category":"release","iteration":0,"status":"","config":`+tt.config+`}],"edges":[]}`), p))
+			require.NoError(t, ExecutePlan(ctx, "ns", p, nil, nil, nil, history, nil, ExecutePlanOptions{}))
+
+			got, err := history.Release(ctx, 1)
+			require.NoError(t, err)
+
+			rel := got.Releaser().(*v1release.Release)
+			assert.Equal(t, "persisted manifest", rel.Manifest)
+			assert.Equal(t, "persisted notes", rel.Info.Notes)
+			assert.Equal(t, "persisted", rel.Info.Annotations["owner"])
+			assert.Equal(t, tt.want.Status, rel.Info.Status)
+			assert.Equal(t, tt.want.Description, rel.Info.Description)
+			assert.True(t, tt.want.FirstDeployed.Equal(rel.Info.FirstDeployed), "first deployed: %s", rel.Info.FirstDeployed)
+			assert.True(t, tt.want.LastDeployed.Equal(rel.Info.LastDeployed), "last deployed: %s", rel.Info.LastDeployed)
+			assert.True(t, tt.want.Deleted.Equal(rel.Info.Deleted), "deleted: %s", rel.Info.Deleted)
+		})
+	}
+}
+
 func TestReadinessTrackerOptionsIgnoreLogs(t *testing.T) {
 	for _, tt := range []struct {
 		name             string

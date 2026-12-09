@@ -174,14 +174,14 @@ type savedPlanHistory struct {
 	predecessors []helmrel.Accessor
 }
 
-func (h *savedPlanHistory) UpdateReleaseState(ctx context.Context, revision release.Revision, state release.RevisionState, opts release.UpdateReleaseStateOptions) error {
+func (h *savedPlanHistory) UpdateReleaseState(ctx context.Context, revision release.Revision, targetStatus helmreleasestatus.Status, opts release.UpdateReleaseStateOptions) error {
 	if revision.Version != h.newVersion {
 		opts.FullRelease, _ = lo.Find(h.predecessors, func(rel helmrel.Accessor) bool {
 			return rel != nil && rel.Name() == revision.Name && rel.Namespace() == revision.Namespace && rel.Version() == revision.Version
 		})
 	}
 
-	if err := h.Historier.UpdateReleaseState(ctx, revision, state, opts); err != nil {
+	if err := h.Historier.UpdateReleaseState(ctx, revision, targetStatus, opts); err != nil {
 		return fmt.Errorf("update release state: %w", err)
 	}
 

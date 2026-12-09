@@ -203,10 +203,10 @@ func TestMultipartHeadMetadataAfterInterruptedUpdate(t *testing.T) {
 
 			state := revisionStateFromRelease(rel)
 			state.Status = helmreleasecommon.StatusFailed
-			require.Error(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state, updateRevisionStateOptions{}))
+			require.Error(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state))
 			s.client.ReactionChain = s.client.ReactionChain[1:]
 			state.Status = helmreleasecommon.StatusSuperseded
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state, updateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state))
 			got, err := s.backend.get(ctx, testNamespace, head.Key)
 			require.NoError(t, err)
 			assert.Equal(t, "superseded", got.Labels[storageLabelStatus])
@@ -233,14 +233,14 @@ func TestMultipartHeadRejectsDelayedStatusWrite(t *testing.T) {
 
 				return true, nil, apierrors.NewTimeoutError("status write is still pending", 1)
 			})
-			err := updateTestRevisionState(ctx, t, s.storage, revision, RevisionState{Status: helmreleasecommon.StatusSuperseded}, updateRevisionStateOptions{})
+			err := updateTestRevisionState(ctx, t, s.storage, revision, RevisionState{Status: helmreleasecommon.StatusSuperseded})
 			require.True(t, apierrors.IsTimeout(err), "%v", err)
 
 			s.client.ReactionChain = s.client.ReactionChain[1:]
 
 			require.Equal(t, storageKey(rel.Name, 1), delayed.Key)
 
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, RevisionState{Status: helmreleasecommon.StatusFailed}, updateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, RevisionState{Status: helmreleasecommon.StatusFailed}))
 			require.True(t, apierrors.IsConflict(s.backend.update(ctx, delayed)))
 
 			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
@@ -483,9 +483,9 @@ func TestMultipartPromotionRetryAfterPartFailure(t *testing.T) {
 
 				return false, nil, nil
 			})
-			require.Error(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state, updateRevisionStateOptions{}))
+			require.Error(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state))
 			s.client.ReactionChain = s.client.ReactionChain[1:]
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state, updateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rel), state))
 			got, err := getTestRelease(ctx, s.storage, rel.Name, 1)
 			require.NoError(t, err)
 			assert.Equal(t, rel.Config, got.Config())
@@ -670,7 +670,7 @@ func TestMultipartRevisionKeepsPartsAcrossStateUpdates(t *testing.T) {
 			promoted.Config["large"] = payload[:900000]
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, promoted)))
 			promoted.Info.Description = payload[900000:1150000]
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: promoted.Name, Namespace: testNamespace, Version: 2}, revisionStateFromRelease(promoted), updateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: promoted.Name, Namespace: testNamespace, Version: 2}, revisionStateFromRelease(promoted)))
 
 			for _, rls := range []*helmrelease.Release{created, promoted} {
 				written := multipartTestPartIdentities(ctx, t, s.backend, rls.Name, rls.Version)
@@ -688,7 +688,7 @@ func TestMultipartRevisionKeepsPartsAcrossStateUpdates(t *testing.T) {
 
 				state := revisionStateFromRelease(rls)
 				state.Status = helmreleasecommon.StatusSuperseded
-				require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: rls.Version}, state, updateRevisionStateOptions{}))
+				require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: rls.Version}, state))
 				require.NoError(t, s.storage.UpdateLabels(ctx, rls.Name, rls.Version, map[string]string{"owner-marker": "set"}))
 
 				assert.Equal(t, written, multipartTestPartIdentities(ctx, t, s.backend, rls.Name, rls.Version))
@@ -737,7 +737,7 @@ func TestMultipartUnfinishedPromotionAllowsOrdinaryUpdate(t *testing.T) {
 	})
 	require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, multipartTestRelease(t, 1)))
 	s.client.ReactionChain = s.client.ReactionChain[1:]
-	require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(ordinary), RevisionState{Status: helmreleasecommon.StatusSuperseded}, updateRevisionStateOptions{}))
+	require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(ordinary), RevisionState{Status: helmreleasecommon.StatusSuperseded}))
 	old, err := getTestRelease(ctx, s.storage, ordinary.Name, 1)
 	require.NoError(t, err)
 	assert.Equal(t, "superseded", old.Status())

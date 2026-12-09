@@ -521,7 +521,7 @@ func TestMultipartReadsReturnIndependentFreshData(t *testing.T) {
 			first.Resources.Manifest = "caller change"
 			state := revisionStateFromRelease(rel)
 			state.Status = helmreleasecommon.StatusSuperseded
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, state, updateRevisionStateOptions{}))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, state))
 			s.client.ClearActions()
 
 			full, err := getTestRelease(ctx, s.storage, rel.Name, 1)

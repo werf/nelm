@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/dominikbraun/graph"
 	"github.com/samber/lo"
@@ -21,6 +22,7 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/legacy/progrep"
+	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
@@ -276,6 +278,29 @@ func makeResourceMeta(name, namespace string, gvk schema.GroupVersionKind) *spec
 		Namespace:        namespace,
 		GroupVersionKind: gvk,
 	}
+}
+
+func newFrozenUpdateReleaseHistory(t *testing.T) *release.History {
+	t.Helper()
+
+	ctx := t.Context()
+	store, err := release.NewReleaseStorage(ctx, "ns", "memory", nil, release.ReleaseStorageOptions{})
+	require.NoError(t, err)
+	history, err := release.BuildHistory(ctx, "app", store, release.BuildHistoryOptions{})
+	require.NoError(t, err)
+
+	persisted := &helmrelease.Release{Name: "app", Namespace: "ns", Version: 1, Manifest: "persisted manifest", Info: &helmrelease.Info{
+		Status:      helmreleasecommon.StatusPendingUpgrade,
+		Description: "persisted",
+		Deleted:     time.Unix(50, 0).UTC(),
+		Notes:       "persisted notes",
+		Annotations: map[string]string{"owner": "persisted"},
+	}}
+	acc, err := helmrel.NewAccessor(persisted)
+	require.NoError(t, err)
+	require.NoError(t, history.CreateRelease(ctx, acc))
+
+	return history
 }
 
 func newTestReleaseAccessorForPlan(t *testing.T, name, namespace string, version int, status helmreleasecommon.Status) helmrel.Accessor {

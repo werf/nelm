@@ -11,8 +11,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/labels"
 
-	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
+	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
@@ -22,12 +22,24 @@ var errMultipartCleanupLimit = errors.New("multipart cleanup metadata limit exce
 
 type multipartCleanupInventory map[string][]*storedObject
 
-type updateRevisionStateOptions struct {
-	DeployedAt time.Time
-	// FullRelease is the complete ordinary payload, not a read projection.
-	FullRelease helmrel.Accessor
-	// Release supplies the desired lifecycle fields. The stored revision supplies the payload.
-	Release helmrel.Accessor
+type revisionStatusUpdate struct {
+	deployedAt   time.Time
+	lifecycle    *ReleaseLifecycle
+	targetStatus helmreleasecommon.Status
+}
+
+func (u revisionStatusUpdate) apply(state RevisionState) RevisionState {
+	state.Status = u.targetStatus
+	if u.lifecycle != nil {
+		state.FirstDeployed, state.LastDeployed = u.lifecycle.FirstDeployed, u.lifecycle.LastDeployed
+		state.Deleted, state.Description = u.lifecycle.Deleted, u.lifecycle.Description
+	}
+
+	if !u.deployedAt.IsZero() {
+		state.FirstDeployed, state.LastDeployed = u.deployedAt, u.deployedAt
+	}
+
+	return state
 }
 
 // FinalizeUninstall removes the multipart placeholders of interrupted publications of the release.
@@ -196,9 +208,9 @@ func (b *kubeStorageBackend) snapshotCleanup(ctx context.Context, namespace, nam
 	return inventory, nil
 }
 
-func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, head *storedObject, stored *multipartState, state RevisionState, metadata *historyMetadata) error {
+func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, head *storedObject, stored *multipartState, update revisionStatusUpdate, metadata *historyMetadata) error {
 	nextState := *stored
-	nextState.Info = state
+	nextState.Info = update.apply(stored.Info)
 
 	base := *head
 	base.Labels, base.Annotations = maps.Clone(head.Labels), maps.Clone(head.Annotations)
@@ -230,7 +242,7 @@ func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, h
 	return nil
 }
 
-func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, revision Revision, head *storedObject, state RevisionState, full helmrel.Accessor, metadata *historyMetadata) error {
+func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, revision Revision, head *storedObject, update revisionStatusUpdate, full helmrel.Accessor, metadata *historyMetadata) error {
 	if full == nil && head.Body == nil {
 		stored, err := s.backend.get(ctx, revision.Namespace, head.Key)
 		if err != nil {
@@ -266,6 +278,7 @@ func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, revisi
 		return fmt.Errorf("%w: multipart state for release %q revision %d is unavailable", ErrReleaseUndecodable, revision.Name, revision.Version)
 	}
 
+	state := update.apply(revisionStateFromInfo(rls.Info))
 	rls.Info.Status = state.Status
 	rls.Info.FirstDeployed = state.FirstDeployed
 	rls.Info.LastDeployed = state.LastDeployed
@@ -295,7 +308,7 @@ func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, revisi
 	return s.updateOrdinaryRelease(ctx, rls, &next, head, metadata)
 }
 
-func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, revision Revision, state RevisionState, fullRelease helmrel.Accessor, metadata *historyMetadata) error {
+func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, revision Revision, update revisionStatusUpdate, fullRelease helmrel.Accessor, metadata *historyMetadata) error {
 	if revision.Name == "" || revision.Namespace == "" || revision.Version <= 0 {
 		return errors.New("release name, namespace and a positive revision are required")
 	}
@@ -344,45 +357,26 @@ func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, revision R
 		}
 
 		if stored != nil {
-			return backend.updateMultipartRevisionState(ctx, head, stored, state, metadata)
+			return backend.updateMultipartRevisionState(ctx, head, stored, update, metadata)
 		}
 
 		helmHead = head
 	}
 
-	return s.updateOrdinaryRevisionState(ctx, revision, helmHead, state, full, metadata)
+	return s.updateOrdinaryRevisionState(ctx, revision, helmHead, update, full, metadata)
 }
 
-func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revision, state RevisionState, metadata *historyMetadata, opts updateRevisionStateOptions) error {
+func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revision, targetStatus helmreleasecommon.Status, metadata *historyMetadata, opts UpdateReleaseStateOptions) error {
 	if err := metadata.require(revision.Name); err != nil {
 		return fmt.Errorf("check history before updating revision: %w", err)
 	}
 
-	if opts.Release != nil {
-		if opts.Release.Name() != revision.Name || opts.Release.Namespace() != revision.Namespace || opts.Release.Version() != revision.Version {
-			return errors.New("release identity differs from selected revision")
-		}
-
-		var info *helmrelease.Info
-		switch r := opts.Release.Releaser().(type) {
-		case *helmrelease.Release:
-			info = r.Info
-		case *v2release.Release:
-			info = (*helmrelease.Info)(r.Info)
-		}
-
-		if info == nil {
-			return errors.New("release info is required for state update")
-		}
-
-		state = revisionStateFromInfo(info)
+	update := revisionStatusUpdate{lifecycle: opts.Lifecycle, targetStatus: targetStatus}
+	if !opts.KeepDeployedTimestamps {
+		update.deployedAt = time.Now()
 	}
 
-	if !opts.DeployedAt.IsZero() {
-		state.FirstDeployed, state.LastDeployed = opts.DeployedAt, opts.DeployedAt
-	}
-
-	if err := s.updateRevisionHeadState(ctx, revision, state, opts.FullRelease, metadata); err != nil {
+	if err := s.updateRevisionHeadState(ctx, revision, update, opts.FullRelease, metadata); err != nil {
 		return fmt.Errorf("write state of revision %d: %w", revision.Version, err)
 	}
 
@@ -392,8 +386,8 @@ func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revis
 	}
 
 	stored := entry.revision
-	if !entry.visible || stored.Deleting || stored.Status != state.Status.String() {
-		return fmt.Errorf("updated revision %d of release %q was not stored as a readable %s revision", revision.Version, revision.Name, state.Status)
+	if !entry.visible || stored.Deleting || stored.Status != targetStatus.String() {
+		return fmt.Errorf("updated revision %d of release %q was not stored as a readable %s revision", revision.Version, revision.Name, targetStatus)
 	}
 
 	return nil

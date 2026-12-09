@@ -32,6 +32,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -328,6 +329,27 @@ func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Re
 	return obj, state, nil
 }
 
+func newTestLifecycleRelease(t *testing.T, multipart bool) *helmrelease.Release {
+	t.Helper()
+
+	rel := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+
+	rel.Info.Resources = map[string][]runtime.Object{"ConfigMap": {}}
+	if multipart {
+		rel = multipartTestRelease(t, 1)
+		rel.Info.Resources = map[string][]runtime.Object{"ConfigMap": {&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap"}}}}
+	}
+
+	rel.Info.FirstDeployed = time.Date(2023, 1, 2, 3, 4, 5, 0, time.UTC)
+	rel.Info.LastDeployed = time.Date(2023, 6, 7, 8, 9, 10, 0, time.UTC)
+	rel.Info.Deleted = time.Date(2023, 11, 12, 13, 14, 15, 0, time.UTC)
+	rel.Info.Description = "stored description"
+	rel.Info.Notes = "stored notes"
+	rel.Info.Annotations = map[string]string{"team": "core"}
+
+	return rel
+}
+
 func testMultipartCommitOrder(t *testing.T, config *rest.Config, kubeconfig, namespace string, backend *kubeStorageBackend, order string) {
 	t.Helper()
 	ctx := t.Context()
@@ -448,14 +470,14 @@ func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespac
 		assert.Contains(c, current.Status.Hard, key)
 	}, 30*time.Second, 200*time.Millisecond)
 
-	err = updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), state, updateRevisionStateOptions{})
+	err = updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), state)
 	require.True(t, apierrors.IsForbidden(err), "%v", err)
 	before, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{})
 	require.NoError(t, err)
 	require.False(t, before.Multipart)
 	require.NoError(t, quotas.Delete(ctx, quota.Name, metav1.DeleteOptions{}))
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		err := updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), state, updateRevisionStateOptions{})
+		err := updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), state)
 		assert.NoError(c, err)
 	}, 15*time.Second, 200*time.Millisecond)
 
@@ -587,12 +609,6 @@ func rewriteTestHeadBody(t *testing.T, s *testKubeStorage, name string, rewrite 
 
 	editTestHeadBody(t, head, rewrite)
 	require.NoError(t, s.backend.update(t.Context(), head))
-}
-
-func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage *ReleaseStorage, rel helmrel.Accessor) error {
-	t.Helper()
-
-	return updateTestRevisionState(ctx, t, storage, NewRevisionFromAccessor(rel), RevisionState{}, updateRevisionStateOptions{Release: rel})
 }
 
 func countActions(actions []k8stesting.Action, verb string) int {
@@ -1095,6 +1111,30 @@ func rewriteTestHeadLabels(t *testing.T, s *testKubeStorage, key string, rewrite
 	require.NoError(t, s.backend.update(t.Context(), head))
 }
 
+// storedTestReleaseInfo returns the release info of an ordinary head, or the state info of a
+// multipart head, whose notes and resources live in parts.
+func storedTestReleaseInfo(t *testing.T, head *storedObject, multipart bool) helmrelease.Info {
+	t.Helper()
+
+	if multipart {
+		state, err := decodeMultipartState(head)
+		require.NoError(t, err)
+
+		return helmrelease.Info{
+			FirstDeployed: state.Info.FirstDeployed,
+			LastDeployed:  state.Info.LastDeployed,
+			Deleted:       state.Info.Deleted,
+			Description:   state.Info.Description,
+			Status:        state.Info.Status,
+		}
+	}
+
+	rel, err := decodeStoredObject(head)
+	require.NoError(t, err)
+
+	return *rel.Info
+}
+
 func summaryVersions(t *testing.T, summaries []RevisionSummary) []int {
 	t.Helper()
 
@@ -1106,6 +1146,17 @@ func summaryVersions(t *testing.T, summaries []RevisionSummary) []int {
 	}
 
 	return versions
+}
+
+func testGetNames(actions []k8stesting.Action) []string {
+	var names []string
+	for _, action := range actions {
+		if get, ok := action.(k8stesting.GetAction); ok && action.GetVerb() == "get" {
+			names = append(names, get.GetName())
+		}
+	}
+
+	return names
 }
 
 func testLatestBodySelectors(t *testing.T, create func(*storedObject), list func(context.Context, string, labels.Selector, func(*storedObject) error) error) {
@@ -1164,13 +1215,25 @@ func testLatestBodySelectors(t *testing.T, create func(*storedObject), list func
 	})
 }
 
-func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state RevisionState, opts updateRevisionStateOptions) error {
+func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage *ReleaseStorage, rel helmrel.Accessor) error {
+	t.Helper()
+
+	history, err := BuildHistory(ctx, rel.Name(), storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	require.NoError(t, err)
+
+	return storage.updateRevisionState(ctx, NewRevisionFromAccessor(rel), helmreleasecommon.Status(rel.Status()), &history.snapshot, UpdateReleaseStateOptions{KeepDeployedTimestamps: true})
+}
+
+func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state RevisionState) error {
 	t.Helper()
 
 	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
-	if err := storage.updateRevisionState(ctx, revision, state, &history.snapshot, opts); err != nil {
+	opts := UpdateReleaseStateOptions{KeepDeployedTimestamps: true, Lifecycle: &ReleaseLifecycle{
+		FirstDeployed: state.FirstDeployed, LastDeployed: state.LastDeployed, Deleted: state.Deleted, Description: state.Description,
+	}}
+	if err := storage.updateRevisionState(ctx, revision, state.Status, &history.snapshot, opts); err != nil {
 		return fmt.Errorf("update test revision: %w", err)
 	}
 
