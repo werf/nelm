@@ -38,7 +38,7 @@ func TestHistoryStatusUpdateChangesOnlyTargetStatus(t *testing.T) {
 				s.client.ClearActions()
 				s.metadataClient.ClearActions()
 
-				require.NoError(t, h.UpdateReleaseState(ctx, staleTestLifecycleAccessor(t, rel, helmreleasecommon.StatusSuperseded), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+				require.NoError(t, h.UpdateReleaseState(ctx, staleTestLifecycleAccessor(t, rel, helmreleasecommon.StatusSuperseded), UpdateReleaseStateOptions{UseStoredPayload: true, KeepDeployedTimestamps: true}))
 
 				assert.Equal(t, []string{head.Key}, testGetNames(s.client.Actions()), "one read of the head and none of the parts")
 				assert.Empty(t, s.metadataClient.Actions())
@@ -82,7 +82,7 @@ func TestHistoryStatusUpdateDeployedTimestamps(t *testing.T) {
 					require.NoError(t, err)
 
 					started := time.Now()
-					err = h.UpdateReleaseState(ctx, staleTestLifecycleAccessor(t, rel, helmreleasecommon.StatusSuperseded), UpdateReleaseStateOptions{KeepDeployedTimestamps: keep})
+					err = h.UpdateReleaseState(ctx, staleTestLifecycleAccessor(t, rel, helmreleasecommon.StatusSuperseded), UpdateReleaseStateOptions{UseStoredPayload: true, KeepDeployedTimestamps: keep})
 					finished := time.Now()
 
 					require.NoError(t, err)
@@ -206,7 +206,7 @@ func TestOrdinaryStatusPreservesOpaqueStoredFields(t *testing.T) {
 
 	history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{})
 	require.NoError(t, err)
-	require.NoError(t, history.UpdateReleaseState(ctx, staleTestLifecycleAccessor(t, rel, helmreleasecommon.StatusFailed), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+	require.NoError(t, history.UpdateReleaseState(ctx, staleTestLifecycleAccessor(t, rel, helmreleasecommon.StatusFailed), UpdateReleaseStateOptions{UseStoredPayload: true, KeepDeployedTimestamps: true}))
 
 	head, err = s.backend.get(ctx, testNamespace, key)
 	require.NoError(t, err)

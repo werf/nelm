@@ -187,11 +187,17 @@ func storeFullRevision(t *testing.T, api *progressPhasesAPI, revision int, statu
 			"files":null,"lock":null,"schema":null,"schemamodtime":"0001-01-01T00:00:00Z","templates":null},
 		"config":{"stored":%d},"manifest":"# stored"}`, revision, status, revision, revision, revision, revision, revision)
 
+	var stored map[string]any
+	require.NoError(t, json.Unmarshal(body, &stored))
+
+	if revision == 2 {
+		stored["extension"] = map[string]any{"keep": true}
+	}
+
 	var gzipped bytes.Buffer
 
 	writer := gzip.NewWriter(&gzipped)
-	_, err := writer.Write(body)
-	require.NoError(t, err)
+	require.NoError(t, json.NewEncoder(writer).Encode(stored))
 	require.NoError(t, writer.Close())
 
 	key := "sh.helm.release.v1.progress-release.v" + strconv.Itoa(revision)
@@ -206,9 +212,6 @@ func storeFullRevision(t *testing.T, api *progressPhasesAPI, revision int, statu
 			Data: map[string]string{"release": base64.StdEncoding.EncodeToString(gzipped.Bytes())},
 		}
 	})
-
-	var stored map[string]any
-	require.NoError(t, json.Unmarshal(body, &stored))
 
 	return stored
 }

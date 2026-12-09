@@ -969,12 +969,7 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 
 				require.NoError(t, h.UpdateReleaseState(ctx, target, UpdateReleaseStateOptions{}))
 
-				wantGets := 0
-				if operation == "unseen" {
-					wantGets = 1
-				}
-
-				assert.Equal(t, wantGets, countActions(s.client.Actions(), "get"))
+				assert.Zero(t, countActions(s.client.Actions(), "get"))
 				s.client.ClearActions()
 
 				loaded, err := h.Release(ctx, 1)

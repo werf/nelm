@@ -717,38 +717,34 @@ func (s *ReleaseStorage) revisionSummary(ctx context.Context, revision Revision,
 	return RevisionSummary{Revision: revision, Summary: summary}
 }
 
-func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, obj *storedObject, rel helmrel.Accessor, keepDeployedTimestamps bool, metadata *historyMetadata) error {
-	if obj.Labels[multipartRoleLabel] == multipartHeadRole {
-		delete(obj.Labels, multipartRoleLabel)
-	}
+func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, head *storedObject, rel helmrel.Accessor, metadata *historyMetadata, opts UpdateReleaseStateOptions) error {
+	backend, kubernetes := s.backend.(*kubeStorageBackend)
 
 	var (
-		rls *helmrelease.Release
+		obj *storedObject
 		err error
 	)
-
-	if obj.Body == nil {
-		rls, err = ordinaryReleaseFromAccessor(obj, rel)
-		if err != nil {
-			return fmt.Errorf("prepare ordinary head %q: %w", obj.Key, err)
-		}
-
-		obj.Body, err = encodeRelease(rls)
+	if opts.UseStoredPayload || !kubernetes {
+		obj, err = s.storedOrdinaryHeadWithStatus(ctx, head, rel, opts.KeepDeployedTimestamps)
 	} else {
-		obj.Body, err = encodeStoredOrdinaryHead(obj, rel, keepDeployedTimestamps)
+		obj = revisionHeadWithStatus(head, rel.Status())
+		obj.Body, err = encodeOrdinaryHead(obj, rel)
 	}
 
 	if err != nil {
-		return fmt.Errorf("encode ordinary head %q: %w", obj.Key, err)
+		return fmt.Errorf("prepare ordinary head %q: %w", head.Key, err)
+	}
+
+	if obj.Labels[multipartRoleLabel] == multipartHeadRole {
+		delete(obj.Labels, multipartRoleLabel)
 	}
 
 	if err := s.backend.validate(obj); err != nil {
 		return fmt.Errorf("validate release object %q: %w", obj.Key, err)
 	}
 
-	backend, kubernetes := s.backend.(*kubeStorageBackend)
 	if kubernetes && len(obj.Body) > multipartObjectLimit {
-		return backend.promoteOrdinaryRevision(ctx, obj, rls, metadata)
+		return backend.promoteOrdinaryRevision(ctx, obj, metadata)
 	}
 
 	if err := s.backend.update(ctx, obj); err != nil {
@@ -769,26 +765,23 @@ func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, obj *s
 	return nil
 }
 
-func (b *kubeStorageBackend) promoteOrdinaryRevision(ctx context.Context, obj *storedObject, rls *helmrelease.Release, metadata *historyMetadata) error {
-	if rls == nil {
-		stored, err := ordinaryReleaseForPromotion(obj)
-		if err != nil {
-			return fmt.Errorf("decode ordinary revision for multipart replacement: %w", err)
-		}
+func (b *kubeStorageBackend) promoteOrdinaryRevision(ctx context.Context, obj *storedObject, metadata *historyMetadata) error {
+	rls, err := ordinaryReleaseForPromotion(obj)
+	if err != nil {
+		return fmt.Errorf("decode ordinary revision for multipart replacement: %w", err)
+	}
 
-		rls = stored
-		obj.Annotations = maps.Clone(rls.Info.Annotations)
-	} else {
-		current, err := b.get(ctx, obj.Namespace, obj.Key)
-		if err != nil {
-			return fmt.Errorf("get release object %q (namespace: %q): %w", obj.Key, obj.Namespace, err)
-		}
+	obj.Annotations = maps.Clone(rls.Info.Annotations)
 
-		if !sameHistoryObject(obj, current) {
-			err := apierrors.NewConflict(b.gvr().GroupResource(), obj.Key, errors.New("release changed since the revision was read"))
+	current, err := b.getObjectMetadata(ctx, obj.Namespace, obj.Key)
+	if err != nil {
+		return fmt.Errorf("read metadata before promoting %q: %w", obj.Key, err)
+	}
 
-			return fmt.Errorf("replace ordinary revision with a multipart one: %w", err)
-		}
+	if !sameHistoryObject(obj, current) {
+		err := apierrors.NewConflict(b.gvr().GroupResource(), obj.Key, errors.New("release changed since the revision was read"))
+
+		return fmt.Errorf("replace ordinary revision with a multipart one: %w", err)
 	}
 
 	write, err := b.prepareMultipart(rls, obj)

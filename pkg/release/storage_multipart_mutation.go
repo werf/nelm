@@ -200,7 +200,7 @@ func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, h
 		nextState.Info.FirstDeployed, nextState.Info.LastDeployed = rel.DeployedAt(), rel.DeployedAt()
 	}
 
-	next, err := newMultipartStub(&nextState, head, "")
+	next, err := newMultipartStub(&nextState, revisionHeadWithStatus(head, rel.Status()), "")
 	if err != nil {
 		return fmt.Errorf("build updated multipart head: %w", err)
 	}
@@ -226,7 +226,7 @@ func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, h
 	return nil
 }
 
-func ordinaryReleaseFromAccessor(head *storedObject, rel helmrel.Accessor) (*helmrelease.Release, error) {
+func encodeOrdinaryHead(head *storedObject, rel helmrel.Accessor) ([]byte, error) {
 	full, err := ReleaserToV1Release(rel.Releaser())
 	if err != nil {
 		return nil, fmt.Errorf("convert ordinary release: %w", err)
@@ -243,10 +243,27 @@ func ordinaryReleaseFromAccessor(head *storedObject, rel helmrel.Accessor) (*hel
 		info.Annotations = head.Annotations
 	}
 
-	return &candidate, nil
+	return encodeRelease(&candidate)
 }
 
-func encodeStoredOrdinaryHead(head *storedObject, rel helmrel.Accessor, keepDeployedTimestamps bool) ([]byte, error) {
+func (s *ReleaseStorage) storedOrdinaryHeadWithStatus(ctx context.Context, head *storedObject, rel helmrel.Accessor, keepDeployedTimestamps bool) (*storedObject, error) {
+	if head.Body == nil {
+		current, err := s.backend.get(ctx, head.Namespace, head.Key)
+		if err != nil {
+			return nil, fmt.Errorf("read stored ordinary head %q: %w", head.Key, err)
+		}
+
+		if multipartPlaceholderAttempt(current) != "" {
+			return nil, ErrReleaseNotFound
+		}
+
+		if head.UID != "" && !sameHistoryObject(head, current) {
+			return nil, fmt.Errorf("release head %q changed since the history was read", head.Key)
+		}
+
+		head = current
+	}
+
 	var raw json.RawMessage
 	if err := decodeReleaseBody(head.Body, &raw); err != nil {
 		return nil, fmt.Errorf("%w: decode ordinary release: %w", ErrReleaseUndecodable, err)
@@ -275,7 +292,14 @@ func encodeStoredOrdinaryHead(head *storedObject, rel helmrel.Accessor, keepDepl
 		}
 	}
 
-	return encodeRelease(raw)
+	next := revisionHeadWithStatus(head, rel.Status())
+
+	next.Body, err = encodeRelease(raw)
+	if err != nil {
+		return nil, fmt.Errorf("encode ordinary head: %w", err)
+	}
+
+	return next, nil
 }
 
 func ordinaryReleaseForPromotion(obj *storedObject) (*helmrelease.Release, error) {
@@ -315,55 +339,35 @@ func ordinaryReleaseForPromotion(obj *storedObject) (*helmrelease.Release, error
 }
 
 func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *historyEntry, rel helmrel.Accessor, metadata *historyMetadata, opts UpdateReleaseStateOptions) error {
-	backend, _ := s.backend.(*kubeStorageBackend)
-
-	head, state, err := s.revisionHeadForUpdate(ctx, backend, entry, metadata, opts.UseStoredPayload)
-	if err != nil {
-		return fmt.Errorf("read revision before updating its state: %w", err)
+	if entry.revision.Deleting {
+		return deletingRevisionError(entry.revision)
 	}
 
+	head := entry.helmHead
+	if backend, ok := s.backend.(*kubeStorageBackend); ok && multipartMarked(head) {
+		current, state, err := backend.loadHistoryState(ctx, head, entry.revision, metadata)
+		if err != nil {
+			return fmt.Errorf("load multipart head: %w", err)
+		}
+
+		if state != nil {
+			return backend.updateMultipartRevisionState(ctx, current, state, rel, opts.KeepDeployedTimestamps, metadata)
+		}
+
+		head = current
+	}
+
+	return s.updateOrdinaryRevisionState(ctx, head, rel, metadata, opts)
+}
+
+func revisionHeadWithStatus(head *storedObject, status string) *storedObject {
 	next := *head
 	next.Labels = labels.Merge(head.Labels, labels.Set{
-		storageLabelStatus:     rel.Status(),
+		storageLabelStatus:     status,
 		storageLabelModifiedAt: strconv.FormatInt(time.Now().Unix(), 10),
 	})
 
-	if state != nil {
-		return backend.updateMultipartRevisionState(ctx, &next, state, rel, opts.KeepDeployedTimestamps, metadata)
-	}
-
-	return s.updateOrdinaryRevisionState(ctx, &next, rel, opts.KeepDeployedTimestamps, metadata)
-}
-
-func (s *ReleaseStorage) revisionHeadForUpdate(ctx context.Context, backend *kubeStorageBackend, entry *historyEntry, metadata *historyMetadata, useStoredPayload bool) (*storedObject, *multipartState, error) {
-	head := entry.helmHead
-	if backend != nil {
-		cachedOrdinary := entry.ordinaryObserved && !entry.revision.Multipart && !useStoredPayload
-		cachedMultipart := !entry.ordinaryObserved && multipartMarked(head)
-
-		if cachedOrdinary || cachedMultipart {
-			return backend.loadHistoryState(ctx, head, entry.revision, metadata)
-		}
-	}
-
-	head, err := s.backend.get(ctx, head.Namespace, head.Key)
-	if err != nil {
-		return nil, nil, fmt.Errorf("get release head: %w", err)
-	}
-
-	if head.Body == nil {
-		return nil, nil, fmt.Errorf("%w: empty release head %q", ErrReleaseUndecodable, head.Key)
-	}
-
-	if backend == nil {
-		return head, nil, nil
-	}
-
-	if multipartPlaceholderAttempt(head) != "" {
-		return nil, nil, ErrReleaseNotFound
-	}
-
-	return backend.loadHistoryState(ctx, head, entry.revision, metadata)
+	return &next
 }
 
 // deletableRevisionGroups returns the group index of a multipart head or placeholder, or an empty

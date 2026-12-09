@@ -662,7 +662,7 @@ func updateTestRevisionState(ctx context.Context, t *testing.T, storage *Release
 	require.NoError(t, err)
 
 	rel := multipartTestAccessor(t, &helmrelease.Release{Name: revision.Name, Namespace: revision.Namespace, Version: revision.Version, Info: releaseFromRevisionState(state)})
-	if err := history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}); err != nil {
+	if err := history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true, UseStoredPayload: true}); err != nil {
 		return fmt.Errorf("update test revision: %w", err)
 	}
 
@@ -1301,7 +1301,7 @@ func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *Releas
 		return fmt.Errorf("read test revision: %w", err)
 	}
 
-	obj.UID, obj.ResourceVersion, obj.Body = current.UID, current.ResourceVersion, nil
+	obj.UID, obj.ResourceVersion = current.UID, current.ResourceVersion
 
-	return storage.updateOrdinaryRevisionState(ctx, obj, multipartTestAccessor(t, rls), true, &historyMetadata{name: rls.Name})
+	return storage.updateOrdinaryRevisionState(ctx, obj, multipartTestAccessor(t, rls), &historyMetadata{name: rls.Name}, UpdateReleaseStateOptions{})
 }
