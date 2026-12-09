@@ -195,13 +195,13 @@ func (s *ReleaseStorage) loadRevision(ctx context.Context, revision Revision, sn
 			return nil, ErrReleaseNotFound
 		}
 
-		data, err := s.readRevision(ctx, latest, snapshot, opts)
+		data, err := s.readRevision(ctx, latest.revision, snapshot, opts)
 		if attempt == 0 && errors.Is(err, ErrReleaseNotFound) {
 			continue
 		}
 
 		if err != nil {
-			return data, fmt.Errorf("read latest revision %d: %w", latest.Version, err)
+			return data, fmt.Errorf("read latest revision %d: %w", latest.revision.Version, err)
 		}
 
 		return data, nil

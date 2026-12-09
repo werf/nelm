@@ -266,18 +266,19 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 	var (
 		result   []RevisionSummary
 		versions []int
-		selected map[string]summaryHead
+		selected map[string]revisionHead
 	)
 	if opts.Limit > 0 {
-		heads, err := s.latestSummaryHeads(ctx, namespace, name, opts.Limit)
+		heads, err := s.readableRevisions(ctx, namespace, name)
 		if err != nil || len(heads) == 0 {
 			return nil, err
 		}
 
+		heads = heads[max(0, len(heads)-opts.Limit):]
 		result = make([]RevisionSummary, 0, len(heads))
 
 		if kubernetes {
-			selected = make(map[string]summaryHead, len(heads))
+			selected = make(map[string]revisionHead, len(heads))
 		}
 
 		for _, head := range heads {
@@ -367,7 +368,21 @@ func (s *ReleaseStorage) Revisions(ctx context.Context, name string) ([]Revision
 		return nil, fmt.Errorf("load revision metadata for release %q: %w", name, err)
 	}
 
-	return objectRevisions(ctx, objects, true)
+	var revisions []Revision
+	for _, obj := range objects {
+		revision, ok, err := revisionFromHead(obj)
+		if err != nil {
+			return nil, fmt.Errorf("read revision from storage object %q: %w", obj.Key, err)
+		}
+
+		if ok {
+			revisions = append(revisions, revision)
+		}
+	}
+
+	sort.Slice(revisions, func(i, j int) bool { return revisions[i].Version < revisions[j].Version })
+
+	return revisions, nil
 }
 
 func (s *ReleaseStorage) UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error {
@@ -379,32 +394,6 @@ func (s *ReleaseStorage) UpdateLabels(ctx context.Context, name string, version 
 	revision := Revision{Name: name, Namespace: namespace, Version: version}
 
 	return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{labels: labels}, nil)
-}
-
-func (s *ReleaseStorage) createRevision(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
-	if err := metadata.require(rel.Name()); err != nil {
-		return fmt.Errorf("check history before creating revision: %w", err)
-	}
-
-	if err := s.create(ctx, rel, metadata); err != nil {
-		return fmt.Errorf("store revision %d: %w", rel.Version(), err)
-	}
-
-	return nil
-}
-
-func (s *ReleaseStorage) removeRevision(ctx context.Context, name string, version int, metadata *historyMetadata) error {
-	if err := metadata.require(name); err != nil {
-		return fmt.Errorf("check history before deleting revision: %w", err)
-	}
-
-	if err := s.deleteRevision(ctx, name, version, metadata, nil); err != nil {
-		return fmt.Errorf("delete revision %d from history: %w", version, err)
-	}
-
-	metadata.deleteRevision(version)
-
-	return nil
 }
 
 func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
@@ -547,6 +536,18 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	return nil
 }
 
+func (s *ReleaseStorage) createRevision(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
+	if err := metadata.require(rel.Name()); err != nil {
+		return fmt.Errorf("check history before creating revision: %w", err)
+	}
+
+	if err := s.create(ctx, rel, metadata); err != nil {
+		return fmt.Errorf("store revision %d: %w", rel.Version(), err)
+	}
+
+	return nil
+}
+
 func (s *ReleaseStorage) deleteRevision(ctx context.Context, name string, version int, metadata *historyMetadata, inventory multipartCleanupInventory) error {
 	namespace, err := s.requireNamespace()
 	if err != nil {
@@ -564,47 +565,6 @@ func (s *ReleaseStorage) deleteRevision(ctx context.Context, name string, versio
 	return nil
 }
 
-type summaryHead struct {
-	object   *storedObject
-	revision Revision
-}
-
-func (s *ReleaseStorage) latestSummaryHeads(ctx context.Context, namespace, name string, limit int) ([]summaryHead, error) {
-	backend, kubernetes := s.backend.(*kubeStorageBackend)
-	if !kubernetes {
-		revisions, err := s.readableRevisions(ctx, namespace, name)
-		if err != nil {
-			return nil, err
-		}
-
-		return lo.Map(revisions[max(0, len(revisions)-limit):], func(r Revision, _ int) summaryHead { return summaryHead{revision: r} }), nil
-	}
-
-	objects, err := backend.listHelmHeads(ctx, namespace, name)
-	if err != nil {
-		return nil, fmt.Errorf("read latest %d summaries for release %q: list objects for release history: %w", limit, name, err)
-	}
-
-	byVersion := make(map[int]summaryHead, len(objects))
-	for _, obj := range objects {
-		revision, ok, err := revisionFromHead(obj)
-		if err != nil {
-			if multipartMarked(obj) {
-				return nil, fmt.Errorf("read latest %d summaries for release %q: read multipart revision from %q: %w", limit, name, obj.Key, err)
-			}
-
-			log.Default.Error(ctx, "Skipped storage object: %s", err)
-		} else if ok {
-			byVersion[revision.Version] = summaryHead{object: obj, revision: revision}
-		}
-	}
-
-	heads := lo.Values(byVersion)
-	sort.Slice(heads, func(i, j int) bool { return heads[i].revision.Version < heads[j].revision.Version })
-
-	return heads[max(0, len(heads)-limit):], nil
-}
-
 func (s *ReleaseStorage) listedRevision(ctx context.Context, obj *storedObject) (Revision, bool, error) {
 	if _, ok := s.backend.(*kubeStorageBackend); ok {
 		return listedHeadRevision(ctx, obj)
@@ -618,13 +578,28 @@ func (s *ReleaseStorage) listedRevision(ctx context.Context, obj *storedObject) 
 	return revision, ok, nil
 }
 
-func (s *ReleaseStorage) readableRevisions(ctx context.Context, namespace, name string) ([]Revision, error) {
+func (s *ReleaseStorage) readableRevisions(ctx context.Context, namespace, name string) ([]revisionHead, error) {
 	objects, err := s.backend.listMetadata(ctx, namespace, name, false)
 	if err != nil {
 		return nil, fmt.Errorf("list storage metadata of release %q (namespace: %q): %w", name, namespace, err)
 	}
 
-	return objectRevisions(ctx, objects, false)
+	byVersion := make(map[int]revisionHead, len(objects))
+	for _, obj := range objects {
+		revision, ok, err := listedHeadRevision(ctx, obj)
+		if err != nil {
+			return nil, fmt.Errorf("select revisions of release %q: %w", name, err)
+		}
+
+		if ok {
+			byVersion[revision.Version] = revisionHead{revision: revision, object: obj}
+		}
+	}
+
+	heads := lo.Values(byVersion)
+	sort.Slice(heads, func(i, j int) bool { return heads[i].revision.Version < heads[j].revision.Version })
+
+	return heads, nil
 }
 
 func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, inventory multipartCleanupInventory) error {
@@ -665,6 +640,20 @@ func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 
 		metadata.deleteRevision(revision.Version)
 	}
+
+	return nil
+}
+
+func (s *ReleaseStorage) removeRevision(ctx context.Context, name string, version int, metadata *historyMetadata) error {
+	if err := metadata.require(name); err != nil {
+		return fmt.Errorf("check history before deleting revision: %w", err)
+	}
+
+	if err := s.deleteRevision(ctx, name, version, metadata, nil); err != nil {
+		return fmt.Errorf("delete revision %d from history: %w", version, err)
+	}
+
+	metadata.deleteRevision(version)
 
 	return nil
 }
@@ -775,13 +764,6 @@ func (s *ReleaseStorage) updateOrdinaryRelease(ctx context.Context, rls *helmrel
 	return nil
 }
 
-// storedOrdinaryHeadMatches tells whether an object returned by the API server, possibly changed by
-// admission, is still listed and parsed as the given revision.
-func storedOrdinaryHeadMatches(obj *storedObject, rls *helmrelease.Release, namespace string) bool {
-	return obj.Labels[storageLabelOwner] == storageOwner && obj.Labels[storageLabelName] == rls.Name &&
-		obj.Labels[storageLabelVersion] == strconv.Itoa(rls.Version) && obj.Namespace == namespace && obj.Key == storageKey(rls.Name, rls.Version)
-}
-
 func ReleaserToV1Release(releaser helmrel.Releaser) (*helmrelease.Release, error) {
 	switch r := releaser.(type) {
 	case *helmrelease.Release:
@@ -807,6 +789,13 @@ func ReleaserVersion(releaser helmrel.Releaser) string {
 	default:
 		panic(fmt.Sprintf("unexpected release type: %T", releaser))
 	}
+}
+
+// storedOrdinaryHeadMatches tells whether an object returned by the API server, possibly changed by
+// admission, is still listed and parsed as the given revision.
+func storedOrdinaryHeadMatches(obj *storedObject, rls *helmrelease.Release, namespace string) bool {
+	return obj.Labels[storageLabelOwner] == storageOwner && obj.Labels[storageLabelName] == rls.Name &&
+		obj.Labels[storageLabelVersion] == strconv.Itoa(rls.Version) && obj.Namespace == namespace && obj.Key == storageKey(rls.Name, rls.Version)
 }
 
 func v2ReleaseToV1Release(rel *v2release.Release) (*helmrelease.Release, error) {

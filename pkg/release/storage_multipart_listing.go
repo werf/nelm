@@ -3,12 +3,16 @@ package release
 import (
 	"context"
 	"fmt"
-	"sort"
 
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
-func (s *ReleaseStorage) historySummary(ctx context.Context, body *storedObject, selected map[string]summaryHead) (RevisionSummary, bool, error) {
+type revisionHead struct {
+	object   *storedObject
+	revision Revision
+}
+
+func (s *ReleaseStorage) historySummary(ctx context.Context, body *storedObject, selected map[string]revisionHead) (RevisionSummary, bool, error) {
 	if selected == nil {
 		revision, ok, err := listedHeadRevision(ctx, body)
 		if err != nil || !ok {
@@ -34,25 +38,6 @@ func (s *ReleaseStorage) historySummary(ctx context.Context, body *storedObject,
 	return s.revisionSummary(ctx, rev, body), true, nil
 }
 
-// listHelmHeads returns the metadata of Helm heads. Multipart parts are not listed.
-func (b *kubeStorageBackend) listHelmHeads(ctx context.Context, namespace, name string) ([]*storedObject, error) {
-	selector, err := kubeStorageSelector(name, nil)
-	if err != nil {
-		return nil, fmt.Errorf("build selector for revision metadata: %w", err)
-	}
-
-	var heads []*storedObject
-	if err := b.listMetadataPages(ctx, namespace, selector, func(obj *storedObject) error {
-		heads = append(heads, obj)
-
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("list revision metadata matching selector %q: %w", selector, err)
-	}
-
-	return heads, nil
-}
-
 func listedHeadRevision(ctx context.Context, head *storedObject) (Revision, bool, error) {
 	revision, ok, err := revisionFromHead(head)
 	if err != nil {
@@ -66,34 +51,6 @@ func listedHeadRevision(ctx context.Context, head *storedObject) (Revision, bool
 	}
 
 	return revision, ok, nil
-}
-
-// objectRevisions skips malformed ordinary heads unless strict. Errors of heads with multipart
-// markers are always returned, so that an unreadable multipart revision never yields its number.
-func objectRevisions(ctx context.Context, heads []*storedObject, strict bool) ([]Revision, error) {
-	var revisions []Revision
-	for _, head := range heads {
-		revision, ok, err := revisionFromHead(head)
-		if err != nil {
-			if strict || multipartMarked(head) {
-				return nil, fmt.Errorf("read revision from storage object %q: %w", head.Key, err)
-			}
-
-			log.Default.Error(ctx, "Skipped storage object: %s", err)
-
-			continue
-		}
-
-		if !ok {
-			continue
-		}
-
-		revisions = append(revisions, revision)
-	}
-
-	sort.Slice(revisions, func(i, j int) bool { return revisions[i].Version < revisions[j].Version })
-
-	return revisions, nil
 }
 
 func multipartMarked(head *storedObject) bool {
