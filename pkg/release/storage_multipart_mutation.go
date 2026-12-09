@@ -30,12 +30,6 @@ type updateRevisionStateOptions struct {
 	Release helmrel.Accessor
 }
 
-type revisionMetadataUpdate struct {
-	full   helmrel.Accessor
-	labels map[string]string
-	state  *RevisionState
-}
-
 // FinalizeUninstall removes the multipart placeholders of interrupted publications of the release.
 // Parts whose head is gone are left in place.
 func (s *ReleaseStorage) FinalizeUninstall(ctx context.Context, name string) error {
@@ -202,20 +196,15 @@ func (b *kubeStorageBackend) snapshotCleanup(ctx context.Context, namespace, nam
 	return inventory, nil
 }
 
-// updateMultipartRevisionMetadata rewrites the multipart head in one conditional update. The
-// payload parts are not touched.
-func (b *kubeStorageBackend) updateMultipartRevisionMetadata(ctx context.Context, head *storedObject, stored *multipartState, update revisionMetadataUpdate, metadata *historyMetadata) error {
-	state := *stored
-	if update.state != nil {
-		state.Info = *update.state
-	}
+func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, head *storedObject, stored *multipartState, state RevisionState, metadata *historyMetadata) error {
+	nextState := *stored
+	nextState.Info = state
 
 	base := *head
 	base.Labels, base.Annotations = maps.Clone(head.Labels), maps.Clone(head.Annotations)
-	maps.Copy(base.Labels, withoutSystemLabels(update.labels))
 	base.Labels[storageLabelModifiedAt] = strconv.FormatInt(time.Now().Unix(), 10)
 
-	next, err := newMultipartStub(&state, &base, "")
+	next, err := newMultipartStub(&nextState, &base, "")
 	if err != nil {
 		return fmt.Errorf("build updated multipart head: %w", err)
 	}
@@ -234,10 +223,8 @@ func (b *kubeStorageBackend) updateMultipartRevisionMetadata(ctx context.Context
 		return fmt.Errorf("release metadata was saved, but the stored head %q changed its payload index", next.Key)
 	}
 
-	if metadata != nil {
-		if err := metadata.recordRevision(next, decoded); err != nil {
-			return fmt.Errorf("record updated multipart revision: %w", err)
-		}
+	if err := metadata.recordRevision(next, decoded); err != nil {
+		return fmt.Errorf("record updated multipart revision: %w", err)
 	}
 
 	return nil
@@ -308,22 +295,18 @@ func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, revisi
 	return s.updateOrdinaryRelease(ctx, rls, &next, head, metadata)
 }
 
-func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Revision, update revisionMetadataUpdate, metadata *historyMetadata) error {
+func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, revision Revision, state RevisionState, fullRelease helmrel.Accessor, metadata *historyMetadata) error {
 	if revision.Name == "" || revision.Namespace == "" || revision.Version <= 0 {
 		return errors.New("release name, namespace and a positive revision are required")
 	}
 
 	namespace, err := s.requireNamespace()
 	if err != nil {
-		return fmt.Errorf("get namespace for revision metadata update: %w", err)
+		return fmt.Errorf("get namespace for revision state update: %w", err)
 	}
 
 	if revision.Namespace != namespace {
 		return fmt.Errorf("release namespace %q differs from storage namespace %q", revision.Namespace, namespace)
-	}
-
-	if metadata != nil && metadata.name != revision.Name {
-		return errors.New("release name differs from history")
 	}
 
 	var (
@@ -334,8 +317,8 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	backend, kubernetes := s.backend.(*kubeStorageBackend)
 	if entry := metadata.entry(revision.Version); kubernetes && entry != nil && entry.helmHead != nil {
 		switch {
-		case update.full != nil && entry.ordinaryObserved && !entry.revision.Multipart:
-			helmHead, full = entry.helmHead, update.full
+		case fullRelease != nil && entry.ordinaryObserved && !entry.revision.Multipart:
+			helmHead, full = entry.helmHead, fullRelease
 		// A head marked as multipart by its label alone may still be one, so it stays checked against the history.
 		case entry.multipartState != nil || (!entry.ordinaryObserved && entry.helmHead.Labels[multipartRoleLabel] == multipartHeadRole):
 			helmHead = entry.helmHead
@@ -343,7 +326,7 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	}
 
 	key := storageKey(revision.Name, revision.Version)
-	if helmHead == nil && (kubernetes || update.state != nil) {
+	if helmHead == nil {
 		helmHead, err = s.backend.get(ctx, namespace, key)
 		if err != nil {
 			return fmt.Errorf("get release object %q (namespace: %q): %w", key, namespace, err)
@@ -351,37 +334,23 @@ func (s *ReleaseStorage) updateRevisionMetadata(ctx context.Context, revision Re
 	}
 
 	if kubernetes {
-		if err := validateMultipartUserLabels(update.labels); err != nil {
-			return fmt.Errorf("validate revision labels: %w", err)
-		}
-
 		if multipartPlaceholderAttempt(helmHead) != "" {
 			return ErrReleaseNotFound
 		}
 
 		head, stored, err := backend.loadHistoryState(ctx, helmHead, revision, metadata)
 		if err != nil {
-			return fmt.Errorf("read revision before updating its metadata: %w", err)
+			return fmt.Errorf("read revision before updating its state: %w", err)
 		}
 
 		if stored != nil {
-			return backend.updateMultipartRevisionMetadata(ctx, head, stored, update, metadata)
+			return backend.updateMultipartRevisionState(ctx, head, stored, state, metadata)
 		}
 
-		if head.Body != nil {
-			helmHead = head
-		}
+		helmHead = head
 	}
 
-	if update.state != nil {
-		return s.updateOrdinaryRevisionState(ctx, revision, helmHead, *update.state, full, metadata)
-	}
-
-	if err := s.backend.updateLabels(ctx, namespace, key, withoutSystemLabels(update.labels)); err != nil {
-		return fmt.Errorf("update labels of release object %q: %w", key, err)
-	}
-
-	return nil
+	return s.updateOrdinaryRevisionState(ctx, revision, helmHead, state, full, metadata)
 }
 
 func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revision, state RevisionState, metadata *historyMetadata, opts updateRevisionStateOptions) error {
@@ -413,9 +382,8 @@ func (s *ReleaseStorage) updateRevisionState(ctx context.Context, revision Revis
 		state.FirstDeployed, state.LastDeployed = opts.DeployedAt, opts.DeployedAt
 	}
 
-	update := revisionMetadataUpdate{full: opts.FullRelease, state: &state}
-	if err := s.updateRevisionMetadata(ctx, revision, update, metadata); err != nil {
-		return fmt.Errorf("update metadata for revision %d: %w", revision.Version, err)
+	if err := s.updateRevisionHeadState(ctx, revision, state, opts.FullRelease, metadata); err != nil {
+		return fmt.Errorf("write state of revision %d: %w", revision.Version, err)
 	}
 
 	entry := metadata.entry(revision.Version)

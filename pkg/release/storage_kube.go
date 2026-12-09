@@ -2,8 +2,8 @@ package release
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"maps"
 	"strconv"
 	"strings"
 
@@ -317,44 +317,61 @@ func (b *kubeStorageBackend) update(ctx context.Context, obj *storedObject) erro
 }
 
 func (b *kubeStorageBackend) updateLabels(ctx context.Context, namespace, key string, labels map[string]string) error {
-	switch b.kind {
-	case kubeStorageKindSecret:
-		secret, err := b.client.CoreV1().Secrets(namespace).Get(ctx, key, metav1.GetOptions{})
-		if err != nil {
-			return kubeStorageError(err)
-		}
-
-		if secret.Labels == nil {
-			secret.Labels = map[string]string{}
-		}
-
-		maps.Copy(secret.Labels, labels)
-
-		if _, err := b.client.CoreV1().Secrets(namespace).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
-			return kubeStorageError(err)
-		}
-
-		return nil
-	case kubeStorageKindConfigMap:
-		configMap, err := b.client.CoreV1().ConfigMaps(namespace).Get(ctx, key, metav1.GetOptions{})
-		if err != nil {
-			return kubeStorageError(err)
-		}
-
-		if configMap.Labels == nil {
-			configMap.Labels = map[string]string{}
-		}
-
-		maps.Copy(configMap.Labels, labels)
-
-		if _, err := b.client.CoreV1().ConfigMaps(namespace).Update(ctx, configMap, metav1.UpdateOptions{}); err != nil {
-			return kubeStorageError(err)
-		}
-
-		return nil
-	default:
-		panic(fmt.Sprintf("unexpected kube storage kind %q", b.kind))
+	head, err := b.get(ctx, namespace, key)
+	if err != nil {
+		return fmt.Errorf("get release head %q: %w", key, err)
 	}
+
+	revision, valid, err := revisionFromHead(head)
+	if err != nil {
+		return fmt.Errorf("%w: identify release head %q: %w", ErrReleaseUndecodable, key, err)
+	}
+
+	if multipartPlaceholderAttempt(head) != "" {
+		return ErrReleaseNotFound
+	}
+
+	if !valid || head.Labels[storageLabelOwner] != storageOwner {
+		return fmt.Errorf("%w: invalid identity of release head %q", ErrReleaseUndecodable, key)
+	}
+
+	if revision.Deleting {
+		return deletingRevisionError(revision)
+	}
+
+	diagnostic, _, err := b.classifyRevisionHead(ctx, head, revision)
+	if err != nil {
+		return fmt.Errorf("identify payload of release head %q: %w", key, err)
+	}
+
+	if diagnostic.Info == nil || diagnostic.Name != revision.Name || diagnostic.Version != revision.Version ||
+		(diagnostic.Namespace != "" && diagnostic.Namespace != namespace) {
+		return fmt.Errorf("%w: invalid release head %q", ErrReleaseUndecodable, key)
+	}
+
+	if head.ResourceVersion == "" {
+		return fmt.Errorf("conditional patch of %q requires resourceVersion", key)
+	}
+
+	if errs := metav1validation.ValidateLabels(labels, field.NewPath("metadata", "labels")); len(errs) != 0 {
+		kind := lo.Ternary(b.kind == kubeStorageKindSecret, "Secret", "ConfigMap")
+
+		return fmt.Errorf("validate revision labels: %w", apierrors.NewInvalid(schema.GroupKind{Kind: kind}, key, errs))
+	}
+
+	meta := map[string]any{"resourceVersion": head.ResourceVersion}
+	if len(labels) != 0 {
+		meta["labels"] = labels
+	}
+
+	patch, err := json.Marshal(map[string]any{"metadata": meta})
+	if err != nil {
+		return fmt.Errorf("encode release label patch: %w", err)
+	}
+
+	_, err = b.metadataClient.Resource(b.gvr()).Namespace(namespace).Patch(ctx, key, types.MergePatchType, patch, metav1.PatchOptions{})
+
+	return kubeStorageError(err)
 }
 
 func (b *kubeStorageBackend) validate(obj *storedObject) error {

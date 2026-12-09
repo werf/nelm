@@ -236,6 +236,8 @@ func TestMultipartLabelsCannotResurrectDeletingHead(t *testing.T) {
 			require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(rls.Name, 1)))
 			require.ErrorIs(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"user": "new"}), ErrReleaseNotFound)
 
+			assert.Zero(t, countActions(s.metadataClient.Actions(), "patch"))
+
 			for _, action := range s.client.Actions() {
 				assert.NotContains(t, []string{"create", "update"}, action.GetVerb())
 			}
@@ -269,11 +271,18 @@ func TestMultipartMetadataUpdateFailureLeavesHeadIntact(t *testing.T) {
 					}
 				}
 
-				s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-					obj := multipartActionObject(t, kind, action)
+				fail := func(action k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, before.Key, errors.New("injected"))
+				}
 
-					return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, obj.Key, errors.New("injected"))
-				})
+				reactions := &s.client.ReactionChain
+				if operation == "labels" {
+					s.metadataClient.PrependReactor("patch", s.backend.gvr().Resource, fail)
+					reactions = &s.metadataClient.ReactionChain
+				} else {
+					s.client.PrependReactor("update", s.backend.gvr().Resource, fail)
+				}
+
 				require.ErrorContains(t, mutate(), "injected")
 
 				head, err := s.backend.get(ctx, testNamespace, before.Key)
@@ -282,7 +291,7 @@ func TestMultipartMetadataUpdateFailureLeavesHeadIntact(t *testing.T) {
 				assert.Equal(t, before.Labels, head.Labels)
 				assert.Equal(t, before.ResourceVersion, head.ResourceVersion)
 
-				s.client.ReactionChain = s.client.ReactionChain[1:]
+				*reactions = (*reactions)[1:]
 
 				require.NoError(t, mutate())
 
@@ -521,6 +530,8 @@ func TestMultipartUnpublishedAttemptRejectsUpdates(t *testing.T) {
 
 	require.ErrorIs(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"user": "new"}), ErrReleaseNotFound)
 	require.ErrorIs(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, RevisionState{Status: helmreleasecommon.StatusFailed}, updateRevisionStateOptions{}), ErrReleaseNotFound)
+
+	assert.Zero(t, countActions(s.metadataClient.Actions(), "patch"))
 
 	for _, action := range s.client.Actions() {
 		assert.NotContains(t, []string{"create", "update", "delete"}, action.GetVerb())

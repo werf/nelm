@@ -53,7 +53,7 @@ func TestKubeMetadataConfirmsMultipartHeadOnlyWithReleaseVersion(t *testing.T) {
 	}
 }
 
-func TestKubeMultipartMetadataUpdateOfAmbiguousHeadChecksHistory(t *testing.T) {
+func TestKubeMultipartStateUpdateOfAmbiguousHeadChecksHistory(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, changed := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s changed=%t", kind, changed), func(t *testing.T) {
@@ -71,13 +71,14 @@ func TestKubeMultipartMetadataUpdateOfAmbiguousHeadChecksHistory(t *testing.T) {
 				assert.False(t, historyRevisions(t, h)[0].Multipart)
 
 				if changed {
-					require.NoError(t, s.backend.updateLabels(ctx, testNamespace, head.Key, map[string]string{"external": "change"}))
+					require.NoError(t, s.storage.UpdateLabels(ctx, "multipart", 1, map[string]string{"external": "change"}))
 				}
 
 				s.metadataClient.ClearActions()
 
 				revision := Revision{Name: "multipart", Namespace: testNamespace, Version: 1}
-				err = s.storage.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{labels: map[string]string{"team": "platform"}}, &h.snapshot)
+				err = h.UpdateReleaseState(ctx, revision, RevisionState{Status: common.StatusFailed}, UpdateReleaseStateOptions{})
+
 				assert.Empty(t, s.metadataClient.Actions())
 
 				if changed {
@@ -90,7 +91,7 @@ func TestKubeMultipartMetadataUpdateOfAmbiguousHeadChecksHistory(t *testing.T) {
 
 				updated, err := s.backend.get(ctx, testNamespace, head.Key)
 				require.NoError(t, err)
-				assert.Equal(t, "platform", updated.Labels["team"])
+				assert.Equal(t, common.StatusFailed.String(), updated.Labels[storageLabelStatus])
 				assert.Equal(t, storageAnnotationReleaseVersionV1, updated.Annotations[storageAnnotationReleaseVersion])
 			})
 		}

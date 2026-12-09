@@ -1,22 +1,27 @@
 package release
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/metadata"
 	"k8s.io/client-go/rest"
@@ -322,5 +327,131 @@ func TestMultipartKubernetesReadOnly(t *testing.T) {
 			assert.Equal(t, before.ResourceVersion, after.ResourceVersion)
 			require.NoError(t, deleteTestRevision(ctx, t, storage, rls.Name, 1))
 		})
+	}
+}
+
+func TestMultipartKubernetesUpdateLabelsConflict(t *testing.T) {
+	kubeconfig := os.Getenv("NELM_MULTIPART_KUBECONFIG")
+	if kubeconfig == "" {
+		t.Skip("NELM_MULTIPART_KUBECONFIG is not set")
+	}
+
+	ctx := context.Background()
+	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	require.NoError(t, err)
+	client, err := kubernetes.NewForConfig(config)
+	require.NoError(t, err)
+	metaClient, err := metadata.NewForConfig(config)
+	require.NoError(t, err)
+	ns, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "nelm-multipart-labels-"},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.CoreV1().Namespaces().Delete(ctx, ns.Name, metav1.DeleteOptions{})) })
+
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, multipart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/multipart=%t", kind, multipart), func(t *testing.T) {
+				backend := newKubeStorageBackend(kind, client, metaClient)
+
+				rls := newTestReleaseWithStatus("ordinary-"+string(kind), 1, helmreleasecommon.StatusDeployed)
+				if multipart {
+					rls = multipartTestRelease(t, 1)
+					rls.Name = "multipart-" + string(kind)
+				}
+
+				rls.Namespace = ns.Name
+				require.NoError(t, createTestRevision(ctx, t, newReleaseStorage(ns.Name, backend, 0), multipartTestAccessor(t, rls)))
+				key := storageKey(rls.Name, 1)
+				before, err := backend.get(ctx, ns.Name, key)
+				require.NoError(t, err)
+				require.Equal(t, multipart, before.Labels[multipartRoleLabel] == multipartHeadRole)
+
+				partVersions := func() map[string]string {
+					parts, err := backend.multipartMetadata(ctx, ns.Name, rls.Name, 1)
+					require.NoError(t, err)
+
+					return lo.SliceToMap(parts, func(part *storedObject) (string, string) { return part.Key, part.UID + "/" + part.ResourceVersion })
+				}
+				partsBefore := partVersions()
+				require.Equal(t, multipart, len(partsBefore) > 0)
+
+				var (
+					method, contentType, concurrentResourceVersion string
+					body                                           []byte
+				)
+
+				injected := rest.CopyConfig(config)
+				injected.Wrap(func(next http.RoundTripper) http.RoundTripper {
+					return multipartTestTransport(func(req *http.Request) (*http.Response, error) {
+						if path.Base(req.URL.Path) == key && (req.Method == http.MethodPatch || req.Method == http.MethodPut) && method == "" {
+							data, readErr := io.ReadAll(req.Body)
+							require.NoError(t, readErr)
+							require.NoError(t, req.Body.Close())
+
+							method, contentType, body = req.Method, req.Header.Get("Content-Type"), data
+
+							req.Body = io.NopCloser(bytes.NewReader(body))
+							concurrent, err := metaClient.Resource(backend.gvr()).Namespace(ns.Name).Patch(ctx, key, types.MergePatchType,
+								[]byte(`{"metadata":{"labels":{"concurrent-writer":"1"}}}`), metav1.PatchOptions{})
+							require.NoError(t, err)
+
+							concurrentResourceVersion = concurrent.ResourceVersion
+						}
+
+						response, err := next.RoundTrip(req)
+						if err != nil {
+							return nil, fmt.Errorf("submit Kubernetes request: %w", err)
+						}
+
+						return response, nil
+					})
+				})
+				injectedClient, err := kubernetes.NewForConfig(injected)
+				require.NoError(t, err)
+				injectedMetadata, err := metadata.NewForConfig(injected)
+				require.NoError(t, err)
+
+				storage := newReleaseStorage(ns.Name, newKubeStorageBackend(kind, injectedClient, injectedMetadata), 0)
+
+				err = storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "a"})
+				require.True(t, apierrors.IsConflict(err), "%v", err)
+				require.Equal(t, http.MethodPatch, method)
+				assert.Equal(t, string(types.MergePatchType), contentType)
+
+				var patch map[string]any
+				require.NoError(t, json.Unmarshal(body, &patch))
+				assert.Equal(t, map[string]any{
+					"metadata": map[string]any{
+						"labels":          map[string]any{"team": "a"},
+						"resourceVersion": before.ResourceVersion,
+					},
+				}, patch)
+
+				after, err := backend.get(ctx, ns.Name, key)
+				require.NoError(t, err)
+				assert.Equal(t, concurrentResourceVersion, after.ResourceVersion)
+				assert.Equal(t, "1", after.Labels["concurrent-writer"])
+				assert.NotContains(t, after.Labels, "team")
+				assert.Equal(t, before.Labels[storageLabelModifiedAt], after.Labels[storageLabelModifiedAt])
+				assert.Equal(t, before.Body, after.Body)
+				assert.Equal(t, before.Annotations, after.Annotations)
+
+				require.NoError(t, storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"team": "a"}))
+				updated, err := backend.get(ctx, ns.Name, key)
+				require.NoError(t, err)
+				assert.Equal(t, "1", updated.Labels["concurrent-writer"])
+				assert.Equal(t, "a", updated.Labels["team"])
+				assert.Equal(t, before.Labels[storageLabelModifiedAt], updated.Labels[storageLabelModifiedAt])
+				assert.Equal(t, before.Body, updated.Body)
+
+				assert.Equal(t, partsBefore, partVersions())
+
+				loaded, err := getTestRelease(ctx, storage, rls.Name, 1)
+				require.NoError(t, err)
+				assert.Equal(t, rls.Config, loaded.Config())
+				assert.Equal(t, rls.Manifest, loaded.Manifest())
+			})
+		}
 	}
 }

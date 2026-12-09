@@ -5,19 +5,26 @@ import (
 	"fmt"
 )
 
-func cachedObjectMatches(observed, expected *storedObject) bool {
-	return expected != nil && observed != nil && expected.UID != "" && expected.ResourceVersion != "" &&
-		observed.Namespace == expected.Namespace && observed.Key == expected.Key && sameHistoryObject(observed, expected)
-}
-
-func copyMultipartChartSummary(summary *ReleaseSummaryChart) *ReleaseSummaryChart {
-	if summary == nil {
-		return nil
+func (b *kubeStorageBackend) classifyRevisionHead(ctx context.Context, head *storedObject, revision Revision) (helmHeadDiagnostic, *multipartState, error) {
+	var diagnostic helmHeadDiagnostic
+	if err := decodeReleaseBody(head.Body, &diagnostic); err != nil {
+		return diagnostic, nil, fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, head.Key, err)
 	}
 
-	copied := *summary
+	if diagnostic.MultipartManifest {
+		state, err := decodeMultipartState(head)
+		if err != nil {
+			return diagnostic, nil, fmt.Errorf("decode multipart state: %w", err)
+		}
 
-	return &copied
+		return diagnostic, state, nil
+	}
+
+	if err := b.checkOrdinaryHead(ctx, head, revision); err != nil {
+		return diagnostic, nil, fmt.Errorf("check ordinary release head: %w", err)
+	}
+
+	return diagnostic, nil, nil
 }
 
 // loadHistoryState returns the head and its decoded multipart payload index, or a nil index for
@@ -61,21 +68,7 @@ func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedO
 		}
 	}
 
-	var diagnostic helmHeadDiagnostic
-	if err := decodeReleaseBody(head.Body, &diagnostic); err != nil {
-		return nil, nil, fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, head.Key, err)
-	}
-
-	var (
-		state *multipartState
-		err   error
-	)
-	if diagnostic.MultipartManifest {
-		state, err = decodeMultipartState(head)
-	} else {
-		err = b.checkOrdinaryHead(ctx, head, revision)
-	}
-
+	_, state, err := b.classifyRevisionHead(ctx, head, revision)
 	if err != nil {
 		return nil, nil, fmt.Errorf("identify payload of release head %q: %w", head.Key, err)
 	}
@@ -85,4 +78,19 @@ func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedO
 	}
 
 	return head, state, nil
+}
+
+func cachedObjectMatches(observed, expected *storedObject) bool {
+	return expected != nil && observed != nil && expected.UID != "" && expected.ResourceVersion != "" &&
+		observed.Namespace == expected.Namespace && observed.Key == expected.Key && sameHistoryObject(observed, expected)
+}
+
+func copyMultipartChartSummary(summary *ReleaseSummaryChart) *ReleaseSummaryChart {
+	if summary == nil {
+		return nil
+	}
+
+	copied := *summary
+
+	return &copied
 }

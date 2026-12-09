@@ -64,10 +64,11 @@ func (f multipartTestTransport) RoundTrip(req *http.Request) (*http.Response, er
 }
 
 type testKubeStorage struct {
-	backend        *kubeStorageBackend
-	client         *k8sfake.Clientset
-	metadataClient *metadatafake.FakeMetadataClient
-	storage        *ReleaseStorage
+	backend         *kubeStorageBackend
+	client          *k8sfake.Clientset
+	metadataClient  *metadatafake.FakeMetadataClient
+	resourceVersion atomic.Int64
+	storage         *ReleaseStorage
 }
 
 func newTestKubeStorage(t *testing.T, kind kubeStorageKind, namespace string, historyLimit int) *testKubeStorage {
@@ -79,6 +80,25 @@ func newTestKubeStorage(t *testing.T, kind kubeStorageKind, namespace string, hi
 	client := k8sfake.NewClientset()
 	metadataClient := metadatafake.NewSimpleMetadataClient(scheme)
 	backend := newKubeStorageBackend(kind, client, metadataClient)
+	s := &testKubeStorage{
+		backend:        backend,
+		client:         client,
+		metadataClient: metadataClient,
+		storage:        newReleaseStorage(namespace, backend, historyLimit),
+	}
+
+	client.PrependReactor("*", backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		object, ok := action.(interface{ GetObject() runtime.Object })
+		if !ok || (action.GetVerb() != "create" && action.GetVerb() != "update") {
+			return false, nil, nil
+		}
+
+		meta, err := apimeta.Accessor(object.GetObject())
+		require.NoError(t, err)
+		meta.SetResourceVersion(strconv.FormatInt(s.resourceVersion.Add(1), 10))
+
+		return false, nil, nil
+	})
 
 	metadataClient.PrependReactor("get", backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 		object, err := client.Tracker().Get(backend.gvr(), action.GetNamespace(), action.(k8stesting.GetAction).GetName())
@@ -89,27 +109,29 @@ func newTestKubeStorage(t *testing.T, kind kubeStorageKind, namespace string, hi
 		meta, err := apimeta.Accessor(object)
 		require.NoError(t, err)
 
-		return true, &metav1.PartialObjectMetadata{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              meta.GetName(),
-				Namespace:         meta.GetNamespace(),
-				UID:               meta.GetUID(),
-				ResourceVersion:   meta.GetResourceVersion(),
-				DeletionTimestamp: meta.GetDeletionTimestamp(),
-				Finalizers:        slices.Clone(meta.GetFinalizers()),
-				OwnerReferences:   slices.Clone(meta.GetOwnerReferences()),
-				Labels:            maps.Clone(meta.GetLabels()),
-				Annotations:       maps.Clone(meta.GetAnnotations()),
-			},
-		}, nil
+		return true, apimeta.AsPartialObjectMetadata(meta), nil
 	})
 
-	return &testKubeStorage{
-		backend:        backend,
-		client:         client,
-		metadataClient: metadataClient,
-		storage:        newReleaseStorage(namespace, backend, historyLimit),
-	}
+	metadataClient.PrependReactor("patch", backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		handled, object, err := k8stesting.ObjectReaction(client.Tracker())(action)
+		if err != nil {
+			return true, nil, fmt.Errorf("patch tracked object: %w", err)
+		}
+
+		require.True(t, handled)
+
+		meta, err := apimeta.Accessor(object)
+		require.NoError(t, err)
+		meta.SetResourceVersion(strconv.FormatInt(s.resourceVersion.Add(1), 10))
+
+		if err := client.Tracker().Update(backend.gvr(), object, action.GetNamespace()); err != nil {
+			return true, nil, fmt.Errorf("record patched object version: %w", err)
+		}
+
+		return true, apimeta.AsPartialObjectMetadata(meta), nil
+	})
+
+	return s
 }
 
 type latestListingBackend struct {
@@ -790,8 +812,6 @@ func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorag
 	t.Helper()
 	s := newTestKubeStorage(t, kind, testNamespace, 0)
 
-	var counter int
-
 	resource := s.backend.gvr().Resource
 	s.client.PrependReactor("*", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
 		switch action.GetVerb() {
@@ -824,12 +844,14 @@ func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorag
 				}
 
 				meta.SetUID(old.GetUID())
-			} else {
-				meta.SetUID(types.UID(fmt.Sprintf("uid-%d", counter+1)))
 			}
 
-			counter++
-			meta.SetResourceVersion(strconv.Itoa(counter))
+			version := s.resourceVersion.Add(1)
+			if action.GetVerb() == "create" {
+				meta.SetUID(types.UID(fmt.Sprintf("uid-%d", version)))
+			}
+
+			meta.SetResourceVersion(strconv.FormatInt(version, 10))
 
 			if action.GetVerb() == "create" {
 				err = s.client.Tracker().Create(s.backend.gvr(), object, meta.GetNamespace())
@@ -1061,6 +1083,16 @@ func putTestKubeObject(t *testing.T, s *testKubeStorage, obj *storedObject) {
 
 	s.client.ClearActions()
 	s.metadataClient.ClearActions()
+}
+
+func rewriteTestHeadLabels(t *testing.T, s *testKubeStorage, key string, rewrite func(map[string]string)) {
+	t.Helper()
+
+	head, err := s.backend.get(t.Context(), testNamespace, key)
+	require.NoError(t, err)
+
+	rewrite(head.Labels)
+	require.NoError(t, s.backend.update(t.Context(), head))
 }
 
 func summaryVersions(t *testing.T, summaries []RevisionSummary) []int {

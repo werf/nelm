@@ -41,6 +41,7 @@ var (
 // Disabling the action lock requires equivalent external serialization.
 type ReleaseStorager interface {
 	LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
+	// UpdateLabels requires the Kubernetes patch verb on the configured Secrets or ConfigMaps.
 	UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error
 	FinalizeUninstall(ctx context.Context, name string) error
 	// LoadRevisionSummary fails with ErrReleaseUndecodable on an undecodable body.
@@ -389,9 +390,22 @@ func (s *ReleaseStorage) UpdateLabels(ctx context.Context, name string, version 
 		return fmt.Errorf("get namespace for release label update: %w", err)
 	}
 
-	revision := Revision{Name: name, Namespace: namespace, Version: version}
+	if name == "" || version <= 0 {
+		return errors.New("release name and a positive revision are required")
+	}
 
-	return s.updateRevisionMetadata(ctx, revision, revisionMetadataUpdate{labels: labels}, nil)
+	if _, ok := s.backend.(*kubeStorageBackend); ok {
+		if err := validateMultipartUserLabels(labels); err != nil {
+			return fmt.Errorf("validate revision labels: %w", err)
+		}
+	}
+
+	key := storageKey(name, version)
+	if err := s.backend.updateLabels(ctx, namespace, key, withoutSystemLabels(labels)); err != nil {
+		return fmt.Errorf("update labels of release object %q: %w", key, err)
+	}
+
+	return nil
 }
 
 func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metadata *historyMetadata) error {
