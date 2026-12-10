@@ -1150,7 +1150,7 @@ func (l *fakeRevisionLoader) Revisions(ctx context.Context) ([]release.Revision,
 }
 
 func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namespace, name string, version int) (helmrelease.Accessor, error) {
-	data, err := storage.LoadRevision(ctx, release.Revision{Name: name, Namespace: namespace, Version: version}, release.LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	data, err := storage.LoadRevision(ctx, release.Revision{Name: name, Namespace: namespace, Version: version}, release.LoadRevisionOptions{Resources: true, Archive: true})
 	if err != nil {
 		return nil, fmt.Errorf("load release: %w", err)
 	}
@@ -1174,10 +1174,10 @@ func newTestReleaseGetData(t *testing.T, accessor helmrelease.Accessor) *release
 		LastDeployed: accessor.DeployedAt(),
 		Chart:        &release.ReleaseSummaryChart{Name: rls.Chart.Name(), Version: rls.Chart.Metadata.Version, AppVersion: rls.Chart.Metadata.AppVersion},
 		Labels:       rls.Labels,
-		Loaded:       release.LoadRevisionOptions{Resources: true, Config: true, Defaults: true},
+		Loaded:       release.LoadRevisionOptions{Resources: true, Archive: true},
 		Resources:    &release.RevisionResources{Manifest: rls.Manifest, Hooks: rls.Hooks, UnstoredManifest: rls.UnstoredManifest, Notes: rls.Info.Notes},
 		Config:       rls.Config,
-		Defaults:     rls.Chart.Values,
+		Archive:      rls.Chart,
 	}
 }
 

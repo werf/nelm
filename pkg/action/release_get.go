@@ -129,7 +129,7 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 
 	revision := release.Revision{Name: releaseName, Namespace: releaseNamespace, Version: opts.Revision}
 
-	projection, err := releaseStorage.LoadRevision(ctx, revision, release.LoadRevisionOptions{Resources: true, Config: !opts.SkipValues, Defaults: !opts.SkipValues})
+	projection, err := releaseStorage.LoadRevision(ctx, revision, release.LoadRevisionOptions{Resources: true, Archive: !opts.SkipValues})
 	if err != nil {
 		if errors.Is(err, release.ErrReleaseUndecodable) {
 			return nil, fmt.Errorf("read release data: %w; check the stored revision before retrying", err)
@@ -258,7 +258,12 @@ func buildReleaseGetProjectionResult(ctx context.Context, data *release.Revision
 
 	var values map[string]any
 	if withValues {
-		values, err = chartcommonutil.CoalesceValues(&chartv2.Chart{Metadata: &chartv2.Metadata{Name: chart.Name}, Values: data.Defaults}, data.Config)
+		var defaults map[string]any
+		if data.Archive != nil {
+			defaults = data.Archive.Values
+		}
+
+		values, err = chartcommonutil.CoalesceValues(&chartv2.Chart{Metadata: &chartv2.Metadata{Name: chart.Name}, Values: defaults}, data.Config)
 		if err != nil {
 			return nil, fmt.Errorf("coalesce release values: %w", err)
 		}

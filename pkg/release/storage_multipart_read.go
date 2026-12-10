@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -117,58 +116,50 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 		Labels:        multipartUserLabels(obj.Labels),
 		Loaded:        opts,
 	}
-	for _, name := range multipartGroups {
-		wanted := map[string]bool{
-			"resources": opts.Resources,
-			"config":    opts.Config,
-			"defaults":  opts.Defaults,
-			"archive":   opts.Archive,
-		}[name]
-		if !wanted {
-			continue
+	if opts.Resources {
+		var resources multipartResources
+		if err := b.loadMultipartGroup(ctx, obj, state, "resources", &resources); err != nil {
+			return nil, fmt.Errorf("release %q revision %d group \"resources\": %w", state.Name, state.Revision, err)
 		}
 
-		if err := b.loadMultipartGroup(ctx, obj, state, name, data); err != nil {
-			return nil, fmt.Errorf("release %q revision %d group %q: %w", state.Name, state.Revision, name, err)
+		if len(resources.Hooks) == 0 {
+			resources.Hooks = nil
+		}
+
+		if len(resources.Config) != 0 {
+			data.Config = resources.Config
+		}
+
+		data.Resources = &resources.RevisionResources
+	}
+
+	if opts.Archive {
+		var archive multipartArchive
+		if err := b.loadMultipartGroup(ctx, obj, state, "archive", &archive); err != nil {
+			return nil, fmt.Errorf("release %q revision %d group \"archive\": %w", state.Name, state.Revision, err)
+		}
+
+		data.Archive = archive.Chart
+		if len(archive.Resources) != 0 {
+			resources, err := decodeArchivedResources(archive.Resources)
+			if err != nil {
+				return nil, fmt.Errorf("%w: release %q revision %d group \"archive\": decode group: %w", ErrReleaseUndecodable, state.Name, state.Revision, err)
+			}
+
+			data.ArchiveResources = resources
 		}
 	}
 
 	return data, nil
 }
 
-func (b *kubeStorageBackend) loadMultipartGroup(ctx context.Context, obj *storedObject, state *multipartState, name string, data *RevisionData) error {
+func (b *kubeStorageBackend) loadMultipartGroup(ctx context.Context, obj *storedObject, state *multipartState, name string, target any) error {
 	body, err := b.readMultipartGroup(ctx, obj, state, name)
 	if err != nil {
 		return fmt.Errorf("read multipart group data: %w", err)
 	}
 
-	descriptor := state.Groups[name]
-	switch name {
-	case "resources":
-		data.Resources = &RevisionResources{}
-
-		err = decodeMultipartGroup(body, descriptor, data.Resources)
-		if len(data.Resources.Hooks) == 0 {
-			data.Resources.Hooks = nil
-		}
-	case "config":
-		err = decodeMultipartGroup(body, descriptor, &data.Config)
-		if len(data.Config) == 0 {
-			data.Config = nil
-		}
-	case "defaults":
-		err = decodeMultipartGroup(body, descriptor, &data.Defaults)
-	case "archive":
-		var archive multipartArchive
-		if err = decodeMultipartGroup(body, descriptor, &archive); err == nil {
-			data.Archive = archive.Chart
-			if len(archive.Resources) != 0 {
-				data.ArchiveResources, err = decodeArchivedResources(archive.Resources)
-			}
-		}
-	}
-
-	if err != nil {
+	if err := decodeMultipartGroup(body, state.Groups[name], target); err != nil {
 		return fmt.Errorf("%w: decode group: %w", ErrReleaseUndecodable, err)
 	}
 
@@ -271,7 +262,7 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	}
 
 	if entry := snapshot.entry(revision.Version); kubernetes && entry != nil && entry.visible && entry.multipartState != nil {
-		return backend.loadMultipartData(ctx, entry.helmHead, entry.multipartState, opts.selected(revision.Version, entry.multipartState.Info.Status.String()))
+		return backend.loadMultipartData(ctx, entry.helmHead, entry.multipartState, opts)
 	}
 
 	key := storageKey(revision.Name, revision.Version)
@@ -311,7 +302,7 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	}
 
 	if state != nil {
-		return backend.loadMultipartData(ctx, head, state, opts.selected(revision.Version, state.Info.Status.String()))
+		return backend.loadMultipartData(ctx, head, state, opts)
 	}
 
 	if kubernetes && rls.Labels[multipartRoleLabel] == multipartHeadRole {
@@ -325,16 +316,14 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 		Deleted:          rls.Info.Deleted,
 		Description:      rls.Info.Description,
 		Labels:           maps.Clone(rls.Labels),
-		Loaded:           LoadRevisionOptions{Archive: true, Config: true, Defaults: true, Resources: true},
+		Loaded:           LoadRevisionOptions{Archive: true, Resources: true},
 		Resources:        revisionResourcesFromRelease(rls),
 		Config:           rls.Config,
 		ArchiveResources: rls.Info.Resources,
 		ordinary:         rls,
 	}
 	if rls.Chart != nil {
-		chart := *rls.Chart
-		chart.Values = nil
-		data.Archive, data.Defaults = &chart, rls.Chart.Values
+		data.Archive = rls.Chart
 
 		if rls.Chart.Metadata != nil {
 			data.Chart = &ReleaseSummaryChart{
@@ -348,22 +337,12 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	return data, nil
 }
 
-func (o LoadRevisionOptions) selected(version int, status string) LoadRevisionOptions {
-	if slices.Contains(o.FullForVersions, version) {
-		return LoadRevisionOptions{Archive: true, Config: true, Defaults: true, Resources: true}
-	}
-
-	compare := o.CompareDeployed && status == "deployed"
-
-	return LoadRevisionOptions{Archive: o.Archive, Config: o.Config || compare, Defaults: o.Defaults, Resources: o.Resources || compare}
-}
-
 func FullRevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
 	if data.Revision.Name == "" || data.Revision.Namespace == "" || data.Revision.Version <= 0 {
 		return nil, errors.New("release name, namespace and a positive revision are required")
 	}
 
-	if !data.Loaded.Resources || !data.Loaded.Config || !data.Loaded.Defaults || !data.Loaded.Archive {
+	if !data.Loaded.Resources || !data.Loaded.Archive {
 		return nil, errors.New("all revision groups must be loaded")
 	}
 
@@ -487,11 +466,7 @@ func revisionDataRelease(data *RevisionData) *helmrelease.Release {
 		info.Notes = data.Resources.Notes
 	}
 
-	if data.Archive != nil {
-		chart := *data.Archive
-		chart.Values = data.Defaults
-		rls.Chart = &chart
-	}
+	rls.Chart = data.Archive
 
 	return rls
 }

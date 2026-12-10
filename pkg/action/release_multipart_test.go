@@ -225,7 +225,7 @@ func TestMultipartInstallReadsPredecessorGroupsDirectly(t *testing.T) {
 		assert.Equal(t, 1, count, path)
 	}
 
-	assert.ElementsMatch(t, []string{"config", "resources"}, slices.Collect(maps.Keys(groups)))
+	assert.ElementsMatch(t, []string{"resources"}, slices.Collect(maps.Keys(groups)))
 }
 
 func TestMultipartOrphanPartsBlockRevisionNumber(t *testing.T) {
@@ -310,7 +310,7 @@ func TestMultipartRevisionStoresOnlyHelmHeadAndParts(t *testing.T) {
 		assert.Equal(t, ns, file["namespace"])
 		assert.Equal(t, json.Number("1"), file["revision"])
 		assert.Equal(t, "Install complete", file["description"])
-		assert.ElementsMatch(t, []string{"archive", "config", "defaults", "resources"}, slices.Collect(maps.Keys(file["groups"].(map[string]any))))
+		assert.ElementsMatch(t, []string{"archive", "resources"}, slices.Collect(maps.Keys(file["groups"].(map[string]any))))
 
 		groups := map[string]bool{}
 		for key, cm := range s.configMaps {
@@ -327,7 +327,7 @@ func TestMultipartRevisionStoresOnlyHelmHeadAndParts(t *testing.T) {
 			assert.True(t, strings.HasPrefix(key, "nelm.release.v1."+name+".v1."+group+".part-"), key)
 		}
 
-		assert.ElementsMatch(t, []string{"archive", "config", "defaults", "resources"}, slices.Collect(maps.Keys(groups)))
+		assert.ElementsMatch(t, []string{"archive", "resources"}, slices.Collect(maps.Keys(groups)))
 	})
 
 	revisions, err := history.Revisions(ctx)
@@ -396,7 +396,7 @@ func TestMultipartRollbackAfterOrdinaryHelmRevisionsReadsSourceGroupsOnce(t *tes
 				}
 			}
 
-			assert.ElementsMatch(t, []string{"archive", "config", "defaults", "resources"}, slices.Collect(maps.Keys(groups)))
+			assert.ElementsMatch(t, []string{"archive", "resources"}, slices.Collect(maps.Keys(groups)))
 
 			for path, count := range reads {
 				assert.Equal(t, 1, count, path)

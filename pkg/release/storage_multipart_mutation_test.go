@@ -294,7 +294,7 @@ func TestMultipartMetadataUpdateFailureLeavesHeadIntact(t *testing.T) {
 
 				require.NoError(t, mutate())
 
-				data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Config: true})
+				data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 				require.NoError(t, err)
 				assert.Equal(t, rls.Config, data.Config)
 
@@ -372,7 +372,7 @@ func TestMultipartPreparingMetadataCannotReplaceOrdinaryPayload(t *testing.T) {
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
 	s.client.PrependReactor("create", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		object := multipartActionObject(t, kubeStorageKindSecret, action)
-		if strings.Contains(object.Key, ".config.") {
+		if strings.Contains(object.Key, ".resources.") {
 			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, object.Key, errors.New("injected"))
 		}
 
@@ -576,7 +576,7 @@ func TestOrdinaryStateUpdatePromotesToMultipart(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, head.UID, promoted.UID)
 
-			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Config: true})
+			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 			assert.True(t, data.Revision.Multipart)
 			assert.Equal(t, rls.Info.Description, data.Description)
@@ -650,14 +650,14 @@ func TestRevisionDeletePreservesUnprovenData(t *testing.T) {
 		message string
 	}{
 		{name: "multipart with part beyond its index", version: 1, setup: func(t *testing.T, s *testKubeStorage) {
-			require.NoError(t, s.backend.create(t.Context(), stray(1, multipartStateName("multipart", 1)+".config.part-99", "part", "config")))
+			require.NoError(t, s.backend.create(t.Context(), stray(1, multipartStateName("multipart", 1)+".resources.part-99", "part", "resources")))
 		}, message: "does not describe"},
 		{name: "multipart with state object of the unsupported format", version: 1, setup: func(t *testing.T, s *testKubeStorage) {
 			require.NoError(t, s.backend.create(t.Context(), stray(1, multipartStateName("multipart", 1), "state", "")))
 		}, message: "does not describe"},
 		{name: "ordinary with conflicting part", version: 2, setup: func(t *testing.T, s *testKubeStorage) {
 			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus("multipart", 2, helmreleasecommon.StatusDeployed))))
-			require.NoError(t, s.backend.create(t.Context(), stray(2, multipartStateName("multipart", 2)+".config.part-0", "part", "config")))
+			require.NoError(t, s.backend.create(t.Context(), stray(2, multipartStateName("multipart", 2)+".resources.part-0", "part", "resources")))
 		}, message: "does not describe"},
 		{name: "copied stub", version: 2, setup: func(t *testing.T, s *testKubeStorage) {
 			putTestCopiedMultipartHead(t, s, "multipart", 1, 2)

@@ -14,85 +14,72 @@ import (
 )
 
 type installPredecessorOptions struct {
-	artifact      bool
-	autoRollback  bool
-	compareConfig bool
-	needDeployed  bool
+	artifact     bool
+	autoRollback bool
+	buildPlan    bool
 }
 
 func loadInstallPredecessors(ctx context.Context, history *release.History, opts installPredecessorOptions) (helmrel.Accessor, helmrel.Accessor, error) {
-	var revisions []release.Revision
-	if opts.artifact || opts.autoRollback {
-		var err error
-
-		revisions, err = history.Revisions(ctx)
-		if err != nil {
-			return nil, nil, fmt.Errorf("get release revisions: %w", err)
-		}
-	}
-
-	groups := release.LoadRevisionOptions{Resources: opts.needDeployed, CompareDeployed: opts.compareConfig}
-	if opts.artifact {
-		versions := lo.FilterMap(revisions, func(revision release.Revision, _ int) (int, bool) {
-			status := helmstatus.Status(revision.Status)
-
-			return revision.Version, status == helmstatus.StatusDeployed || status.IsPending()
-		})
-		groups.FullForVersions = append(groups.FullForVersions, versions...)
-	}
-
-	if opts.autoRollback {
-		versions := lo.Map(release.DeployedRevisions(revisions), func(revision release.Revision, _ int) int {
-			return revision.Version
-		})
-		groups.FullForVersions = append(groups.FullForVersions, versions...)
-	}
-
-	data, found, err := history.LoadLastRevision(ctx, groups)
-	if err != nil {
-		return nil, nil, fmt.Errorf("load latest release: %w", err)
-	}
-
-	if !found {
-		return nil, nil, nil
-	}
-
-	last, err := release.RevisionAccessor(ctx, data)
-	if err != nil {
-		return nil, nil, fmt.Errorf("assemble latest release: %w", err)
-	}
-
-	if !opts.needDeployed && !opts.autoRollback {
-		return last, nil, nil
-	}
-
-	revisions, err = history.Revisions(ctx)
+	revisions, err := history.Revisions(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get release revisions: %w", err)
 	}
 
-	deployed, hasDeployed := lo.Last(release.DeployedRevisions(revisions))
-	if !hasDeployed {
+	lastRevision, found := lo.Last(revisions)
+	if !found {
+		return nil, nil, nil
+	}
+
+	deployedRevision, hasDeployed := lo.Last(release.DeployedRevisions(revisions))
+	needArchive := func(revision release.Revision) bool {
+		status := helmstatus.Status(revision.Status)
+
+		return opts.artifact && (status == helmstatus.StatusDeployed || status.IsPending()) ||
+			opts.autoRollback && hasDeployed && revision.Version == deployedRevision.Version
+	}
+
+	// A deployed last revision is compared with the new one, which needs its resources and values.
+	lastIsDeployed := lastRevision.Status == helmstatus.StatusDeployed.String()
+
+	last, err := loadInstallPredecessor(ctx, history, lastRevision, release.LoadRevisionOptions{
+		Resources: opts.buildPlan || lastIsDeployed || needArchive(lastRevision),
+		Archive:   needArchive(lastRevision),
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("load latest release: %w", err)
+	}
+
+	if !hasDeployed || !opts.buildPlan && !opts.autoRollback {
 		return last, nil, nil
 	}
 
-	if last.Version() == deployed.Version {
+	if deployedRevision.Version == lastRevision.Version {
 		return last, last, nil
 	}
 
-	groups.CompareDeployed = false
-
-	data, err = history.LoadRevision(ctx, deployed, groups)
+	deployed, err := loadInstallPredecessor(ctx, history, deployedRevision, release.LoadRevisionOptions{
+		Resources: true,
+		Archive:   needArchive(deployedRevision),
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("load last deployed release: %w", err)
 	}
 
-	previous, err := release.RevisionAccessor(ctx, data)
+	return last, deployed, nil
+}
+
+func loadInstallPredecessor(ctx context.Context, history *release.History, revision release.Revision, opts release.LoadRevisionOptions) (helmrel.Accessor, error) {
+	data, err := history.LoadRevision(ctx, revision, opts)
 	if err != nil {
-		return nil, nil, fmt.Errorf("assemble last deployed release: %w", err)
+		return nil, fmt.Errorf("load revision %d: %w", revision.Version, err)
 	}
 
-	return last, previous, nil
+	accessor, err := release.RevisionAccessor(ctx, data)
+	if err != nil {
+		return nil, fmt.Errorf("assemble revision %d: %w", revision.Version, err)
+	}
+
+	return accessor, nil
 }
 
 func revisionDataResourceSpecs(ctx context.Context, data *release.RevisionData, namespace string) ([]*spec.ResourceSpec, error) {

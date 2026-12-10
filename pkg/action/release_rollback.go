@@ -217,13 +217,11 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("select rollback revision: %w", err)
 	}
 
-	data, prevReleaseFound, err := history.LoadLastRevision(ctx, release.LoadRevisionOptions{Resources: true, CompareDeployed: true, FullForVersions: []int{target.Version}})
+	lastRevision, _ := lo.Last(revisions)
+
+	data, err := history.LoadRevision(ctx, lastRevision, release.LoadRevisionOptions{Resources: true, Archive: lastRevision.Version == target.Version})
 	if err != nil {
 		return fmt.Errorf("get previous release: %w", err)
-	}
-
-	if !prevReleaseFound {
-		return fmt.Errorf("release %q has no published revision to roll back", releaseName)
 	}
 
 	prevRelease, err := release.RevisionAccessor(ctx, data)
@@ -237,7 +235,6 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 	}
 
 	deployedRevisions := release.DeployedRevisions(currentRevisions)
-	lastRevision, _ := lo.Last(revisions)
 	lastDeployedRevision, lastDeployedFound := lo.Last(deployedRevisions)
 
 	rollbackRelease := prevRelease

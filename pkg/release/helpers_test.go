@@ -362,7 +362,7 @@ func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespac
 		assert.NoError(c, err)
 	}, 15*time.Second, 200*time.Millisecond)
 
-	after, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
+	after, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true})
 	require.NoError(t, err)
 	require.True(t, after.Revision.Multipart)
 	require.Equal(t, rel.Config, after.Config)
@@ -748,7 +748,7 @@ func encodeHelmRelease(t *testing.T, rls *helmrelease.Release) []byte {
 }
 
 func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, version int) (helmrel.Accessor, error) {
-	data, err := storage.LoadRevision(ctx, Revision{Name: name, Namespace: storage.namespace, Version: version}, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	data, err := storage.LoadRevision(ctx, Revision{Name: name, Namespace: storage.namespace, Version: version}, LoadRevisionOptions{Resources: true, Archive: true})
 	if err != nil {
 		return nil, fmt.Errorf("load test release %q revision %d: %w", name, version, err)
 	}
@@ -766,7 +766,7 @@ func historyRevisions(t *testing.T, history *History) []Revision {
 }
 
 func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, bool, error) {
-	data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Archive: true})
 	if err != nil {
 		return nil, false, fmt.Errorf("load latest test revision: %w", err)
 	}

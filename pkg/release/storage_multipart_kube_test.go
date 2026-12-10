@@ -300,9 +300,9 @@ func TestMultipartPromotionBlocksOnForeignExtraPart(t *testing.T) {
 			predecessor, write := prepareTestMultipartPromotion(ctx, t, s)
 
 			extra := *write.parts[0]
-			extra.Key = multipartPartName(write.state, "config", write.state.Groups["config"].PartCount)
+			extra.Key = multipartPartName(write.state, "resources", write.state.Groups["resources"].PartCount)
 			extra.Labels = maps.Clone(extra.Labels)
-			extra.Labels[multipartGroupLabel] = "config"
+			extra.Labels[multipartGroupLabel] = "resources"
 			require.NoError(t, s.backend.create(ctx, &extra))
 			s.client.ClearActions()
 
@@ -611,7 +611,7 @@ func TestMultipartPublishValidatesAdmittedHead(t *testing.T) {
 			"group index": func(t *testing.T, obj *storedObject) {
 				editTestHeadBody(t, obj, func(body map[string]any) {
 					editTestMultipartReleaseFile(t, body, func(file map[string]any) {
-						group := file["groups"].(map[string]any)["config"].(map[string]any)
+						group := file["groups"].(map[string]any)["resources"].(map[string]any)
 						group["partCount"] = group["partCount"].(float64) + 1
 					})
 				})
@@ -751,7 +751,7 @@ func TestMultipartWriteDoesNotReuseDeletingPart(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			ctx := t.Context()
 			s := newTestMultipartStorage(t, kind)
-			part := &storedObject{Namespace: testNamespace, Key: "nelm.release.v1.app.v1.config.part-0", DataKey: multipartChunkKey, Body: []byte("compressed config")}
+			part := &storedObject{Namespace: testNamespace, Key: "nelm.release.v1.app.v1.resources.part-0", DataKey: multipartChunkKey, Body: []byte("compressed resources")}
 			existing := *part
 			require.NoError(t, s.backend.create(ctx, &existing))
 

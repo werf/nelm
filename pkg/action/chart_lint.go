@@ -255,7 +255,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("build release history: %w", err)
 	}
 
-	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{needDeployed: true})
+	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{buildPlan: true})
 	if err != nil {
 		return fmt.Errorf("load release predecessors: %w", err)
 	}

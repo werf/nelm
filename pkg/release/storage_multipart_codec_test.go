@@ -93,7 +93,7 @@ func TestDecodeMultipartStateRejectsUnauthenticHeads(t *testing.T) {
 		"incomplete index": func(t *testing.T, head *storedObject) {
 			editTestHeadBody(t, head, func(body map[string]any) {
 				editTestMultipartReleaseFile(t, body, func(file map[string]any) {
-					file["groups"] = map[string]any{"config": map[string]any{"partCount": 1, "compressedSize": 1, "sha256": strings.Repeat("0", 64)}}
+					file["groups"] = map[string]any{"resources": map[string]any{"partCount": 1, "compressedSize": 1, "sha256": strings.Repeat("0", 64)}}
 				})
 			})
 		},
@@ -420,7 +420,7 @@ func TestMultipartReleaseFileWireFormat(t *testing.T) {
 
 	var groups map[string]map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(file["groups"], &groups))
-	assert.ElementsMatch(t, []string{"resources", "config", "defaults", "archive"}, slices.Collect(maps.Keys(groups)))
+	assert.ElementsMatch(t, []string{"resources", "archive"}, slices.Collect(maps.Keys(groups)))
 
 	for name, group := range groups {
 		assert.ElementsMatch(t, []string{"partCount", "compressedSize", "sha256"}, slices.Collect(maps.Keys(group)), name)

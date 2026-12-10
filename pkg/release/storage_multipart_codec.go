@@ -37,7 +37,7 @@ const (
 	multipartRoleLabel        = "werf.io/release-role"
 )
 
-var multipartGroups = []string{"resources", "config", "defaults", "archive"}
+var multipartGroups = []string{"resources", "archive"}
 
 type revisionState struct {
 	Deleted       time.Time
@@ -48,14 +48,8 @@ type revisionState struct {
 }
 
 type LoadRevisionOptions struct {
-	Archive bool
-	// CompareDeployed loads resources and config for comparison when the stored revision is deployed.
-	CompareDeployed bool
-	Config          bool
-	Defaults        bool
-	// FullForVersions loads all groups for selected revisions needed for rollback or export.
-	FullForVersions []int
-	Resources       bool
+	Archive   bool
+	Resources bool
 }
 
 // RevisionData is a read projection of a revision. Loaded tells groups that were not read from
@@ -65,7 +59,6 @@ type RevisionData struct {
 	ArchiveResources map[string][]runtime.Object
 	Chart            *ReleaseSummaryChart
 	Config           map[string]any
-	Defaults         map[string]any
 	Deleted          time.Time
 	Description      string
 	FirstDeployed    time.Time
@@ -134,6 +127,12 @@ type multipartGroup struct {
 	PartCount      int    `json:"partCount"`
 	CompressedSize int    `json:"compressedSize"`
 	SHA256         string `json:"sha256"`
+}
+
+type multipartResources struct {
+	RevisionResources
+
+	Config map[string]any `json:"config"`
 }
 
 type multipartArchive struct {
@@ -307,17 +306,7 @@ func publishedReleaseFile(obj *storedObject, revision Revision, files []*chartco
 }
 
 func splitMultipartRelease(rls *helmrelease.Release) (map[string][]byte, error) {
-	resources := revisionResourcesFromRelease(rls)
-
-	archive := multipartArchive{}
-
-	var defaults map[string]any
-	if rls.Chart != nil {
-		chart := *rls.Chart
-		defaults, chart.Values = chart.Values, nil
-		archive.Chart = &chart
-	}
-
+	archive := multipartArchive{Chart: rls.Chart}
 	if rls.Info.Resources != nil {
 		data, err := json.Marshal(rls.Info.Resources)
 		if err != nil {
@@ -330,9 +319,7 @@ func splitMultipartRelease(rls *helmrelease.Release) (map[string][]byte, error) 
 	}
 
 	values := map[string]any{
-		"resources": resources,
-		"config":    rls.Config,
-		"defaults":  defaults,
+		"resources": multipartResources{RevisionResources: *revisionResourcesFromRelease(rls), Config: rls.Config},
 		"archive":   archive,
 	}
 

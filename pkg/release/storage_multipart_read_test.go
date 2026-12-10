@@ -27,7 +27,7 @@ import (
 
 func TestFullRevisionAccessorRequiresIdentityAndLoadedGroups(t *testing.T) {
 	revision := Revision{Name: "app", Namespace: testNamespace, Version: 1, Status: "deployed"}
-	all := LoadRevisionOptions{Archive: true, Config: true, Defaults: true, Resources: true}
+	all := LoadRevisionOptions{Archive: true, Resources: true}
 
 	acc, err := FullRevisionAccessor(t.Context(), &RevisionData{Revision: revision, Loaded: all})
 	require.NoError(t, err)
@@ -44,10 +44,8 @@ func TestFullRevisionAccessorRequiresIdentityAndLoadedGroups(t *testing.T) {
 	}
 
 	for _, incomplete := range []LoadRevisionOptions{
-		{Config: true, Defaults: true, Resources: true},
-		{Archive: true, Defaults: true, Resources: true},
-		{Archive: true, Config: true, Resources: true},
-		{Archive: true, Config: true, Defaults: true},
+		{Resources: true},
+		{Archive: true},
 	} {
 		_, err := FullRevisionAccessor(t.Context(), &RevisionData{Revision: revision, Loaded: incomplete})
 		require.Error(t, err)
@@ -147,15 +145,15 @@ func TestMultipartConfigDiagnosticsAndReadErrors(t *testing.T) {
 			literal := strings.Repeat("7319", 100)
 			rel.Config["private"] = json.Number(literal)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-			data, err := s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
+			data, err := s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 			require.Equal(t, json.Number(literal), data.Config["private"])
 
 			obj, index, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
 			require.NoError(t, err)
 
-			group := index.Groups["config"]
-			part, err := s.backend.get(ctx, obj.Namespace, multipartPartName(index, "config", 0))
+			group := index.Groups["resources"]
+			part, err := s.backend.get(ctx, obj.Namespace, multipartPartName(index, "resources", 0))
 			require.NoError(t, err)
 
 			var malformed bytes.Buffer
@@ -168,23 +166,23 @@ func TestMultipartConfigDiagnosticsAndReadErrors(t *testing.T) {
 			part.Body = malformed.Bytes()
 			require.NoError(t, s.backend.update(ctx, part))
 			group.PartCount, group.CompressedSize, group.SHA256 = 1, len(part.Body), fmt.Sprintf("%x", sha256.Sum256(part.Body))
-			index.Groups["config"] = group
+			index.Groups["resources"] = group
 			updateTestMultipartHead(ctx, t, s, obj, index)
-			_, err = s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
+			_, err = s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true})
 			require.ErrorIs(t, err, ErrReleaseUndecodable)
-			require.ErrorContains(t, err, "config")
+			require.ErrorContains(t, err, `group "resources"`)
 			require.ErrorContains(t, err, "invalid group JSON")
 			assert.NotContains(t, err.Error(), literal)
 
 			for _, failure := range []error{context.Canceled, assert.AnError, apierrors.NewForbidden(schema.GroupResource{Resource: s.backend.gvr().Resource}, "part", assert.AnError)} {
 				s.client.PrependReactor("get", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-					if strings.Contains(action.(k8stesting.GetAction).GetName(), ".config.") {
+					if strings.Contains(action.(k8stesting.GetAction).GetName(), ".resources.") {
 						return true, nil, failure
 					}
 
 					return false, nil, nil
 				})
-				_, err := s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
+				_, err := s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true})
 				require.ErrorIs(t, err, failure)
 				require.NotErrorIs(t, err, ErrReleaseUndecodable)
 				require.NotErrorIs(t, err, ErrReleaseNotFound)
@@ -357,7 +355,7 @@ func TestMultipartRequestedGroupsCheckIntegrityWithoutLoadingOthers(t *testing.T
 				_, state, err := s.backend.readMultipartState(ctx, revision)
 				require.NoError(t, err)
 
-				key := multipartPartName(state, "config", 0)
+				key := multipartPartName(state, "archive", 0)
 				part, err := s.backend.get(ctx, testNamespace, key)
 				require.NoError(t, err)
 
@@ -372,7 +370,7 @@ func TestMultipartRequestedGroupsCheckIntegrityWithoutLoadingOthers(t *testing.T
 					require.NoError(t, s.backend.update(ctx, part))
 				}
 
-				_, err = s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Config: true})
+				_, err = s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Archive: true})
 				require.ErrorIs(t, err, ErrReleaseUndecodable)
 				_, err = getTestRelease(ctx, s.storage, rls.Name, 0)
 				require.ErrorIs(t, err, ErrReleaseUndecodable)
@@ -427,15 +425,16 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 			}, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 			assert.True(t, data.Loaded.Resources)
-			assert.False(t, data.Loaded.Config)
-			assert.Nil(t, data.Config)
+			assert.False(t, data.Loaded.Archive)
+			assert.Equal(t, rls.Config, data.Config)
+			assert.Nil(t, data.Archive)
 			require.Len(t, data.Resources.Patches, 1)
 			assert.Equal(t, "chart", data.Resources.Patches[0].ChartScope)
 
 			for _, action := range s.client.Actions() {
 				if action.GetVerb() == "get" {
 					name := action.(k8stesting.GetAction).GetName()
-					assert.False(t, strings.Contains(name, ".config.") || strings.Contains(name, ".defaults.") || strings.Contains(name, ".archive."), name)
+					assert.NotContains(t, name, ".archive.")
 				}
 			}
 		})
@@ -456,13 +455,13 @@ func TestOrphanMissingPartDoesNotHideOrdinaryRevision(t *testing.T) {
 
 	predecessor.UID, predecessor.ResourceVersion = head.UID, head.ResourceVersion
 	require.NoError(t, s.backend.update(ctx, predecessor))
-	require.NoError(t, s.backend.delete(ctx, testNamespace, multipartPartName(&multipartState{Name: rls.Name, Revision: 1}, "config", 0)))
+	require.NoError(t, s.backend.delete(ctx, testNamespace, multipartPartName(&multipartState{Name: rls.Name, Revision: 1}, "resources", 0)))
 	got, err := getTestRelease(ctx, s.storage, rls.Name, 1)
 	require.NoError(t, err)
 	assert.NotEqual(t, rls.Manifest, got.Manifest())
 }
 
-func TestArchiveProjectionDoesNotExposeUnrequestedDefaults(t *testing.T) {
+func TestArchiveProjectionIncludesDefaults(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, multipart := range []bool{false, true} {
@@ -483,16 +482,8 @@ func TestArchiveProjectionDoesNotExposeUnrequestedDefaults(t *testing.T) {
 				data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{Archive: true})
 				require.NoError(t, err)
 				require.NotNil(t, data.Archive)
-				assert.Nil(t, data.Archive.Values)
-				assert.Equal(t, !multipart, data.Loaded.Defaults, "an ordinary revision is one object and comes whole")
-
-				if multipart {
-					assert.Nil(t, data.Defaults)
-				}
-
-				full, err := getTestRelease(ctx, s.storage, rls.Name, 1)
-				require.NoError(t, err)
-				assert.Equal(t, rls.Chart.Values, full.Releaser().(*helmrelease.Release).Chart.Values)
+				assert.Equal(t, rls.Chart.Values, data.Archive.Values)
+				assert.Equal(t, !multipart, data.Loaded.Resources, "an ordinary revision is one object and comes whole")
 			})
 		}
 	}

@@ -442,7 +442,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		return nil, fmt.Errorf("build release history: %w", err)
 	}
 
-	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{compareConfig: true, autoRollback: opts.AutoRollback, needDeployed: !usePlan})
+	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{autoRollback: opts.AutoRollback, buildPlan: !usePlan})
 	if err != nil {
 		return nil, fmt.Errorf("load release predecessors: %w", err)
 	}

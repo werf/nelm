@@ -57,7 +57,7 @@ func TestHistoryStatusUpdateChangesOnlyTargetStatus(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, summary.Annotations, updatedSummary.Annotations)
 
-				data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Config: true, Archive: true})
+				data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Archive: true})
 				require.NoError(t, err)
 				assert.Equal(t, rel.Manifest, data.Resources.Manifest)
 				assert.Equal(t, rel.Config, data.Config)

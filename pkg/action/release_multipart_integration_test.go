@@ -226,7 +226,7 @@ func TestMultipartRollbackAfterOrdinaryHelmRevisionsKubernetesAPI(t *testing.T) 
 				}
 
 				if sourceHead == "incomplete" {
-					filter := metav1.ListOptions{LabelSelector: "owner=nelm,name=probe,version=1,werf.io/release-group=config"}
+					filter := metav1.ListOptions{LabelSelector: "owner=nelm,name=probe,version=1,werf.io/release-group=archive"}
 					if backend == "secret" {
 						err = client.CoreV1().Secrets(namespace.Name).DeleteCollection(ctx, metav1.DeleteOptions{}, filter)
 					} else {
@@ -388,11 +388,11 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				case "preview", "artifact":
 					planOpts := ReleasePlanInstallOptions{Chart: chart, KubeConnectionOptions: connection, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, SkipPlanArtifact: true, TempDirPath: t.TempDir()}
 
-					expected = []string{"config", "resources"}
+					expected = []string{"resources"}
 					if mode == "artifact" {
 						planOpts.PlanArtifactPath = filepath.Join(t.TempDir(), "install.gz")
 
-						expected = append(expected, "archive", "defaults")
+						expected = append(expected, "archive")
 					}
 
 					_, err = ReleasePlanInstall(actionCtx, "probe", namespace.Name, planOpts)
@@ -422,7 +422,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					}
 				case "install":
 					_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, ReleaseInstallOptions{Chart: chart, KubeConnectionOptions: connection, TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true}, NoCreateNamespace: true, NoShowNotes: true, ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: backend}, TempDirPath: t.TempDir()})
-					expected = []string{"config", "resources"}
+					expected = []string{"resources"}
 				}
 
 				require.NoError(t, err, mode)
@@ -439,7 +439,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					assert.False(t, seen[event.path], "%s read %s more than once", mode, event.path)
 
 					seen[event.path] = true
-					for _, g := range []string{"resources", "config", "defaults", "archive"} {
+					for _, g := range []string{"resources", "archive"} {
 						if strings.Contains(event.path, "."+g+".") {
 							groups[g] = true
 						}
@@ -479,7 +479,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 					history, err := release.BuildHistory(ctx, "probe", store, release.BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 					require.NoError(t, err)
-					last, deployed, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{compareConfig: true, needDeployed: !autoRollback, autoRollback: autoRollback})
+					last, deployed, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{buildPlan: !autoRollback, autoRollback: autoRollback})
 					require.NoError(t, err)
 					require.Equal(t, 4, last.Version())
 					require.Equal(t, 3, deployed.Version())
@@ -509,7 +509,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 					expected := []string{"nelm.release.v1.probe.v3.resources", "nelm.release.v1.probe.v4.resources"}
 					if autoRollback {
-						expected = append(expected[:1], "nelm.release.v1.probe.v3.config", "nelm.release.v1.probe.v3.defaults", "nelm.release.v1.probe.v3.archive", "nelm.release.v1.probe.v3.archive")
+						expected = append(expected[:1], "nelm.release.v1.probe.v3.archive", "nelm.release.v1.probe.v3.archive")
 						full, err := release.ReleaserToV1Release(deployed.Releaser())
 						require.NoError(t, err)
 						require.NotNil(t, full.Chart)
@@ -526,7 +526,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 				}
 			})
 
-			selector := "owner=nelm,werf.io/release-group in (config,defaults,archive)"
+			selector := "owner=nelm,werf.io/release-group=archive"
 			if backend == "secret" {
 				parts, err := client.CoreV1().Secrets(namespace.Name).List(ctx, metav1.ListOptions{LabelSelector: selector})
 				require.NoError(t, err)
@@ -595,8 +595,8 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					assert.True(t, sawUninstalling, "uninstalling must precede resource mutation")
 				}
 
-				if event.method == http.MethodGet && (strings.Contains(event.path, ".config.") || strings.Contains(event.path, ".defaults.") || strings.Contains(event.path, ".archive.")) {
-					assert.Contains(t, event.accept, "PartialObjectMetadata", "uninstall must not load these groups")
+				if event.method == http.MethodGet && strings.Contains(event.path, ".archive.") {
+					assert.Contains(t, event.accept, "PartialObjectMetadata", "uninstall must not load the archive group")
 				}
 			}
 

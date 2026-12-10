@@ -160,7 +160,7 @@ func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, e
 		return nil, ErrReleaseNotFound
 	}
 
-	data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Config: true, Defaults: true, Archive: true})
+	data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Archive: true})
 	if err != nil {
 		return nil, fmt.Errorf("load revision %d of release %q: %w", version, h.releaseName, err)
 	}

@@ -374,7 +374,7 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 
 		var rel helmrel.Accessor
 
-		data, err := history.LoadRevision(ctx, revision, release.LoadRevisionOptions{Archive: opts.artifact, Config: opts.artifact, Defaults: opts.artifact, Resources: opts.artifact})
+		data, err := history.LoadRevision(ctx, revision, release.LoadRevisionOptions{Archive: opts.artifact, Resources: opts.artifact})
 		if err == nil {
 			rel, err = release.RevisionAccessor(ctx, data)
 		}

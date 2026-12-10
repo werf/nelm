@@ -252,7 +252,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	needArtifact := !opts.SkipPlanArtifact || opts.PlanArtifactPath != ""
 
-	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{compareConfig: true, artifact: needArtifact, needDeployed: true})
+	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{artifact: needArtifact, buildPlan: true})
 	if err != nil {
 		return nil, fmt.Errorf("load release predecessors: %w", err)
 	}

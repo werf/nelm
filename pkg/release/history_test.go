@@ -897,7 +897,7 @@ func TestMultipartUpgradeOnlyReadsPredecessorData(t *testing.T) {
 			history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{})
 			require.NoError(t, err)
 
-			data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, CompareDeployed: true})
+			data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 			require.True(t, found)
 			require.NotNil(t, data.Resources)
@@ -916,7 +916,7 @@ func TestMultipartUpgradeOnlyReadsPredecessorData(t *testing.T) {
 			}
 
 			require.Equal(t, []string{"name=multipart,owner=helm", "name=multipart,owner=nelm,version=2"}, selectors)
-			assert.Equal(t, 3, countActions(s.client.Actions(), "get"), "first read of state, resources and config")
+			assert.Equal(t, 2, countActions(s.client.Actions(), "get"), "first read of state and resources with config")
 		})
 	}
 }
@@ -1072,7 +1072,7 @@ func TestOrdinaryHistoryStatusUpdateUsesSuppliedOrdinaryBodyAfterObservation(t *
 			history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
 
-			_, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Config: true})
+			_, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 			require.True(t, found)
 
@@ -1086,7 +1086,7 @@ func TestOrdinaryHistoryStatusUpdateUsesSuppliedOrdinaryBodyAfterObservation(t *
 
 			assert.Zero(t, countActions(s.client.Actions(), "get"))
 
-			data, err := history.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true, Config: true})
+			data, err := history.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 
 			want := revisionStateFromInfo(rel.Info)
@@ -1101,7 +1101,7 @@ func TestOrdinaryHistoryStatusUpdateUsesSuppliedOrdinaryBodyAfterObservation(t *
 			require.NoError(t, history.UpdateReleaseState(ctx, stale, UpdateReleaseStateOptions{UseStoredPayload: true, KeepDeployedTimestamps: true}))
 			assert.Equal(t, []string{storageKey(rel.Name, rel.Version)}, testGetNames(s.client.Actions()))
 
-			data, err = history.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true, Config: true})
+			data, err = history.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 
 			want.Status = helmreleasecommon.StatusFailed
