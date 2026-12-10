@@ -256,12 +256,16 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return fmt.Errorf("build release history: %w", err)
 		}
 
-		revisions, err := history.Revisions(ctx)
+		projection, found, err := history.LoadLastRevision(ctx, release.LoadRevisionOptions{Resources: true})
 		if err != nil {
-			return fmt.Errorf("get release revisions: %w", err)
+			if stderrors.Is(err, release.ErrReleaseUndecodable) {
+				return fmt.Errorf("get last release: %w; its resources cannot be determined; check the stored revision before retrying", err)
+			}
+
+			return fmt.Errorf("get last release: %w", err)
 		}
 
-		if len(revisions) == 0 {
+		if !found {
 			if err := releaseStorage.FinalizeUninstall(ctx, releaseName); err != nil {
 				return fmt.Errorf("clean up release storage: %w", err)
 			}
@@ -271,28 +275,9 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return nil
 		}
 
-		projection, publishedFound, err := history.LoadLastRevision(ctx, release.LoadRevisionOptions{Resources: true})
-		if err != nil {
-			if stderrors.Is(err, release.ErrReleaseUndecodable) {
-				return fmt.Errorf("get last release: %w; its resources cannot be determined; check the stored revision before retrying", err)
-			}
-
-			return fmt.Errorf("get last release: %w", err)
-		}
-
-		revisions, err = history.Revisions(ctx)
+		revisions, err := history.Revisions(ctx)
 		if err != nil {
 			return fmt.Errorf("get release revisions: %w", err)
-		}
-
-		if !publishedFound {
-			for _, revision := range revisions {
-				if err := history.DeleteRelease(ctx, releaseName, revision.Version); err != nil {
-					return fmt.Errorf("delete unpublished revision: %w", err)
-				}
-			}
-
-			return releaseStorage.FinalizeUninstall(ctx, releaseName)
 		}
 
 		previousRevision := projection.Revision
@@ -314,6 +299,8 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 		if err != nil {
 			return fmt.Errorf("convert previous resources: %w", err)
 		}
+
+		log.Default.Debug(ctx, "Build last deployed only resource specs")
 
 		var lastDeployedOnlyResSpecs []*spec.ResourceSpec
 		if lastDeployedData != nil {
