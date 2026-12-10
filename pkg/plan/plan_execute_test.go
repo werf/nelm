@@ -50,27 +50,23 @@ func TestExecuteFrozenUpdateReleasePlan(t *testing.T) {
 	const releasePayload = `{"name":"app","namespace":"ns","version":1,"manifest":"planned manifest","info":{"status":"failed","description":"from release","first_deployed":"2001-01-01T00:00:00Z","last_deployed":"2002-01-01T00:00:00Z","deleted":"2003-01-01T00:00:00Z","notes":"planned notes","annotations":{"owner":"planned"}}}`
 
 	for _, tt := range []struct {
-		name       string
-		config     string
-		keepDates  bool
-		wantStatus status.Status
+		name      string
+		config    string
+		keepDates bool
 	}{
 		{
-			name:       "v1 release",
-			config:     `{"keepDeployedTimestamps":true,"release":{"version":"v1","release":` + releasePayload + `}}`,
-			keepDates:  true,
-			wantStatus: status.StatusFailed,
+			name:      "v1 release",
+			config:    `{"keepDeployedTimestamps":true,"release":{"version":"v1","release":` + releasePayload + `}}`,
+			keepDates: true,
 		},
 		{
-			name:       "v2 release",
-			config:     `{"keepDeployedTimestamps":true,"release":{"version":"v2","release":` + releasePayload + `}}`,
-			keepDates:  true,
-			wantStatus: status.StatusFailed,
+			name:      "v2 release",
+			config:    `{"keepDeployedTimestamps":true,"release":{"version":"v2","release":` + releasePayload + `}}`,
+			keepDates: true,
 		},
 		{
-			name:       "new deployed timestamps",
-			config:     `{"release":{"version":"v1","release":{"name":"app","namespace":"ns","version":1,"info":{"status":"deployed"}}}}`,
-			wantStatus: status.StatusDeployed,
+			name:   "new deployed timestamps",
+			config: `{"release":{"version":"v1","release":` + releasePayload + `}}`,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -80,30 +76,26 @@ func TestExecuteFrozenUpdateReleasePlan(t *testing.T) {
 			p := NewPlan()
 			require.NoError(t, json.Unmarshal([]byte(`{"operations":[{"type":"update-release","version":1,"category":"release","iteration":0,"status":"","config":`+tt.config+`}],"edges":[]}`), p))
 
-			before, err := history.Release(ctx, 1)
-			require.NoError(t, err)
-
-			beforeInfo := before.Releaser().(*v1release.Release).Info
-
+			started := time.Now()
 			require.NoError(t, ExecutePlan(ctx, "ns", p, nil, nil, nil, history, nil, ExecutePlanOptions{}))
 
 			got, err := history.Release(ctx, 1)
 			require.NoError(t, err)
 
 			rel := got.Releaser().(*v1release.Release)
-			assert.Equal(t, "persisted manifest", rel.Manifest)
-			assert.Equal(t, "persisted notes", rel.Info.Notes)
-			assert.Equal(t, "persisted", rel.Info.Annotations["owner"])
-			assert.Equal(t, tt.wantStatus, rel.Info.Status)
-			assert.Equal(t, "persisted", rel.Info.Description)
-			assert.True(t, time.Unix(50, 0).Equal(rel.Info.Deleted), "deleted: %s", rel.Info.Deleted)
+			assert.Equal(t, "planned manifest", rel.Manifest)
+			assert.Equal(t, "planned notes", rel.Info.Notes)
+			assert.Equal(t, "planned", rel.Info.Annotations["owner"])
+			assert.Equal(t, status.StatusFailed, rel.Info.Status)
+			assert.Equal(t, "from release", rel.Info.Description)
+			assert.Equal(t, "2003-01-01T00:00:00Z", rel.Info.Deleted.Format(time.RFC3339))
 
 			if tt.keepDates {
-				assert.True(t, beforeInfo.FirstDeployed.Equal(rel.Info.FirstDeployed), "first deployed: %s", rel.Info.FirstDeployed)
-				assert.True(t, beforeInfo.LastDeployed.Equal(rel.Info.LastDeployed), "last deployed: %s", rel.Info.LastDeployed)
+				assert.Equal(t, "2001-01-01T00:00:00Z", rel.Info.FirstDeployed.Format(time.RFC3339))
+				assert.Equal(t, "2002-01-01T00:00:00Z", rel.Info.LastDeployed.Format(time.RFC3339))
 			} else {
 				assert.True(t, rel.Info.FirstDeployed.Equal(rel.Info.LastDeployed), "first deployed %s, last deployed %s", rel.Info.FirstDeployed, rel.Info.LastDeployed)
-				assert.True(t, rel.Info.LastDeployed.After(beforeInfo.LastDeployed), "last deployed %s, stored %s", rel.Info.LastDeployed, beforeInfo.LastDeployed)
+				assert.WithinRange(t, rel.Info.LastDeployed, started, time.Now())
 			}
 		})
 	}
@@ -175,30 +167,18 @@ func TestReadinessTrackerOptionsIgnoreLogs(t *testing.T) {
 	}
 }
 
-func TestV2PlanUpdatesOnlyPersistedState(t *testing.T) {
+func TestUpdateReleaseRejectsUnserializableV2Release(t *testing.T) {
 	ctx := t.Context()
-	store, err := release.NewReleaseStorage(ctx, "ns", "memory", nil, release.ReleaseStorageOptions{})
-	require.NoError(t, err)
-	history, err := release.BuildHistory(ctx, "app", store, release.BuildHistoryOptions{})
-	require.NoError(t, err)
-
-	persisted := &v1release.Release{Name: "app", Namespace: "ns", Version: 1, Manifest: "persisted manifest", Info: &v1release.Info{Status: status.StatusPendingUpgrade, Description: "persisted", LastDeployed: time.Unix(20, 0).UTC()}, Config: map[string]any{"exact": json.Number("9007199254740993")}}
-	acc, err := helmrel.NewAccessor(persisted)
-	require.NoError(t, err)
-	require.NoError(t, history.CreateRelease(ctx, acc))
-
-	planned := &v2release.Release{Name: "app", Namespace: "ns", Version: 1, Info: &v2release.Info{Status: status.StatusFailed, Description: "plan failed", LastDeployed: time.Unix(123, 0).UTC()}, Config: map[string]any{"unused": func() {}}}
-	full, err := helmrel.NewAccessor(planned)
+	history := newFrozenUpdateReleaseHistory(t)
+	planned := &v2release.Release{Name: "app", Namespace: "ns", Version: 1, Info: &v2release.Info{Status: status.StatusFailed}, Config: map[string]any{"invalid": func() {}}}
+	acc, err := helmrel.NewAccessor(planned)
 	require.NoError(t, err)
 
-	op := &Operation{Config: &OperationConfigUpdateRelease{Release: &release.VersionedRelease{Accessor: full}, KeepDeployedTimestamps: true}}
-	require.NoError(t, execOpUpdateRelease(ctx, op, history))
+	op := &Operation{Config: &OperationConfigUpdateRelease{Release: &release.VersionedRelease{Accessor: acc}, KeepDeployedTimestamps: true}}
+	require.ErrorContains(t, execOpUpdateRelease(ctx, op, history), "unsupported type")
+
 	got, err := history.Release(ctx, 1)
 	require.NoError(t, err)
-	require.Equal(t, persisted.Manifest, got.Manifest())
-	require.Equal(t, persisted.Config, got.Config())
-	info := got.Releaser().(*v1release.Release).Info
-	require.Equal(t, planned.Info.Status, info.Status)
-	require.Equal(t, persisted.Info.Description, info.Description)
-	require.True(t, persisted.Info.LastDeployed.Equal(info.LastDeployed))
+	assert.Equal(t, status.StatusPendingUpgrade.String(), got.Status())
+	assert.Equal(t, "persisted manifest", got.Manifest())
 }

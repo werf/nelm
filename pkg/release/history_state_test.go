@@ -1,7 +1,6 @@
 package release
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -193,43 +192,4 @@ func TestOrdinaryHistoryStatusUpdateTakesStatusFromAccessor(t *testing.T) {
 			require.Nil(t, h.snapshot.entry(rel.Version).helmHead.Body)
 		})
 	}
-}
-
-func TestMemoryStatusPreservesOpaqueStoredFields(t *testing.T) {
-	ctx := t.Context()
-	rel := newTestLifecycleRelease(t, false)
-	storage := newMemoryReleaseStorage(t, rel)
-
-	raw := json.RawMessage(`{"exact":9007199254740993}`)
-	key := storageKey(rel.Name, rel.Version)
-	head, err := storage.backend.get(ctx, testNamespace, key)
-	require.NoError(t, err)
-	editTestHeadBody(t, head, func(body map[string]any) {
-		body["extension"] = raw
-		info := body["info"].(map[string]any)
-		info["extension"] = raw
-		info["resources"] = map[string]any{"ConfigMap": []any{raw}}
-	})
-	require.NoError(t, storage.backend.update(ctx, head))
-
-	history, err := BuildHistory(ctx, rel.Name, storage, BuildHistoryOptions{})
-	require.NoError(t, err)
-	require.NoError(t, history.UpdateReleaseState(ctx, newTestReleaseAccessor(t, rel.Name, rel.Version, helmreleasecommon.StatusFailed), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
-
-	head, err = storage.backend.get(ctx, testNamespace, key)
-	require.NoError(t, err)
-
-	var got struct {
-		Extension json.RawMessage
-		Info      struct {
-			Extension json.RawMessage
-			Resources map[string][]json.RawMessage
-			Status    string
-		}
-	}
-	require.NoError(t, decodeReleaseBody(head.Body, &got))
-	assert.Equal(t, raw, got.Extension)
-	assert.Equal(t, raw, got.Info.Extension)
-	assert.Equal(t, []json.RawMessage{raw}, got.Info.Resources["ConfigMap"])
-	assert.Equal(t, "failed", got.Info.Status)
 }

@@ -21,7 +21,7 @@ type Historier interface {
 }
 
 type UpdateReleaseStateOptions struct {
-	// KeepDeployedTimestamps leaves the stored first and last deployment times unchanged.
+	// KeepDeployedTimestamps skips setting the first and last deployment times to now.
 	KeepDeployedTimestamps bool
 }
 

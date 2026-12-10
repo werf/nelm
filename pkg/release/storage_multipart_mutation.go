@@ -12,7 +12,6 @@ import (
 	"time"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
-	"github.com/tidwall/sjson"
 	"k8s.io/apimachinery/pkg/labels"
 
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
@@ -221,70 +220,6 @@ func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, h
 	return nil
 }
 
-func encodeOrdinaryHead(head *storedObject, rel helmrel.Accessor) ([]byte, error) {
-	full, err := ReleaserToV1Release(rel.Releaser())
-	if err != nil {
-		return nil, fmt.Errorf("convert ordinary release: %w", err)
-	}
-
-	if full.Manifest == multipartManifest {
-		return nil, fmt.Errorf("%w: multipart stub supplied for ordinary head %q", ErrReleaseUndecodable, head.Key)
-	}
-
-	candidate, info := *full, *full.Info
-
-	candidate.Info, candidate.Labels = &info, head.Labels
-	if head.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-		info.Annotations = head.Annotations
-	}
-
-	return encodeRelease(&candidate)
-}
-
-func (s *ReleaseStorage) storedOrdinaryHeadWithStatus(ctx context.Context, key string, rel helmrel.Accessor, keepDeployedTimestamps bool) (*storedObject, error) {
-	head, err := s.backend.get(ctx, s.namespace, key)
-	if err != nil {
-		return nil, fmt.Errorf("read stored ordinary head %q: %w", key, err)
-	}
-
-	var raw json.RawMessage
-	if err := decodeReleaseBody(head.Body, &raw); err != nil {
-		return nil, fmt.Errorf("%w: decode ordinary release: %w", ErrReleaseUndecodable, err)
-	}
-
-	var identity helmHeadDiagnostic
-	if err := json.Unmarshal(raw, &identity); err != nil {
-		return nil, fmt.Errorf("%w: read ordinary release identity: %w", ErrReleaseUndecodable, err)
-	}
-
-	if identity.Info == nil || identity.MultipartManifest || identity.Name != rel.Name() || identity.Version != rel.Version() || (identity.Namespace != "" && identity.Namespace != rel.Namespace()) {
-		return nil, fmt.Errorf("%w: invalid ordinary head %q", ErrReleaseUndecodable, head.Key)
-	}
-
-	raw, err = sjson.SetBytes(raw, "info.status", rel.Status())
-	if err != nil {
-		return nil, fmt.Errorf("set release status: %w", err)
-	}
-
-	if !keepDeployedTimestamps {
-		for _, field := range []string{"info.first_deployed", "info.last_deployed"} {
-			raw, err = sjson.SetBytes(raw, field, rel.DeployedAt())
-			if err != nil {
-				return nil, fmt.Errorf("set release field %q: %w", field, err)
-			}
-		}
-	}
-
-	next := revisionHeadWithStatus(head, rel.Status())
-
-	next.Body, err = encodeRelease(raw)
-	if err != nil {
-		return nil, fmt.Errorf("encode ordinary head: %w", err)
-	}
-
-	return next, nil
-}
-
 func ordinaryReleaseForPromotion(obj *storedObject) (*helmrelease.Release, error) {
 	var raw json.RawMessage
 	if err := decodeReleaseBody(obj.Body, &raw); err != nil {
@@ -340,7 +275,7 @@ func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *his
 		head = current
 	}
 
-	return s.updateOrdinaryRevisionState(ctx, head, rel, metadata, opts)
+	return s.updateOrdinaryRevisionState(ctx, head, rel, metadata)
 }
 
 func revisionHeadWithStatus(head *storedObject, status string) *storedObject {

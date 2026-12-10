@@ -733,15 +733,22 @@ func TestSQLStorageBackend_UpdateMissing(t *testing.T) {
 	require.ErrorIs(t, backend.update(context.Background(), obj), ErrReleaseNotFound)
 }
 
-func TestSQLStorageBackend_UpdateReplacesCustomLabels(t *testing.T) {
+func TestSQLHistoryStatusWritesSuppliedReleaseAndLabels(t *testing.T) {
+	ctx := t.Context()
 	backend, mock := newTestSQLBackend(t)
 
 	rls := newTestReleaseWithStatus("myrel", 1, helmreleasecommon.StatusDeployed)
+	rls.Manifest = "supplied manifest"
 	rls.Labels = map[string]string{"team": "new"}
 	obj, err := newStoredObject(testNamespace, rls, storageLabelModifiedAt)
 	require.NoError(t, err)
 
-	obj.Annotations = map[string]string{"werf.io/release-version": "v1"}
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+		WithArgs("helm", testNamespace, "myrel").
+		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
+			AddRow(obj.Key, testNamespace, "myrel", 1, "pending-install", "helm", 100, 0))
+	history, err := BuildHistory(ctx, "myrel", newReleaseStorage(testNamespace, backend, 0), BuildHistoryOptions{})
+	require.NoError(t, err)
 
 	mock.ExpectBegin()
 	mock.ExpectExec(`UPDATE releases_v1 SET body = $1, name = $2, version = $3, status = $4, owner = $5, modifiedAt = $6 WHERE key = $7 AND namespace = $8`).
@@ -759,7 +766,7 @@ func TestSQLStorageBackend_UpdateReplacesCustomLabels(t *testing.T) {
 		WithArgs(obj.Key, testNamespace, pq.Array([]string{"werf.io/release-version"}), pq.Array([]string{"v1"})).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
-	require.NoError(t, backend.update(context.Background(), obj))
+	require.NoError(t, history.UpdateReleaseState(ctx, multipartTestAccessor(t, rls), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 }
 
 func TestSQLStorageBackend_ValidateAnnotations(t *testing.T) {

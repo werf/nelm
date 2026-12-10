@@ -717,18 +717,32 @@ func (s *ReleaseStorage) revisionSummary(ctx context.Context, revision Revision,
 	return RevisionSummary{Revision: revision, Summary: summary}
 }
 
-func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, head *storedObject, rel helmrel.Accessor, metadata *historyMetadata, opts UpdateReleaseStateOptions) error {
-	backend, kubernetes := s.backend.(*kubeStorageBackend)
+func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, head *storedObject, rel helmrel.Accessor, metadata *historyMetadata) error {
+	rls, err := ReleaserToV1Release(rel.Releaser())
+	if err != nil {
+		return fmt.Errorf("convert ordinary release: %w", err)
+	}
 
-	var (
-		obj *storedObject
-		err error
-	)
+	if rls.Manifest == multipartManifest {
+		return fmt.Errorf("%w: multipart stub supplied for ordinary head %q", ErrReleaseUndecodable, head.Key)
+	}
+
+	var obj *storedObject
+
+	backend, kubernetes := s.backend.(*kubeStorageBackend)
 	if kubernetes {
 		obj = revisionHeadWithStatus(head, rel.Status())
-		obj.Body, err = encodeOrdinaryHead(obj, rel)
+
+		candidate, info := *rls, *rls.Info
+
+		candidate.Info, candidate.Labels = &info, obj.Labels
+		if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+			info.Annotations = obj.Annotations
+		}
+
+		obj.Body, err = encodeRelease(&candidate)
 	} else {
-		obj, err = s.storedOrdinaryHeadWithStatus(ctx, head.Key, rel, opts.KeepDeployedTimestamps)
+		obj, err = newStoredObject(s.namespace, rls, storageLabelModifiedAt)
 	}
 
 	if err != nil {

@@ -850,11 +850,12 @@ func TestMemoryHistoryReusesSnapshotAcrossMutations(t *testing.T) {
 	assert.Equal(t, 1, backend.lists)
 }
 
-func TestMemoryHistoryStatusPreservesCurrentPayload(t *testing.T) {
+func TestMemoryHistoryStatusWritesSuppliedRelease(t *testing.T) {
 	ctx := t.Context()
 	rel := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+	rel.Manifest = "original"
 	storage := newMemoryReleaseStorage(t, rel)
-	history, err := BuildHistory(ctx, rel.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	history, err := BuildHistory(ctx, rel.Name, storage, BuildHistoryOptions{})
 	require.NoError(t, err)
 	initial, err := history.Release(ctx, 1)
 	require.NoError(t, err)
@@ -865,7 +866,8 @@ func TestMemoryHistoryStatusPreservesCurrentPayload(t *testing.T) {
 	require.NoError(t, history.UpdateReleaseState(ctx, initial, UpdateReleaseStateOptions{}))
 	stored, err := history.Release(ctx, 1)
 	require.NoError(t, err)
-	assert.Equal(t, "changed", stored.Manifest())
+	assert.Equal(t, "original", stored.Manifest())
+	assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), stored.Status())
 }
 
 func TestMultipartHistoryKeepsCreatedRevisionIdentity(t *testing.T) {

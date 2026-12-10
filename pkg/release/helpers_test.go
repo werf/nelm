@@ -1318,5 +1318,5 @@ func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *Releas
 
 	obj.UID, obj.ResourceVersion = current.UID, current.ResourceVersion
 
-	return storage.updateOrdinaryRevisionState(ctx, obj, multipartTestAccessor(t, rls), &historyMetadata{name: rls.Name}, UpdateReleaseStateOptions{})
+	return storage.updateOrdinaryRevisionState(ctx, obj, multipartTestAccessor(t, rls), &historyMetadata{name: rls.Name})
 }
