@@ -383,3 +383,30 @@ func TestProcessDependenciesWithMergedValues_TypeMismatchNamesSubchartPath(t *te
 
 	assert.EqualError(t, err, "process dependency enabled: coalesce values: type mismatch on parent.mid.leaf: expected a table, got string (some-string)")
 }
+
+func TestProcessDependencies_ChartValuesExportedToDependencyCondition(t *testing.T) {
+	newChart := func() *chart.Chart {
+		c := &chart.Chart{
+			Metadata: &chart.Metadata{
+				APIVersion: chart.APIVersionV2,
+				Name:       "parent",
+				Version:    "0.1.0",
+				Dependencies: []*chart.Dependency{{Name: "sub", Version: "0.1.0", Condition: "sub.enabled", ExportValues: []interface{}{
+					map[string]interface{}{"parent": "flag", "child": "enabled"},
+				}}},
+			},
+			Values: map[string]any{"flag": true},
+		}
+		c.AddDependency(&chart.Chart{Metadata: &chart.Metadata{APIVersion: chart.APIVersionV2, Name: "sub", Version: "0.1.0"}, Values: map[string]any{"enabled": false}})
+
+		return c
+	}
+
+	c := newChart()
+	require.NoError(t, ProcessDependencies(c, &map[string]interface{}{}))
+	assert.Len(t, c.Dependencies(), 1, "dependency must be enabled by the value exported from the chart values")
+
+	c = newChart()
+	require.NoError(t, ProcessDependencies(c, &map[string]interface{}{"sub": map[string]interface{}{"enabled": false}}))
+	assert.Empty(t, c.Dependencies(), "dependency must be disabled by the user value overriding the exported value")
+}

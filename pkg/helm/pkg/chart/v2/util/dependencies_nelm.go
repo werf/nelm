@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/samber/lo"
 
@@ -107,6 +108,114 @@ func mergeUserGlobals(higher, lower map[string]interface{}) map[string]interface
 	}
 
 	return lower
+}
+
+// processDependencyEnabledWithExportedChartValues runs processDependencyEnabled with the export-values
+// of the chart dependencies applied to the chart values, so that the dependency conditions see the
+// values that export-values copy within the chart values, like they see the values that
+// ExportUserValues copies within v. The chart values are restored afterwards: the export-values are
+// applied to them again after the disabled dependencies are removed. c must be the root chart.
+func processDependencyEnabledWithExportedChartValues(c *chart.Chart, v map[string]interface{}) error {
+	vals, err := chartValuesWithExportedValues(c, v)
+	if err != nil {
+		return fmt.Errorf("apply export values to chart values: %w", err)
+	}
+
+	origVals := c.Values
+	c.Values = vals
+	defer func() { c.Values = origVals }()
+
+	return processDependencyEnabled(c, v, "")
+}
+
+// chartValuesWithExportedValues returns a copy of the chart values with the values at the child
+// paths of the export-values of the chart dependencies as processDependencyExportValues sets them
+// with all the dependencies enabled, if any dependency has a condition or tags. The result is
+// checked by processing the dependencies of a copy of the chart with it and the user values v. If
+// the export-values can't be applied to the chart values, e.g. because the chart values are invalid
+// without user values, or the dependencies can't be processed with the result, e.g. because a
+// scalar is exported where the values of a nested dependency must be a map, the chart values are
+// returned as is.
+func chartValuesWithExportedValues(c *chart.Chart, v map[string]interface{}) (map[string]interface{}, error) {
+	exports := collectUserValuesExports(c, nil)
+	if len(exports) == 0 || !hasDependencySelectors(c) {
+		return c.Values, nil
+	}
+
+	preview, err := copyChart(c)
+	if err != nil {
+		return nil, fmt.Errorf("copy chart: %w", err)
+	}
+
+	if err := processDependencyEnabled(preview, map[string]interface{}{}, ""); err != nil {
+		return c.Values, nil
+	}
+
+	if err := processDependencyExportValues(preview, true); err != nil {
+		return c.Values, nil
+	}
+
+	vals, err := util.DeepCopyValues(c.Values)
+	if err != nil {
+		return nil, fmt.Errorf("copy chart values: %w", err)
+	}
+
+	for _, export := range exports {
+		if value, found := valueAtPath(preview.Values, export.ChildPath); found {
+			vals = util.MergeTables(valueToPathMap(export.ChildPath, value), vals)
+		}
+	}
+
+	dryRun, err := copyChart(c)
+	if err != nil {
+		return nil, fmt.Errorf("copy chart: %w", err)
+	}
+
+	dryRun.Values = vals
+	if err := processDependencyEnabled(dryRun, v, ""); err != nil {
+		return c.Values, nil
+	}
+
+	return vals, nil
+}
+
+func hasDependencySelectors(c *chart.Chart) bool {
+	return lo.ContainsBy(c.Metadata.Dependencies, func(dep *chart.Dependency) bool {
+		return strings.TrimSpace(dep.Condition) != "" || len(dep.Tags) > 0
+	}) || lo.ContainsBy(c.Dependencies(), hasDependencySelectors)
+}
+
+// copyChart returns a copy of the chart and of its dependencies, recursively, with copies of their
+// values and metadata, without the conditions, tags and secret values, so that the export-values can
+// be applied to the copy as if all the dependencies were enabled.
+func copyChart(c *chart.Chart) (*chart.Chart, error) {
+	out := *c
+	out.Metadata = copyMetadata(c.Metadata)
+	out.SecretsRuntimeData = nil
+
+	for _, dep := range out.Metadata.Dependencies {
+		dep.Condition = ""
+		dep.Tags = nil
+	}
+
+	vals, err := util.DeepCopyValues(c.Values)
+	if err != nil {
+		return nil, fmt.Errorf("copy values of chart %q: %w", c.ChartPath(), err)
+	}
+
+	out.Values = vals
+
+	out.SetDependencies()
+	for _, d := range c.Dependencies() {
+		depCopy, err := copyChart(d)
+		if err != nil {
+			return nil, err
+		}
+
+		out.AddDependency(depCopy)
+	}
+
+	return &out, nil
 }
 
 // processDependencyExportValues applies the secret-values.yaml of the chart dependencies and then

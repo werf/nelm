@@ -149,7 +149,7 @@ func ExportUserValues(c *chart.Chart, v map[string]interface{}, opts ExportUserV
 // must already contain the exported user values (see ExportUserValues), the service values and the
 // custom secret values, and import-values are not applied to v (see ImportUserValues).
 func ProcessDependenciesWithMergedValues(c *chart.Chart, v map[string]interface{}) error {
-	if err := processDependencyEnabled(c, v, ""); err != nil {
+	if err := processDependencyEnabledWithExportedChartValues(c, v); err != nil {
 		return fmt.Errorf("process dependency enabled: %w", err)
 	}
 
