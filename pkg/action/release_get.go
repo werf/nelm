@@ -10,6 +10,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 	"github.com/gookit/color"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 
 	"github.com/werf/nelm/v2/pkg/common"
 	chartcommonutil "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common/util"
@@ -253,6 +254,10 @@ func buildReleaseGetProjectionResult(ctx context.Context, data *release.Revision
 		values, err = chartcommonutil.CoalesceValues(&chartv2.Chart{Metadata: &chartv2.Metadata{Name: chart.Name}, Values: defaults}, data.Config)
 		if err != nil {
 			return nil, fmt.Errorf("coalesce release values: %w", err)
+		}
+
+		if err := utiljson.ConvertMapNumbers(values, 0); err != nil {
+			return nil, fmt.Errorf("convert release values numbers: %w", err)
 		}
 	}
 

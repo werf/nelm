@@ -490,25 +490,27 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 			}
 		}
 
-		var existing []*storedObject
-		if inventory != nil {
-			for label, objects := range inventory {
-				version, err := strconv.Atoi(label)
-				if err == nil && version != rls.Version && metadata.entry(version) == nil {
-					log.Default.Warn(ctx, "Preserving %d storage objects for release %q revision %d: no Helm head in the release history", len(objects), rls.Name, version)
-				}
-			}
-
-			existing = inventory[strconv.Itoa(rls.Version)]
-		} else {
-			existing, err = backend.multipartMetadata(ctx, namespace, rls.Name, rls.Version)
+		leftovers := inventory
+		if leftovers == nil {
+			own, err := backend.multipartMetadata(ctx, namespace, rls.Name, rls.Version)
 			if err != nil {
 				return fmt.Errorf("check revision %d for existing multipart objects: %w", rls.Version, err)
 			}
+
+			leftovers = multipartCleanupInventory{strconv.Itoa(rls.Version): own}
 		}
 
-		if len(existing) != 0 {
-			return fmt.Errorf("release %q revision %d already has storage object %q without a published head; preserving its data", rls.Name, rls.Version, existing[0].Key)
+		// Parts are deleted after their head, so an interrupted deletion leaves parts without a head.
+		for label, objects := range leftovers {
+			if version, err := strconv.Atoi(label); err != nil || metadata.entry(version) != nil {
+				continue
+			}
+
+			for _, obj := range objects {
+				if err := backend.deleteMultipartObject(ctx, obj); err != nil {
+					return fmt.Errorf("delete leftover part %q of release %q: %w", obj.Key, rls.Name, err)
+				}
+			}
 		}
 	}
 

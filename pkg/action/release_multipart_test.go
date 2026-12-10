@@ -228,7 +228,7 @@ func TestMultipartInstallReadsPredecessorGroupsDirectly(t *testing.T) {
 	assert.ElementsMatch(t, []string{"resources"}, slices.Collect(maps.Keys(groups)))
 }
 
-func TestMultipartOrphanPartsBlockRevisionNumber(t *testing.T) {
+func TestMultipartOrphanPartsAreReclaimedOnCreate(t *testing.T) {
 	const name, ns = "progress-release", "progress-ns"
 
 	api := newProgressPhasesAPI(t)
@@ -265,9 +265,14 @@ func TestMultipartOrphanPartsBlockRevisionNumber(t *testing.T) {
 	opts.Chart = newMultipartTestChart(t, strings.Replace(manifest, `"key":"value"`, `"key":"changed"`, 1), true)
 	opts.ReleaseHistoryLimit = 1
 	_, err = ReleaseInstall(ctx, name, ns, opts)
-	require.Error(t, err)
-	assert.Regexp(t, `\b2\b`, err.Error(), "the error names the blocked revision")
-	assert.Equal(t, before, multipartTestObjects(api), "a revision number collision must fail before any write or prune")
+	require.NoError(t, err)
+
+	after := multipartTestObjects(api)
+	assert.NotEmpty(t, multipartTestParts(after, 2))
+
+	for _, key := range multipartTestParts(before, 2) {
+		assert.NotEqual(t, before[key], after[key], "orphan part %s must be replaced", key)
+	}
 }
 
 func TestMultipartRevisionStoresOnlyHelmHeadAndParts(t *testing.T) {

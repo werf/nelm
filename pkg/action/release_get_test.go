@@ -5,14 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/goccy/go-yaml"
 	"github.com/gookit/color"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 
 	"github.com/werf/nelm/v2/pkg/common"
 	helmchartv3 "github.com/werf/nelm/v2/pkg/helm/intern/chart/v3"
@@ -232,8 +233,8 @@ func TestReleaseGetNumericValues(t *testing.T) {
 				require.NoError(t, err)
 
 				want := map[string]any{
-					"number": json.Number("3"), "string": "3", "revision": json.Number(strconv.Itoa(revision)),
-					"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), json.Number("1e3"), json.Number("2E-3")},
+					"number": int64(3), "string": "3", "revision": int64(revision),
+					"nested": []any{1.25, int64(9007199254740993), float64(1000), 0.002},
 				}
 				assert.Equal(t, want, result.Values)
 
@@ -259,11 +260,6 @@ func TestReleaseGetNumericValues(t *testing.T) {
 				if format == common.OutputFormatYAML {
 					printed, err = yaml.YAMLToJSON(printed)
 					require.NoError(t, err)
-
-					want = map[string]any{
-						"number": "3", "string": "3", "revision": strconv.Itoa(revision),
-						"nested": []any{"1.25", "9007199254740993", "1e3", "2E-3"},
-					}
 				}
 
 				var decoded struct {
@@ -273,7 +269,8 @@ func TestReleaseGetNumericValues(t *testing.T) {
 				decoder := json.NewDecoder(bytes.NewReader(printed))
 				decoder.UseNumber()
 				require.NoError(t, decoder.Decode(&decoded))
-				assert.Equal(t, want, decoded.Values)
+				require.NoError(t, utiljson.ConvertMapNumbers(decoded.Values, 0))
+				assert.Equal(t, string(lo.Must(json.Marshal(want))), string(lo.Must(json.Marshal(decoded.Values))))
 			})
 		}
 	}

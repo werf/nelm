@@ -243,7 +243,9 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 			revs, err = s.storage.Revisions(ctx, rls.Name)
 			require.NoError(t, err)
 			assert.Empty(t, revs)
-			require.ErrorContains(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)), "without a published head", "parts left without a head keep the revision number occupied")
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)), "parts left without a head are replaced")
+			_, err = getTestRelease(ctx, s.storage, rls.Name, 1)
+			require.NoError(t, err)
 		})
 	}
 }

@@ -98,7 +98,7 @@ func TestFinalizeUninstallRemovesOnlyPlaceholders(t *testing.T) {
 			_, err = s.backend.getObjectMetadata(ctx, testNamespace, placeholder.Key)
 			require.ErrorIs(t, err, ErrReleaseNotFound)
 			assert.Empty(t, multipartTestPartIdentities(ctx, t, s.backend, "multipart", 2))
-			assert.Equal(t, headless, multipartTestPartIdentities(ctx, t, s.backend, "multipart", 1), "parts without a head are never removed")
+			assert.Equal(t, headless, multipartTestPartIdentities(ctx, t, s.backend, "multipart", 1), "finalization leaves parts without a head to the next creation")
 		})
 	}
 }
@@ -557,6 +557,35 @@ func TestOrdinaryMetadataUpdatePreservesProvenance(t *testing.T) {
 	}
 }
 
+func TestOrdinaryRevisionDeleteRemovesLeftoverParts(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			ordinary := newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusDeployed)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, ordinary)))
+			s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if multipartActionObject(t, kind, action).Key == storageKey(ordinary.Name, 1) {
+					return true, nil, apierrors.NewTimeoutError("publication outcome unknown", 1)
+				}
+
+				return false, nil, nil
+			})
+			require.Error(t, writeTestOrdinaryRelease(ctx, t, s.storage, multipartTestRelease(t, 1)))
+			s.client.ReactionChain = s.client.ReactionChain[1:]
+			require.NotEmpty(t, multipartTestPartIdentities(ctx, t, s.backend, ordinary.Name, 1))
+
+			s.client.ClearActions()
+			require.NoError(t, deleteTestRevision(ctx, t, s.storage, ordinary.Name, 1))
+			assert.Zero(t, countActions(s.client.Actions(), "get"), "an ordinary head is deleted without reading its body")
+			assert.Empty(t, multipartTestPartIdentities(ctx, t, s.backend, ordinary.Name, 1))
+
+			_, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(ordinary.Name, 1))
+			require.ErrorIs(t, err, ErrReleaseNotFound)
+		})
+	}
+}
+
 func TestOrdinaryStateUpdatePromotesToMultipart(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
@@ -652,10 +681,6 @@ func TestRevisionDeletePreservesUnprovenData(t *testing.T) {
 		}, message: "does not describe"},
 		{name: "multipart with state object of the unsupported format", version: 1, setup: func(t *testing.T, s *testKubeStorage) {
 			require.NoError(t, s.backend.create(t.Context(), stray(1, "nelm.release.v1.multipart.v1", "state", "")))
-		}, message: "does not describe"},
-		{name: "ordinary with conflicting part", version: 2, setup: func(t *testing.T, s *testKubeStorage) {
-			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus("multipart", 2, helmreleasecommon.StatusDeployed))))
-			require.NoError(t, s.backend.create(t.Context(), stray(2, "nelm.release.v1.multipart.v2.resources.part-0", "part", "resources")))
 		}, message: "does not describe"},
 		{name: "copied stub", version: 2, setup: func(t *testing.T, s *testKubeStorage) {
 			putTestCopiedMultipartHead(t, s, "multipart", 1, 2)

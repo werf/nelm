@@ -1,7 +1,6 @@
 package release
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -20,7 +19,6 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
-	"github.com/werf/logboek"
 	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
@@ -149,7 +147,7 @@ func TestReleaseStorage_CreateExistingRevision(t *testing.T) {
 	require.ErrorIs(t, err, ErrReleaseExists)
 }
 
-func TestReleaseStorage_PrunePreservesUndecodableHead(t *testing.T) {
+func TestReleaseStorage_PruneDeletesOrdinaryHeadWithoutReadingIt(t *testing.T) {
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	s.storage.historyLimit = 3
 
@@ -158,25 +156,17 @@ func TestReleaseStorage_PrunePreservesUndecodableHead(t *testing.T) {
 	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 3, helmreleasecommon.StatusSuperseded))
 	putTestKubeRelease(t, s, newTestReleaseWithStatus("myrel", 4, helmreleasecommon.StatusDeployed))
 
+	history, err := BuildHistory(t.Context(), "myrel", s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	require.NoError(t, err)
 	s.client.ClearActions()
-	require.ErrorIs(t, createTestRevision(t.Context(), t, s.storage, newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade)), ErrReleaseUndecodable)
-
-	actions := s.client.Actions()
-	for _, action := range actions {
-		if action.GetVerb() == "get" {
-			assert.NotContains(t, action.(k8stesting.GetAction).GetName(), ".part-", "pruning must not load payload parts")
-		}
-	}
-
-	assert.Equal(t, 0, countActions(actions, "list"), "pruning must not list release bodies")
-	assert.Zero(t, countActions(actions, "delete"))
-	assert.Zero(t, countActions(actions, "create"))
+	require.NoError(t, history.CreateRelease(t.Context(), newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade)))
+	assert.Zero(t, countActions(s.client.Actions(), "get"), "pruning an ordinary head must not read its body")
 
 	names := lo.Map(listTestKubeSecrets(t, s, testNamespace), func(secret corev1.Secret, _ int) string {
 		return secret.Name
 	})
 
-	assert.ElementsMatch(t, []string{"sh.helm.release.v1.myrel.v1", "sh.helm.release.v1.myrel.v2", "sh.helm.release.v1.myrel.v3", "sh.helm.release.v1.myrel.v4"}, names)
+	assert.ElementsMatch(t, []string{"sh.helm.release.v1.myrel.v3", "sh.helm.release.v1.myrel.v4", "sh.helm.release.v1.myrel.v5"}, names)
 }
 
 func TestReleaseStorage_CreatePrunesLikeHelm(t *testing.T) {
@@ -666,42 +656,43 @@ func TestCreateDoesNotReadPreviousMultipartHeadBody(t *testing.T) {
 	}
 }
 
-func TestCreatePreservesHeadlessPartsBeforePruning(t *testing.T) {
+func TestCreateReclaimsHeadlessParts(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			var out bytes.Buffer
+		for _, pruning := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/pruning=%t", kind, pruning), func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				rel := multipartTestRelease(t, 3)
+				name := rel.Name
+				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 1, helmreleasecommon.StatusSuperseded)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 2))))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+				require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(name, 3)))
+				require.NotEmpty(t, multipartTestPartIdentities(ctx, t, s.backend, name, 3))
 
-			ctx := logboek.NewContext(t.Context(), logboek.NewLogger(&out, &out))
-			s := newTestMultipartStorage(t, kind)
-			rel := multipartTestRelease(t, 3)
-			name := rel.Name
-			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 1, helmreleasecommon.StatusSuperseded)))
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 2))))
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-			require.NoError(t, s.backend.delete(ctx, testNamespace, storageKey(name, 3)))
-			parts := multipartTestPartIdentities(ctx, t, s.backend, name, 3)
-			require.NotEmpty(t, parts)
+				if pruning {
+					s.storage.historyLimit = 2
+				}
 
-			s.storage.historyLimit = 2
-			history, err := BuildHistory(ctx, name, s.storage, BuildHistoryOptions{})
-			require.NoError(t, err)
-			require.Len(t, historyRevisions(t, history), 2)
-			s.client.ClearActions()
+				history, err := BuildHistory(ctx, name, s.storage, BuildHistoryOptions{})
+				require.NoError(t, err)
+				s.metadataClient.ClearActions()
 
-			for _, retry := range []helmrel.Accessor{newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingUpgrade), multipartTestAccessor(t, rel)} {
-				require.ErrorContains(t, history.CreateRelease(ctx, retry), "revision 3")
-			}
+				require.NoError(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingUpgrade)))
+				assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "list"), "one metadata list finds the leftover parts")
+				assert.Empty(t, multipartTestPartIdentities(ctx, t, s.backend, name, 3))
 
-			for _, verb := range []string{"create", "update", "delete"} {
-				assert.Zero(t, countActions(s.client.Actions(), verb), verb)
-			}
+				_, err = getTestRelease(ctx, s.storage, name, 3)
+				require.NoError(t, err)
 
-			require.NoError(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, name, 4, helmreleasecommon.StatusPendingUpgrade)))
-			_, err = s.backend.get(ctx, testNamespace, storageKey(name, 1))
-			require.ErrorIs(t, err, ErrReleaseNotFound)
-			assert.Contains(t, out.String(), `no Helm head`)
-			assert.Equal(t, parts, multipartTestPartIdentities(ctx, t, s.backend, name, 3))
-		})
+				_, err = s.backend.get(ctx, testNamespace, storageKey(name, 1))
+				if pruning {
+					require.ErrorIs(t, err, ErrReleaseNotFound)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
 	}
 }
 

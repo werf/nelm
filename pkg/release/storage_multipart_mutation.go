@@ -26,7 +26,7 @@ var errMultipartCleanupLimit = errors.New("multipart cleanup metadata limit exce
 type multipartCleanupInventory map[string][]*storedObject
 
 // FinalizeUninstall removes the multipart placeholders of interrupted publications of the release.
-// Parts whose head is gone are left in place.
+// Parts whose head is gone are removed by the next creation of the release.
 func (s *ReleaseStorage) FinalizeUninstall(ctx context.Context, name string) error {
 	b, ok := s.backend.(*kubeStorageBackend)
 	if !ok {
@@ -78,11 +78,26 @@ func (s *ReleaseStorage) FinalizeUninstall(ctx context.Context, name string) err
 	return nil
 }
 
-// deleteRevision removes the Helm head of a revision together with the parts that the head
-// itself identifies. A nil inventory lists the parts of the revision.
+// deleteRevision removes the Helm head of a revision together with its parts. A head the history
+// lists as ordinary is deleted without reading its body. A nil inventory lists the parts of the revision.
 func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name string, version int, metadata *historyMetadata, inventory multipartCleanupInventory) error {
 	if name == "" || version <= 0 {
 		return errors.New("release name and positive revision are required")
+	}
+
+	if metadata != nil {
+		if listed := metadata.head(namespace, version); listed != nil && ordinaryRevisionHead(listed) {
+			head, err := b.getObjectMetadata(ctx, namespace, storageKey(name, version))
+			if err != nil {
+				return fmt.Errorf("read head metadata before deleting revision %d: %w", version, err)
+			}
+
+			if !sameHistoryObject(head, listed) {
+				return fmt.Errorf("release %q revision %d changed since the history was read; retry the command", name, version)
+			}
+
+			return b.deleteOrdinaryRevision(ctx, head, name, version, inventory)
+		}
 	}
 
 	head, err := b.get(ctx, namespace, storageKey(name, version))
@@ -97,9 +112,39 @@ func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name
 	return b.deleteRevisionHead(ctx, head, name, version, inventory)
 }
 
+func ordinaryRevisionHead(head *storedObject) bool {
+	_, placeholder := head.Labels[multipartPlaceholderLabel]
+
+	return !placeholder && head.Labels[multipartRoleLabel] == ""
+}
+
+// deleteOrdinaryRevision removes an ordinary head without reading its body. Parts of the revision
+// can only be left by an interrupted promotion and are removed after the head.
+func (b *kubeStorageBackend) deleteOrdinaryRevision(ctx context.Context, head *storedObject, name string, version int, inventory multipartCleanupInventory) error {
+	if err := b.deleteMultipartObject(ctx, head); err != nil {
+		return fmt.Errorf("delete revision head %q: %w", head.Key, err)
+	}
+
+	parts := inventory[strconv.Itoa(version)]
+	if inventory == nil {
+		var err error
+		if parts, err = b.multipartMetadata(ctx, head.Namespace, name, version); err != nil {
+			return fmt.Errorf("list leftover parts of revision %d: %w", version, err)
+		}
+	}
+
+	for _, part := range parts {
+		if err := b.deleteMultipartObject(ctx, part); err != nil {
+			return fmt.Errorf("delete leftover part %q: %w", part.Key, err)
+		}
+	}
+
+	return nil
+}
+
 // deleteRevisionHead expects the head with its body. Everything is classified before the first
-// deletion: only a valid ordinary head without multipart objects, a published multipart head or
-// a placeholder of its own revision is removed, the latter two together with exactly the parts
+// deletion: only a valid ordinary head with any parts of its revision, a published multipart head
+// or a placeholder of its own revision is removed, the latter two together with exactly the parts
 // their group index names. The head goes first, and parts only once it is gone.
 func (b *kubeStorageBackend) deleteRevisionHead(ctx context.Context, head *storedObject, name string, version int, inventory multipartCleanupInventory) error {
 	namespace := head.Namespace
@@ -118,6 +163,10 @@ func (b *kubeStorageBackend) deleteRevisionHead(ctx context.Context, head *store
 	}
 
 	own, foreign := splitMultipartParts(objects, namespace, name, version, groups)
+	if len(groups) == 0 {
+		own, foreign = objects, nil
+	}
+
 	if len(foreign) > 0 {
 		return fmt.Errorf("release %q revision %d has storage object %q that its head %q does not describe; preserving their data", name, version, foreign[0].Key, head.Key)
 	}

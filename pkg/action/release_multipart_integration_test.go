@@ -210,7 +210,7 @@ func TestMultipartRollbackAfterOrdinaryHelmRevisionsKubernetesAPI(t *testing.T) 
 					require.ErrorIs(t, ReleaseRollback(actionCtx, "probe", namespace.Name, rollbackOpts), release.ErrReleaseNotFound)
 					_, err = ReleaseInstall(actionCtx, "probe", namespace.Name, installOptions)
 					require.NoError(t, err)
-					assert.Equal(t, orphans, countSourceParts(), "parts without a head are never removed automatically")
+					assert.Equal(t, orphans, countSourceParts(), "parts without a head outside the created revision stay until pruning")
 
 					return
 				case "ordinary":

@@ -868,7 +868,7 @@ func TestMultipartSummaryWithoutChartFieldsOrVersionMarker(t *testing.T) {
 	}
 }
 
-func TestSummaryIgnoresInvalidPayloadFieldsButFullReadAndDeletionRejectThem(t *testing.T) {
+func TestSummaryIgnoresInvalidPayloadFieldsButFullReadRejectsThem(t *testing.T) {
 	ctx := t.Context()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for field, invalid := range map[string]any{"hooks": "bogus", "config": 42} {
@@ -898,7 +898,14 @@ func TestSummaryIgnoresInvalidPayloadFieldsButFullReadAndDeletionRejectThem(t *t
 					_, err = getTestRelease(ctx, s.storage, row.Revision.Name, 1)
 					require.ErrorIs(t, err, ErrReleaseUndecodable)
 					s.client.ClearActions()
-					require.ErrorIs(t, deleteTestRevision(ctx, t, s.storage, row.Revision.Name, 1), ErrReleaseUndecodable)
+
+					err = deleteTestRevision(ctx, t, s.storage, row.Revision.Name, 1)
+					if row.Revision.Name == "ordinary" {
+						require.NoError(t, err, "an ordinary head is deleted without reading its body")
+						continue
+					}
+
+					require.ErrorIs(t, err, ErrReleaseUndecodable)
 					assert.Zero(t, countActions(s.client.Actions(), "delete"))
 				}
 			})
