@@ -59,17 +59,15 @@ func TestFinalizeUninstallPreservesUnprovenPlaceholder(t *testing.T) {
 				require.NoError(t, s.backend.update(ctx, head))
 			}
 
-			before, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 0)
-			require.NoError(t, err)
+			before := listTestMultipartMetadata(t, s, "multipart")
 			s.client.ClearActions()
 
 			require.ErrorContains(t, s.storage.FinalizeUninstall(ctx, "multipart"), "preserving")
 			assert.Zero(t, countActions(s.client.Actions(), "delete"))
-			after, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 0)
-			require.NoError(t, err)
+			after := listTestMultipartMetadata(t, s, "multipart")
 			assert.Equal(t, before, after)
 
-			_, err = s.backend.getObjectMetadata(ctx, testNamespace, storageKey("multipart", 1))
+			_, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey("multipart", 1))
 			require.NoError(t, err)
 		})
 	}
@@ -687,8 +685,7 @@ func TestRevisionDeletePreservesUnprovenData(t *testing.T) {
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
 				test.setup(t, s)
 
-				before, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 0)
-				require.NoError(t, err)
+				before := listTestMultipartMetadata(t, s, "multipart")
 				head, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey("multipart", test.version))
 				require.NoError(t, err)
 
@@ -707,8 +704,7 @@ func TestRevisionDeletePreservesUnprovenData(t *testing.T) {
 
 				assert.Zero(t, countActions(s.client.Actions(), "delete"))
 
-				after, err := s.backend.multipartMetadata(ctx, testNamespace, "multipart", 0)
-				require.NoError(t, err)
+				after := listTestMultipartMetadata(t, s, "multipart")
 				assert.Equal(t, before, after)
 
 				observed, err := s.backend.getObjectMetadata(ctx, testNamespace, head.Key)

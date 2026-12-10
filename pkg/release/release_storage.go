@@ -728,7 +728,7 @@ func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, head *
 		obj = revisionHeadWithStatus(head, rel.Status())
 		obj.Body, err = encodeOrdinaryHead(obj, rel)
 	} else {
-		obj, err = s.storedOrdinaryHeadWithStatus(ctx, head, rel, opts.KeepDeployedTimestamps)
+		obj, err = s.storedOrdinaryHeadWithStatus(ctx, head.Key, rel, opts.KeepDeployedTimestamps)
 	}
 
 	if err != nil {

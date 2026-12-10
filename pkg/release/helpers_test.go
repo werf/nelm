@@ -1079,12 +1079,26 @@ func paginateTestKubeBodies(t *testing.T, s *testKubeStorage, first, second []*s
 	})
 }
 
+func listTestMultipartMetadata(t *testing.T, s *testKubeStorage, name string) []*storedObject {
+	t.Helper()
+
+	var objects []*storedObject
+
+	selector := labels.Set{storageLabelOwner: multipartOwner, storageLabelName: name}.AsSelector().String()
+	err := s.backend.listMetadataPages(t.Context(), testNamespace, selector, func(obj *storedObject) error {
+		objects = append(objects, obj)
+
+		return nil
+	})
+	require.NoError(t, err)
+
+	return objects
+}
+
 func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*storedObject) *pagedMetadataClient {
 	t.Helper()
 
-	objects, err := s.backend.multipartMetadata(context.Background(), testNamespace, heads[0].Labels[storageLabelName], 0)
-	require.NoError(t, err)
-
+	objects := listTestMultipartMetadata(t, s, heads[0].Labels[storageLabelName])
 	objects = append(objects, heads...)
 	sort.Slice(objects, func(i, j int) bool {
 		left := lo.Must(strconv.Atoi(objects[i].Labels[storageLabelVersion]))
@@ -1292,6 +1306,10 @@ func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *Releas
 
 	obj, err := newStoredObject(storage.namespace, rls, storageLabelModifiedAt)
 	require.NoError(t, err)
+
+	if _, kubernetes := storage.backend.(*kubeStorageBackend); !kubernetes {
+		return storage.backend.update(ctx, obj)
+	}
 
 	current, err := storage.backend.get(ctx, obj.Namespace, obj.Key)
 	if err != nil {

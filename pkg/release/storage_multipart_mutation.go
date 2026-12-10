@@ -147,12 +147,7 @@ func (b *kubeStorageBackend) deleteRevisionHead(ctx context.Context, head *store
 }
 
 func (b *kubeStorageBackend) multipartMetadata(ctx context.Context, namespace, name string, version int) ([]*storedObject, error) {
-	set := labels.Set{storageLabelOwner: multipartOwner, storageLabelName: name}
-	if version > 0 {
-		set[storageLabelVersion] = strconv.Itoa(version)
-	}
-
-	selector := set.AsSelector().String()
+	selector := labels.Set{storageLabelOwner: multipartOwner, storageLabelName: name, storageLabelVersion: strconv.Itoa(version)}.AsSelector().String()
 
 	var objects []*storedObject
 
@@ -246,22 +241,10 @@ func encodeOrdinaryHead(head *storedObject, rel helmrel.Accessor) ([]byte, error
 	return encodeRelease(&candidate)
 }
 
-func (s *ReleaseStorage) storedOrdinaryHeadWithStatus(ctx context.Context, head *storedObject, rel helmrel.Accessor, keepDeployedTimestamps bool) (*storedObject, error) {
-	if head.Body == nil {
-		current, err := s.backend.get(ctx, head.Namespace, head.Key)
-		if err != nil {
-			return nil, fmt.Errorf("read stored ordinary head %q: %w", head.Key, err)
-		}
-
-		if multipartPlaceholderAttempt(current) != "" {
-			return nil, ErrReleaseNotFound
-		}
-
-		if head.UID != "" && !sameHistoryObject(head, current) {
-			return nil, fmt.Errorf("release head %q changed since the history was read", head.Key)
-		}
-
-		head = current
+func (s *ReleaseStorage) storedOrdinaryHeadWithStatus(ctx context.Context, key string, rel helmrel.Accessor, keepDeployedTimestamps bool) (*storedObject, error) {
+	head, err := s.backend.get(ctx, s.namespace, key)
+	if err != nil {
+		return nil, fmt.Errorf("read stored ordinary head %q: %w", key, err)
 	}
 
 	var raw json.RawMessage
@@ -278,7 +261,7 @@ func (s *ReleaseStorage) storedOrdinaryHeadWithStatus(ctx context.Context, head 
 		return nil, fmt.Errorf("%w: invalid ordinary head %q", ErrReleaseUndecodable, head.Key)
 	}
 
-	raw, err := sjson.SetBytes(raw, "info.status", rel.Status())
+	raw, err = sjson.SetBytes(raw, "info.status", rel.Status())
 	if err != nil {
 		return nil, fmt.Errorf("set release status: %w", err)
 	}
