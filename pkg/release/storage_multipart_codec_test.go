@@ -93,7 +93,7 @@ func TestDecodeMultipartStateRejectsUnauthenticHeads(t *testing.T) {
 		"incomplete index": func(t *testing.T, head *storedObject) {
 			editTestHeadBody(t, head, func(body map[string]any) {
 				editTestMultipartReleaseFile(t, body, func(file map[string]any) {
-					file["groups"] = map[string]any{"resources": map[string]any{"partCount": 1, "compressedSize": 1, "sha256": strings.Repeat("0", 64)}}
+					delete(file["groups"].(map[string]any), "archive")
 				})
 			})
 		},
@@ -423,10 +423,9 @@ func TestMultipartReleaseFileWireFormat(t *testing.T) {
 	assert.ElementsMatch(t, []string{"resources", "archive"}, slices.Collect(maps.Keys(groups)))
 
 	for name, group := range groups {
-		assert.ElementsMatch(t, []string{"partCount", "compressedSize", "sha256"}, slices.Collect(maps.Keys(group)), name)
+		assert.ElementsMatch(t, []string{"partCount", "compressedSize"}, slices.Collect(maps.Keys(group)), name)
 		assert.JSONEq(t, fmt.Sprint(state.Groups[name].PartCount), string(group["partCount"]), name)
 		assert.JSONEq(t, fmt.Sprint(state.Groups[name].CompressedSize), string(group["compressedSize"]), name)
-		assert.JSONEq(t, `"`+state.Groups[name].SHA256+`"`, string(group["sha256"]), name)
 	}
 
 	state.Info.Description = ""

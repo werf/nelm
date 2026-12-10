@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -124,9 +122,8 @@ type multipartReleaseFile struct {
 }
 
 type multipartGroup struct {
-	PartCount      int    `json:"partCount"`
-	CompressedSize int    `json:"compressedSize"`
-	SHA256         string `json:"sha256"`
+	PartCount      int `json:"partCount"`
+	CompressedSize int `json:"compressedSize"`
 }
 
 type multipartResources struct {
@@ -293,11 +290,7 @@ func publishedReleaseFile(obj *storedObject, revision Revision, files []*chartco
 	}
 
 	for _, name := range multipartGroups {
-		group, found := file.Groups[name]
-
-		digest, err := hex.DecodeString(group.SHA256)
-		if !found || err != nil || len(digest) != sha256.Size ||
-			group.PartCount < 1 || group.PartCount > group.CompressedSize {
+		if group := file.Groups[name]; group.PartCount < 1 || group.CompressedSize < 1 {
 			return nil, fmt.Errorf("%w: invalid group %q in multipart head %q", ErrReleaseUndecodable, name, obj.Key)
 		}
 	}
@@ -336,11 +329,7 @@ func splitMultipartRelease(rls *helmrelease.Release) (map[string][]byte, error) 
 	return groups, nil
 }
 
-func decodeMultipartGroup(body []byte, descriptor multipartGroup, target any) error {
-	if len(body) != descriptor.CompressedSize || fmt.Sprintf("%x", sha256.Sum256(body)) != descriptor.SHA256 {
-		return errors.New("compressed group length or sha256 mismatch")
-	}
-
+func decodeMultipartGroup(body []byte, target any) error {
 	reader, err := gzip.NewReader(bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("open compressed group: %w", err)

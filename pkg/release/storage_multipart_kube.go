@@ -3,7 +3,6 @@ package release
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -97,7 +96,6 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 
 		state.Groups[name] = multipartGroup{
 			CompressedSize: len(body),
-			SHA256:         fmt.Sprintf("%x", sha256.Sum256(body)),
 			PartCount:      (len(body) + multipartObjectLimit - 1) / multipartObjectLimit,
 		}
 

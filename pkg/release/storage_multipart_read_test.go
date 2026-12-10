@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -152,7 +151,6 @@ func TestMultipartConfigDiagnosticsAndReadErrors(t *testing.T) {
 			obj, index, err := s.backend.readMultipartState(ctx, revisionFromRelease(rel))
 			require.NoError(t, err)
 
-			group := index.Groups["resources"]
 			part, err := s.backend.get(ctx, obj.Namespace, multipartPartName(index, "resources", 0))
 			require.NoError(t, err)
 
@@ -165,8 +163,7 @@ func TestMultipartConfigDiagnosticsAndReadErrors(t *testing.T) {
 
 			part.Body = malformed.Bytes()
 			require.NoError(t, s.backend.update(ctx, part))
-			group.PartCount, group.CompressedSize, group.SHA256 = 1, len(part.Body), fmt.Sprintf("%x", sha256.Sum256(part.Body))
-			index.Groups["resources"] = group
+			index.Groups["resources"] = multipartGroup{PartCount: 1, CompressedSize: len(part.Body)}
 			updateTestMultipartHead(ctx, t, s, obj, index)
 			_, err = s.storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true})
 			require.ErrorIs(t, err, ErrReleaseUndecodable)
@@ -345,14 +342,14 @@ func TestMultipartPartPrunedDuringRead(t *testing.T) {
 
 func TestMultipartRequestedGroupsCheckIntegrityWithoutLoadingOthers(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		for _, corruption := range []string{"body", "owner", "missing"} {
+		for _, corruption := range []string{"body", "owner", "missing", "declared size too large"} {
 			t.Run(string(kind)+"/"+corruption, func(t *testing.T) {
 				ctx := context.Background()
 				s := newTestMultipartStorage(t, kind)
 				rls := multipartTestRelease(t, 1)
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 				revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
-				_, state, err := s.backend.readMultipartState(ctx, revision)
+				head, state, err := s.backend.readMultipartState(ctx, revision)
 				require.NoError(t, err)
 
 				key := multipartPartName(state, "archive", 0)
@@ -360,6 +357,11 @@ func TestMultipartRequestedGroupsCheckIntegrityWithoutLoadingOthers(t *testing.T
 				require.NoError(t, err)
 
 				switch corruption {
+				case "declared size too large":
+					group := state.Groups["archive"]
+					group.CompressedSize++
+					state.Groups["archive"] = group
+					updateTestMultipartHead(ctx, t, s, head, state)
 				case "missing":
 					require.NoError(t, s.backend.delete(ctx, testNamespace, key))
 				case "owner":

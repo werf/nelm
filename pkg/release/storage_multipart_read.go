@@ -158,7 +158,7 @@ func (b *kubeStorageBackend) loadMultipartGroup(ctx context.Context, obj *stored
 		return fmt.Errorf("read multipart group data: %w", err)
 	}
 
-	if err := decodeMultipartGroup(body, state.Groups[name], target); err != nil {
+	if err := decodeMultipartGroup(body, target); err != nil {
 		return fmt.Errorf("%w: decode group: %w", ErrReleaseUndecodable, err)
 	}
 
@@ -240,6 +240,10 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *stored
 		}
 
 		body.Write(chunk)
+	}
+
+	if body.Len() != descriptor.CompressedSize {
+		return nil, fmt.Errorf("%w: compressed group %q contains %d bytes, expected %d", ErrReleaseUndecodable, name, body.Len(), descriptor.CompressedSize)
 	}
 
 	return body.Bytes(), nil
