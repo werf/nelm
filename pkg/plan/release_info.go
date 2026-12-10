@@ -95,9 +95,8 @@ func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevRe
 	return infos, nil
 }
 
-// Build ReleaseInfos for an uninstall. Only the last published revision needs a release, since it is
-// the only one whose status is rewritten; other revisions are dropped by name and version alone. For a
-// multipart revision the release may be a projection of the loaded groups.
+// BuildUninstallReleaseInfos requires release data only for the last revision, whose status
+// is updated during uninstall. Older revisions are deleted by name and version.
 func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Revision, data *release.RevisionData) ([]*ReleaseInfo, error) {
 	if len(revisions) == 0 {
 		return nil, nil
@@ -107,6 +106,15 @@ func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Revisio
 		return nil, fmt.Errorf("uninstall revision data is required")
 	}
 
+	lastRevision := revisions[len(revisions)-1]
+	if data.Revision.Version != lastRevision.Version {
+		return nil, fmt.Errorf("uninstall data revision %d does not match the last revision %d", data.Revision.Version, lastRevision.Version)
+	}
+
+	if data.Revision.Name != lastRevision.Name || data.Revision.Namespace != lastRevision.Namespace {
+		return nil, fmt.Errorf("uninstall data identity does not match history")
+	}
+
 	lastRel, err := release.RevisionAccessor(ctx, data)
 	if err != nil {
 		return nil, fmt.Errorf("build release for uninstall: %w", err)
@@ -114,34 +122,19 @@ func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Revisio
 
 	infos := make([]*ReleaseInfo, 0, len(revisions))
 
-	found := false
-	for _, revision := range revisions {
-		if revision.Version != data.Revision.Version {
-			infos = append(infos, &ReleaseInfo{
-				Must:     ReleaseTypeDelete,
-				Revision: revision,
-			})
-
-			continue
-		}
-
-		if revision.Name != data.Revision.Name || revision.Namespace != data.Revision.Namespace {
-			return nil, fmt.Errorf("uninstall data identity does not match history")
-		}
-
+	for _, revision := range revisions[:len(revisions)-1] {
 		infos = append(infos, &ReleaseInfo{
-			Must:                   ReleaseTypeUninstall,
-			MustFailOnFailedDeploy: true,
-			Release:                &release.VersionedRelease{Accessor: lastRel},
-			Revision:               revision,
+			Must:     ReleaseTypeDelete,
+			Revision: revision,
 		})
-
-		found = true
 	}
 
-	if !found {
-		return nil, fmt.Errorf("uninstall data revision %d is absent from history", data.Revision.Version)
-	}
+	infos = append(infos, &ReleaseInfo{
+		Must:                   ReleaseTypeUninstall,
+		MustFailOnFailedDeploy: true,
+		Release:                &release.VersionedRelease{Accessor: lastRel},
+		Revision:               lastRevision,
+	})
 
 	return infos, nil
 }

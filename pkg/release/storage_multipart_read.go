@@ -48,13 +48,12 @@ type helmHeadDiagnostic struct {
 	Version           int                     `json:"version"`
 	MultipartManifest multipartManifestMarker `json:"manifest"`
 	Info              *struct {
-		Status           string            `json:"status"`
-		Annotations      map[string]string `json:"annotations"`
-		FirstDeployed    json.RawMessage   `json:"first_deployed"`
-		Deleted          json.RawMessage   `json:"deleted"`
-		LastDeployed     json.RawMessage   `json:"last_deployed"`
-		Description      string            `json:"description"`
-		RollbackRevision *int              `json:"rollback_revision"`
+		Status        string            `json:"status"`
+		Annotations   map[string]string `json:"annotations"`
+		FirstDeployed json.RawMessage   `json:"first_deployed"`
+		Deleted       json.RawMessage   `json:"deleted"`
+		LastDeployed  json.RawMessage   `json:"last_deployed"`
+		Description   string            `json:"description"`
 	} `json:"info"`
 	Chart *headChartSummary `json:"chart"`
 }

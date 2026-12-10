@@ -829,11 +829,9 @@ func TestMemoryHistoryReusesSnapshotAcrossMutations(t *testing.T) {
 
 	backend := &instrumentedBackend{storageBackend: newMemoryStorageBackend()}
 	storage := newReleaseStorage(testNamespace, backend, 2)
-	history, err := BuildHistory(ctx, name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	history, err := BuildHistory(ctx, name, storage, BuildHistoryOptions{})
 	require.NoError(t, err)
 	require.Empty(t, historyRevisions(t, history))
-	err = history.HandleFailedHelmOperations(ctx)
-	require.NoError(t, err)
 
 	for version := 1; version <= 3; version++ {
 		require.NoError(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, name, version, helmreleasecommon.StatusSuperseded)))

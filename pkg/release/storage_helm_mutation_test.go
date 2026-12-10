@@ -43,11 +43,9 @@ func TestHelmUninstallOfMultipartReleaseFails(t *testing.T) {
 			rewriteTestHeadAsHelmUninstall(t, s, "multipart", 1)
 			before := multipartTestPartIdentities(ctx, t, s.backend, "multipart", 1)
 
-			h, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-			require.NoError(t, err)
 			s.client.ClearActions()
 
-			err = h.HandleFailedHelmOperations(ctx)
+			_, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{})
 			require.ErrorContains(t, err, "interrupted Helm uninstall")
 
 			for _, action := range s.client.Actions() {
@@ -91,16 +89,15 @@ func TestUninstallingRevisionsAcceptedByHelmOperationsCheck(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 				test.setup(t, s)
 
-				h, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-				require.NoError(t, err)
 				s.client.ClearActions()
 				s.metadataClient.ClearActions()
 
-				err = h.HandleFailedHelmOperations(ctx)
+				_, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{})
 				require.NoError(t, err)
 				assert.Equal(t, test.reads, countActions(s.client.Actions(), "get"))
 				assert.Len(t, s.client.Actions(), test.reads)
-				assert.Empty(t, s.metadataClient.Actions())
+				assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "list"))
+				assert.Len(t, s.metadataClient.Actions(), 1)
 			})
 		}
 	}
@@ -118,11 +115,9 @@ func TestHelmRollbackTailIsPreserved(t *testing.T) {
 			pending.Annotations = nil
 			require.NoError(t, s.backend.create(ctx, pending))
 
-			h, err := BuildHistory(ctx, source.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-			require.NoError(t, err)
 			s.client.ClearActions()
 
-			err = h.HandleFailedHelmOperations(ctx)
+			h, err := BuildHistory(ctx, source.Name, s.storage, BuildHistoryOptions{})
 			require.NoError(t, err)
 			assert.Empty(t, s.client.Actions())
 
@@ -147,13 +142,10 @@ func TestHelmRollbackTailIsPreserved(t *testing.T) {
 
 func TestHistoryChecksHelmOperationsOnRefreshAfterFailedMutation(t *testing.T) {
 	for _, test := range []struct {
-		name     string
-		skip     bool
-		explicit bool
-		checked  bool
+		name string
+		skip bool
 	}{
-		{name: "enabled", checked: true},
-		{name: "explicit", skip: true, explicit: true, checked: true},
+		{name: "enabled"},
 		{name: "skipped", skip: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -164,10 +156,6 @@ func TestHistoryChecksHelmOperationsOnRefreshAfterFailedMutation(t *testing.T) {
 
 			h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: test.skip})
 			require.NoError(t, err)
-
-			if test.explicit {
-				require.NoError(t, h.HandleFailedHelmOperations(ctx))
-			}
 
 			revision := historyRevisions(t, h)[0]
 			_, err = h.LoadRevision(ctx, revision, LoadRevisionOptions{})
@@ -189,7 +177,7 @@ func TestHistoryChecksHelmOperationsOnRefreshAfterFailedMutation(t *testing.T) {
 			require.ErrorIs(t, h.CreateRelease(ctx, multipartTestAccessor(t, multipartTestRelease(t, 2))), createErr)
 
 			_, err = h.Revisions(ctx)
-			if test.checked {
+			if !test.skip {
 				require.ErrorContains(t, err, "interrupted Helm uninstall")
 			} else {
 				require.NoError(t, err)

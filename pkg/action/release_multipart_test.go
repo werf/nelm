@@ -369,11 +369,9 @@ func TestMultipartRollbackAfterOrdinaryHelmRevisionsReadsSourceGroupsOnce(t *tes
 			rel.Config = map[string]any{"large": base64.StdEncoding.EncodeToString(noise), "exact": exact}
 			rel.Chart.Values = map[string]any{"exact": exact}
 
-			history, err := release.BuildHistory(ctx, name, store, release.BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+			history, err := release.BuildHistory(ctx, name, store, release.BuildHistoryOptions{})
 			require.NoError(t, err)
 			require.NoError(t, history.CreateRelease(ctx, acc))
-			err = history.HandleFailedHelmOperations(ctx)
-			require.NoError(t, err, "ordinary Helm revisions after a multipart revision are not hidden or rescued")
 
 			api.state.RWTransaction(func(s *progressPhasesAPIState) {
 				s.allowApply = true

@@ -48,7 +48,7 @@ func TestFinalizeUninstallPreservesUnprovenPlaceholder(t *testing.T) {
 			switch test {
 			case "foreign object":
 				require.NoError(t, s.backend.create(ctx, &storedObject{
-					Namespace: testNamespace, Key: multipartStateName("multipart", 1), DataKey: "state.json", Body: []byte("{}"),
+					Namespace: testNamespace, Key: "nelm.release.v1.multipart.v1", DataKey: "state.json", Body: []byte("{}"),
 					Labels: map[string]string{storageLabelOwner: multipartOwner, storageLabelName: "multipart", storageLabelVersion: "1", multipartRoleLabel: "state"},
 				}))
 			case "tampered attempt":
@@ -650,14 +650,14 @@ func TestRevisionDeletePreservesUnprovenData(t *testing.T) {
 		message string
 	}{
 		{name: "multipart with part beyond its index", version: 1, setup: func(t *testing.T, s *testKubeStorage) {
-			require.NoError(t, s.backend.create(t.Context(), stray(1, multipartStateName("multipart", 1)+".resources.part-99", "part", "resources")))
+			require.NoError(t, s.backend.create(t.Context(), stray(1, "nelm.release.v1.multipart.v1.resources.part-99", "part", "resources")))
 		}, message: "does not describe"},
 		{name: "multipart with state object of the unsupported format", version: 1, setup: func(t *testing.T, s *testKubeStorage) {
-			require.NoError(t, s.backend.create(t.Context(), stray(1, multipartStateName("multipart", 1), "state", "")))
+			require.NoError(t, s.backend.create(t.Context(), stray(1, "nelm.release.v1.multipart.v1", "state", "")))
 		}, message: "does not describe"},
 		{name: "ordinary with conflicting part", version: 2, setup: func(t *testing.T, s *testKubeStorage) {
 			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus("multipart", 2, helmreleasecommon.StatusDeployed))))
-			require.NoError(t, s.backend.create(t.Context(), stray(2, multipartStateName("multipart", 2)+".resources.part-0", "part", "resources")))
+			require.NoError(t, s.backend.create(t.Context(), stray(2, "nelm.release.v1.multipart.v2.resources.part-0", "part", "resources")))
 		}, message: "does not describe"},
 		{name: "copied stub", version: 2, setup: func(t *testing.T, s *testKubeStorage) {
 			putTestCopiedMultipartHead(t, s, "multipart", 1, 2)

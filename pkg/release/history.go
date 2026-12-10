@@ -81,27 +81,6 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	return nil
 }
 
-// HandleFailedHelmOperations checks the history for interrupted Helm operations on multipart
-// revisions, and checks again whenever the history is reloaded.
-func (h *History) HandleFailedHelmOperations(ctx context.Context) error {
-	h.updateLock.Lock()
-	defer h.updateLock.Unlock()
-
-	h.checkHelmOperations = true
-
-	if h.snapshot.entries == nil || h.snapshot.stale {
-		return h.loadSnapshot(ctx)
-	}
-
-	if err := h.storage.handleFailedHelmOperations(ctx, h.releaseName, &h.snapshot); err != nil {
-		h.snapshot.stale = true
-
-		return fmt.Errorf("check storage history for release %q: %w", h.releaseName, err)
-	}
-
-	return nil
-}
-
 // LoadLastRevision loads the latest revision. A latest revision that cannot be read is an error, so
 // that an older revision is never used in its place.
 func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions) (*RevisionData, bool, error) {

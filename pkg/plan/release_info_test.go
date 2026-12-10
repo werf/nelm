@@ -173,39 +173,37 @@ func TestBuildReleaseInfos_FillsRevisionAndKeepsDeployedOnlySupersedes(t *testin
 }
 
 func TestBuildUninstallReleaseInfos_RejectsMissingOrMismatchedData(t *testing.T) {
-	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 2}}
+	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}}
 	_, err := BuildUninstallReleaseInfos(context.Background(), revisions, nil)
 	require.Error(t, err)
 
-	mismatch := revisions[0]
+	mismatch := revisions[1]
 	mismatch.Namespace = "other"
 	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Revision: mismatch})
 	require.ErrorContains(t, err, "identity does not match history")
 
-	missing := revisions[0]
-	missing.Version = 1
-	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Revision: missing})
-	require.ErrorContains(t, err, "revision 1 is absent from history")
+	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Revision: revisions[0]})
+	require.ErrorContains(t, err, "revision 1 does not match the last revision 2")
 }
 
-func TestBuildUninstallReleaseInfos_UsesProjectedReleaseForLastPublishedRevision(t *testing.T) {
+func TestBuildUninstallReleaseInfos_UsesProjectedReleaseForLastRevision(t *testing.T) {
 	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}, {Name: "myrelease", Namespace: "test-ns", Version: 3}}
-	revisions[1].Multipart = true
-	revisions[1].Status = helmreleasecommon.StatusDeployed.String()
-	data := &release.RevisionData{Revision: revisions[1]}
+	revisions[2].Multipart = true
+	revisions[2].Status = helmreleasecommon.StatusDeployed.String()
+	data := &release.RevisionData{Revision: revisions[2]}
 	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, data)
 	require.NoError(t, err)
 	require.Len(t, infos, 3)
 
 	assert.Equal(t, ReleaseTypeDelete, infos[0].Must)
 	assert.Nil(t, infos[0].Release, "delete op needs no release")
-	assert.Equal(t, ReleaseTypeDelete, infos[2].Must)
-	assert.Nil(t, infos[2].Release, "delete op needs no release")
+	assert.Equal(t, ReleaseTypeDelete, infos[1].Must)
+	assert.Nil(t, infos[1].Release, "delete op needs no release")
 
-	assert.Equal(t, ReleaseTypeUninstall, infos[1].Must)
-	assert.True(t, infos[1].MustFailOnFailedDeploy)
-	assert.Equal(t, revisions[1], infos[1].Revision)
-	require.NotNil(t, infos[1].Release)
-	assert.Equal(t, revisions[1].Version, infos[1].Release.Accessor.Version())
-	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), infos[1].Release.Accessor.Status())
+	assert.Equal(t, ReleaseTypeUninstall, infos[2].Must)
+	assert.True(t, infos[2].MustFailOnFailedDeploy)
+	assert.Equal(t, revisions[2], infos[2].Revision)
+	require.NotNil(t, infos[2].Release)
+	assert.Equal(t, revisions[2].Version, infos[2].Release.Accessor.Version())
+	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), infos[2].Release.Accessor.Status())
 }
