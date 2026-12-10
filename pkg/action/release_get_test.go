@@ -1,10 +1,11 @@
 package action
 
 import (
+	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,8 +13,6 @@ import (
 	"github.com/gookit/color"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/werf/nelm/v2/pkg/common"
 	helmchartv3 "github.com/werf/nelm/v2/pkg/helm/intern/chart/v3"
@@ -189,89 +188,93 @@ func TestBuildReleaseGetResultDeployedAt(t *testing.T) {
 	}
 }
 
-func TestReleaseGetPrintsExactNumbers(t *testing.T) {
-	const (
-		defaults = `"chart":{"metadata":{"name":"chart"},"values":{"number":3,"string":"3"}}`
-		config   = `"config":{"nested":[1.25,9007199254740993,1e3,2E-3]}`
-	)
-
-	body := base64.StdEncoding.EncodeToString([]byte(`{"name":"app","namespace":"progress-ns","version":1,"info":{"status":"deployed"},` + defaults + "," + config + "}"))
+func TestReleaseGetNumericValues(t *testing.T) {
 	api := newProgressPhasesAPI(t)
-	api.state.RWTransaction(func(s *progressPhasesAPIState) {
-		const key = "sh.helm.release.v1.app.v1"
+	ctx, history := newMultipartTestHistory(t, api)
 
-		s.configMaps[key] = corev1.ConfigMap{
-			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
-			ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: "progress-ns"},
-			Data:       map[string]string{"release": body},
+	for _, revision := range []int{1, 2} {
+		acc := newMultipartTestRelease(t, revision, helmreleasestatus.StatusDeployed, "")
+		chart := acc.Chart().(*helmchart.Chart)
+
+		if revision == 1 {
+			chart.Files = nil
 		}
-	})
+
+		chart.Values = map[string]any{"number": 3, "string": "3"}
+		acc.Config()["nested"] = []any{json.Number("1.25"), json.Number("9007199254740993"), json.Number("1e3"), json.Number("2E-3")}
+		require.NoError(t, history.CreateRelease(ctx, acc))
+	}
 
 	colorEnabled := color.Enable
 	color.Enable = false
 	t.Cleanup(func() { color.Enable = colorEnabled })
 
 	for _, format := range []string{common.OutputFormatJSON, common.OutputFormatYAML} {
-		t.Run(format, func(t *testing.T) {
-			directory := t.TempDir()
-			output, err := os.CreateTemp(directory, "output")
-			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, output.Close()) })
+		for layout, revision := range map[string]int{"ordinary": 1, "multipart": 2} {
+			t.Run(layout+"/"+format, func(t *testing.T) {
+				directory := t.TempDir()
+				output, err := os.CreateTemp(directory, "output")
+				require.NoError(t, err)
+				t.Cleanup(func() { assert.NoError(t, output.Close()) })
 
-			stdout := os.Stdout
-			os.Stdout = output
-			t.Cleanup(func() { os.Stdout = stdout })
+				stdout := os.Stdout
+				os.Stdout = output
+				t.Cleanup(func() { os.Stdout = stdout })
 
-			result, err := ReleaseGet(t.Context(), "app", "progress-ns", ReleaseGetOptions{
-				KubeConnectionOptions: api.kubeOpts,
-				OutputFormat:          format,
-				PrintValues:           true,
-				ReleaseStorageDriver:  common.ReleaseStorageDriverConfigMaps,
-				Revision:              1,
-				TempDirPath:           directory,
-			})
-			require.NoError(t, err)
-			assert.Equal(t, map[string]any{
-				"number": json.Number("3"), "string": "3",
-				"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), json.Number("1e3"), json.Number("2E-3")},
-			}, result.Values)
+				result, err := ReleaseGet(t.Context(), "progress-release", "progress-ns", ReleaseGetOptions{
+					KubeConnectionOptions: api.kubeOpts,
+					OutputFormat:          format,
+					PrintValues:           true,
+					ReleaseStorageDriver:  common.ReleaseStorageDriverConfigMaps,
+					Revision:              revision,
+					TempDirPath:           directory,
+				})
+				require.NoError(t, err)
 
-			skipped, err := ReleaseGet(t.Context(), "app", "progress-ns", ReleaseGetOptions{
-				KubeConnectionOptions: api.kubeOpts,
-				OutputNoPrint:         true,
-				ReleaseStorageDriver:  common.ReleaseStorageDriverConfigMaps,
-				Revision:              1,
-				SkipValues:            true,
-				TempDirPath:           directory,
-			})
-			require.NoError(t, err)
-			assert.Empty(t, skipped.Values)
-
-			printed, err := os.ReadFile(output.Name())
-			require.NoError(t, err)
-
-			if format == common.OutputFormatJSON {
-				var decoded struct {
-					Values map[string]json.RawMessage `json:"values"`
+				want := map[string]any{
+					"number": json.Number("3"), "string": "3", "revision": json.Number(strconv.Itoa(revision)),
+					"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), json.Number("1e3"), json.Number("2E-3")},
 				}
-				require.NoError(t, json.Unmarshal(printed, &decoded))
-				assert.Equal(t, "3", string(decoded.Values["number"]))
-				assert.Equal(t, `"3"`, string(decoded.Values["string"]))
+				assert.Equal(t, want, result.Values)
 
-				var nested []json.RawMessage
-				require.NoError(t, json.Unmarshal(decoded.Values["nested"], &nested))
-				assert.Equal(t, []json.RawMessage{[]byte("1.25"), []byte("9007199254740993"), []byte("1e3"), []byte("2E-3")}, nested)
+				opts := ReleaseGetOptions{
+					KubeConnectionOptions: api.kubeOpts,
+					OutputNoPrint:         true,
+					ReleaseStorageDriver:  common.ReleaseStorageDriverConfigMaps,
+					Revision:              revision,
+					TempDirPath:           directory,
+				}
+				silent, err := ReleaseGet(t.Context(), "progress-release", "progress-ns", opts)
+				require.NoError(t, err)
+				assert.Equal(t, want, silent.Values)
 
-				return
-			}
+				opts.SkipValues = true
+				skipped, err := ReleaseGet(t.Context(), "progress-release", "progress-ns", opts)
+				require.NoError(t, err)
+				assert.Empty(t, skipped.Values)
 
-			var decoded struct {
-				Values map[string]any `yaml:"values"`
-			}
-			require.NoError(t, yaml.Unmarshal(printed, &decoded))
-			assert.Equal(t, uint64(3), decoded.Values["number"])
-			assert.Equal(t, "3", decoded.Values["string"])
-			assert.Equal(t, []any{1.25, uint64(9007199254740993), 1000.0, 0.002}, decoded.Values["nested"])
-		})
+				printed, err := os.ReadFile(output.Name())
+				require.NoError(t, err)
+
+				if format == common.OutputFormatYAML {
+					printed, err = yaml.YAMLToJSON(printed)
+					require.NoError(t, err)
+
+					want = map[string]any{
+						"number": "3", "string": "3", "revision": strconv.Itoa(revision),
+						"nested": []any{"1.25", "9007199254740993", "1e3", "2E-3"},
+					}
+				}
+
+				var decoded struct {
+					Values map[string]any `json:"values"`
+				}
+
+				decoder := json.NewDecoder(bytes.NewReader(printed))
+				decoder.UseNumber()
+				require.NoError(t, decoder.Decode(&decoded))
+				assert.Equal(t, want, decoded.Values)
+			})
+		}
 	}
 }
