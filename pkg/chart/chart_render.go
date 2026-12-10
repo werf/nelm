@@ -457,7 +457,7 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 			return nil, nil, nil, nil, nil, err
 		}
 
-		vals, err := mergeValuesLayers(conditionLayers, chartValsBeforeProcessing)
+		vals, err := mergeValuesLayers(withExportWrittenValuesLayers(layers, conditionLayers), chartValsBeforeProcessing)
 		if err != nil {
 			return nil, nil, nil, nil, nil, fmt.Errorf("merge exported values layers: %w", err)
 		}
@@ -916,6 +916,27 @@ func userValuesLayers(v userValues) []valuesLayer {
 	return append(layers, valuesGroupLayers(v.Deploy)...)
 }
 
+// withExportWrittenValuesLayers returns the exported layers, each layer with ChartValues followed by
+// a layer with the values that its export-values wrote. Merging the layers keeps these values
+// although the coalesced chart values have them: the chart values that the dependency conditions see
+// have the export-values applied, so they might differ there.
+func withExportWrittenValuesLayers(layers, exportedLayers []valuesLayer) []valuesLayer {
+	var result []valuesLayer
+	for i, layer := range exportedLayers {
+		result = append(result, layer)
+
+		if layers[i].ChartValues == nil {
+			continue
+		}
+
+		if written := valuesMissingFrom(layer.Values, layers[i].Values); len(written) > 0 {
+			result = append(result, valuesLayer{Values: written})
+		}
+	}
+
+	return result
+}
+
 func buildChartCapabilities(ctx context.Context, clientFactory kube.ClientFactorier, opts buildChartCapabilitiesOptions) (*chartcommon.Capabilities, error) {
 	capabilities := &chartcommon.Capabilities{
 		HelmVersion: chartcommon.DefaultCapabilities.HelmVersion,
@@ -1327,4 +1348,26 @@ func valuesGroupLayers(g valuesGroup) []valuesLayer {
 		{ReplacedPaths: g.SetReplacedPaths, Values: g.Set},
 		{IsService: true, Values: g.Service},
 	}
+}
+
+// valuesMissingFrom returns the values of vals that otherVals don't have.
+func valuesMissingFrom(vals, otherVals map[string]interface{}) map[string]interface{} {
+	result := map[string]interface{}{}
+	for key, value := range vals {
+		otherValue, found := otherVals[key]
+
+		table, isTable := value.(map[string]interface{})
+		otherTable, otherIsTable := otherValue.(map[string]interface{})
+
+		switch {
+		case isTable && otherIsTable:
+			if missing := valuesMissingFrom(table, otherTable); len(missing) > 0 {
+				result[key] = missing
+			}
+		case !found || !reflect.DeepEqual(value, otherValue):
+			result[key] = value
+		}
+	}
+
+	return result
 }

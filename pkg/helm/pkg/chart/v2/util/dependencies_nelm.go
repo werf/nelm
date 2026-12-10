@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/samber/lo"
 
@@ -107,6 +108,176 @@ func mergeUserGlobals(higher, lower map[string]interface{}) map[string]interface
 	}
 
 	return lower
+}
+
+// processDependencyEnabledWithExportedChartValues runs processDependencyEnabled with the export-values
+// of the chart dependencies applied to the chart values, so that the dependency conditions see the
+// values that export-values copy within the chart values, like they see the values that
+// ExportUserValues copies within v. The chart values are restored afterwards: the export-values are
+// applied to them again after the disabled dependencies are removed. c must be the root chart.
+func processDependencyEnabledWithExportedChartValues(c *chart.Chart, v map[string]interface{}) error {
+	vals, err := chartValuesWithExportedValues(c, v)
+	if err != nil {
+		return fmt.Errorf("apply export values to chart values: %w", err)
+	}
+
+	origVals := c.Values
+	c.Values = vals
+	defer func() { c.Values = origVals }()
+
+	return processDependencyEnabled(c, v, "")
+}
+
+// chartValuesWithExportedValues returns a copy of the chart values with the values at the child
+// paths of the export-values of the chart dependencies as processDependencyExportValues sets them
+// with all the dependencies enabled, if any dependency has a condition or tags. The secret-values.yaml
+// of the charts are left out there, so that the dependencies that get disabled never get them, and
+// so are the values that an export would read from the secret-values.yaml of its chart instead. The
+// values that the export-values copy within the secret-values.yaml of the root chart come in the
+// user values v. If the export-values can't be applied to the chart values, e.g. because the chart
+// values are invalid without user values or the secret-values.yaml of the root chart, or the
+// dependencies can't be processed with the result, e.g. because a dependency that gets disabled gets
+// a scalar for its own dependency, the chart values are returned as is.
+func chartValuesWithExportedValues(c *chart.Chart, v map[string]interface{}) (map[string]interface{}, error) {
+	exports := collectUserValuesExports(c, nil)
+	if len(exports) == 0 || !hasDependencySelectors(c) {
+		return c.Values, nil
+	}
+
+	preview, err := copyChart(c, true)
+	if err != nil {
+		return nil, fmt.Errorf("copy chart: %w", err)
+	}
+
+	if err := processDependencyEnabled(preview, map[string]interface{}{}, ""); err != nil {
+		return c.Values, nil
+	}
+
+	if err := processDependencyExportValues(preview, true); err != nil {
+		return c.Values, nil
+	}
+
+	vals, err := util.DeepCopyValues(c.Values)
+	if err != nil {
+		return nil, fmt.Errorf("copy chart values: %w", err)
+	}
+
+	for _, export := range exports {
+		value, found := valueAtPath(preview.Values, export.ChildPath)
+		if !found {
+			continue
+		}
+
+		if secretValue, secretFound := valueOrReplacementAtPath(defaultSecretValues(export.Chart), parsePath(export.Parent)); secretFound {
+			if !istable(secretValue) || !istable(value) {
+				continue
+			}
+
+			valueCopy, err := util.DeepCopyValues(value.(map[string]interface{}))
+			if err != nil {
+				return nil, fmt.Errorf("copy value %q: %w", joinPath(export.ChildPath...), err)
+			}
+
+			util.DeleteValuesAtPaths(valueCopy, leafPaths(secretValue.(map[string]interface{}), nil))
+			value = valueCopy
+		}
+
+		vals = util.MergeTables(valueToPathMap(export.ChildPath, value), vals)
+	}
+
+	dryRun, err := copyChart(c, false)
+	if err != nil {
+		return nil, fmt.Errorf("copy chart: %w", err)
+	}
+
+	dryRun.Values = vals
+	if err := processDependencyEnabled(dryRun, v, ""); err != nil {
+		return c.Values, nil
+	}
+
+	return vals, nil
+}
+
+func hasDependencySelectors(c *chart.Chart) bool {
+	return lo.ContainsBy(c.Metadata.Dependencies, func(dep *chart.Dependency) bool {
+		return strings.TrimSpace(dep.Condition) != "" || len(dep.Tags) > 0
+	}) || lo.ContainsBy(c.Dependencies(), hasDependencySelectors)
+}
+
+func defaultSecretValues(c *chart.Chart) map[string]interface{} {
+	if c.SecretsRuntimeData == nil {
+		return nil
+	}
+
+	return c.SecretsRuntimeData.GetDecryptedDefaultSecretValues()
+}
+
+// valueOrReplacementAtPath returns the value at the path, or the non-map value on the way to it.
+func valueOrReplacementAtPath(vals map[string]interface{}, path []string) (interface{}, bool) {
+	var value interface{} = vals
+	for _, key := range path {
+		table, ok := value.(map[string]interface{})
+		if !ok {
+			return value, true
+		}
+
+		if value, ok = table[key]; !ok {
+			return nil, false
+		}
+	}
+
+	return value, true
+}
+
+// leafPaths returns the paths of the values in vals that are not maps.
+func leafPaths(vals map[string]interface{}, path []string) [][]string {
+	var paths [][]string
+	for key, value := range vals {
+		keyPath := append(slices.Clone(path), key)
+		if table, ok := value.(map[string]interface{}); ok {
+			paths = append(paths, leafPaths(table, keyPath)...)
+		} else {
+			paths = append(paths, keyPath)
+		}
+	}
+
+	return paths
+}
+
+// copyChart returns a copy of the chart and of its dependencies, recursively, with copies of their
+// values and metadata. For a preview of the export-values, the dependencies have no conditions and
+// tags, and the charts have no secret values.
+func copyChart(c *chart.Chart, forExportValuesPreview bool) (*chart.Chart, error) {
+	out := *c
+	out.Metadata = copyMetadata(c.Metadata)
+
+	if forExportValuesPreview {
+		out.SecretsRuntimeData = nil
+
+		for _, dep := range out.Metadata.Dependencies {
+			dep.Condition = ""
+			dep.Tags = nil
+		}
+	}
+
+	vals, err := util.DeepCopyValues(c.Values)
+	if err != nil {
+		return nil, fmt.Errorf("copy values of chart %q: %w", c.ChartPath(), err)
+	}
+
+	out.Values = vals
+
+	out.SetDependencies()
+	for _, d := range c.Dependencies() {
+		depCopy, err := copyChart(d, forExportValuesPreview)
+		if err != nil {
+			return nil, err
+		}
+
+		out.AddDependency(depCopy)
+	}
+
+	return &out, nil
 }
 
 // processDependencyExportValues applies export-values of the chart dependencies, recursively, in the
