@@ -8,46 +8,27 @@ import (
 )
 
 type historyMetadata struct {
-	name    string
 	entries []*historyEntry
+	name    string
 	stale   bool
 }
 
-type historyEntry struct {
-	version  int
-	revision Revision
+func newHistoryMetadata(name string, heads []*storedObject) (*historyMetadata, error) {
+	m := &historyMetadata{entries: make([]*historyEntry, 0, len(heads)), name: name}
 
-	// helmHead holds metadata without the body.
-	helmHead *storedObject
-	// multipartState is set only from a verified multipart head with the UID and resourceVersion of helmHead.
-	multipartState *multipartState
-
-	visible          bool
-	ordinaryObserved bool
-}
-
-func (m *historyMetadata) require(name string) error {
-	if m == nil || m.entries == nil || m.name != name {
-		return fmt.Errorf("loaded release history snapshot is required for release %q", name)
+	for _, head := range heads {
+		if err := m.recordRevision(head, nil); err != nil {
+			return nil, fmt.Errorf("record revision from %q: %w", head.Key, err)
+		}
 	}
 
-	return nil
+	return m, nil
 }
 
-func (m *historyMetadata) index(version int) (int, bool) {
-	return slices.BinarySearchFunc(m.entries, version, func(entry *historyEntry, version int) int { return cmp.Compare(entry.version, version) })
-}
-
-func (m *historyMetadata) entry(version int) *historyEntry {
-	if m == nil {
-		return nil
-	}
-
+func (m *historyMetadata) deleteRevision(version int) {
 	if i, found := m.index(version); found {
-		return m.entries[i]
+		m.entries = slices.Delete(m.entries, i, i+1)
 	}
-
-	return nil
 }
 
 func (m *historyMetadata) ensureEntry(version int) *historyEntry {
@@ -62,29 +43,16 @@ func (m *historyMetadata) ensureEntry(version int) *historyEntry {
 	return entry
 }
 
-func (m *historyMetadata) revisions() []Revision {
-	var revisions []Revision
-	for _, entry := range m.entries {
-		if entry.visible {
-			revision := entry.revision
-			revision.Annotations = maps.Clone(revision.Annotations)
-			revisions = append(revisions, revision)
-		}
+func (m *historyMetadata) entry(version int) *historyEntry {
+	if m == nil {
+		return nil
 	}
 
-	return revisions
-}
-
-func newHistoryMetadata(name string, heads []*storedObject) (*historyMetadata, error) {
-	m := &historyMetadata{name: name, entries: make([]*historyEntry, 0, len(heads))}
-
-	for _, head := range heads {
-		if err := m.recordRevision(head, nil); err != nil {
-			return nil, fmt.Errorf("record revision from %q: %w", head.Key, err)
-		}
+	if i, found := m.index(version); found {
+		return m.entries[i]
 	}
 
-	return m, nil
+	return nil
 }
 
 func (m *historyMetadata) head(namespace string, version int) *storedObject {
@@ -94,6 +62,30 @@ func (m *historyMetadata) head(namespace string, version int) *storedObject {
 	}
 
 	return entry.helmHead
+}
+
+func (m *historyMetadata) index(version int) (int, bool) {
+	return slices.BinarySearchFunc(m.entries, version, func(entry *historyEntry, version int) int { return cmp.Compare(entry.version, version) })
+}
+
+// observeHead records the head read for a known revision after its body was classified. The state is
+// nil for an ordinary head.
+func (m *historyMetadata) observeHead(version int, head *storedObject, state *multipartState) error {
+	if m.entry(version) == nil {
+		return nil
+	}
+
+	if err := m.recordRevision(head, state); err != nil {
+		m.stale = true
+
+		return fmt.Errorf("record observed revision %d: %w", version, err)
+	}
+
+	if entry := m.entry(version); entry != nil {
+		entry.ordinaryObserved = state == nil
+	}
+
+	return nil
 }
 
 // recordRevision accepts decoded only for a head verified as a genuine multipart head.
@@ -126,30 +118,36 @@ func (m *historyMetadata) recordRevision(head *storedObject, decoded *multipartS
 	return nil
 }
 
-// observeHead records the head read for a known revision after its body was classified. The state is
-// nil for an ordinary head.
-func (m *historyMetadata) observeHead(version int, head *storedObject, state *multipartState) error {
-	if m.entry(version) == nil {
-		return nil
-	}
-
-	if err := m.recordRevision(head, state); err != nil {
-		m.stale = true
-
-		return fmt.Errorf("record observed revision %d: %w", version, err)
-	}
-
-	if entry := m.entry(version); entry != nil {
-		entry.ordinaryObserved = state == nil
+func (m *historyMetadata) require(name string) error {
+	if m == nil || m.entries == nil || m.name != name {
+		return fmt.Errorf("loaded release history snapshot is required for release %q", name)
 	}
 
 	return nil
 }
 
-func (m *historyMetadata) deleteRevision(version int) {
-	if i, found := m.index(version); found {
-		m.entries = slices.Delete(m.entries, i, i+1)
+func (m *historyMetadata) revisions() []Revision {
+	var revisions []Revision
+	for _, entry := range m.entries {
+		if entry.visible {
+			revision := entry.revision
+			revision.Annotations = maps.Clone(revision.Annotations)
+			revisions = append(revisions, revision)
+		}
 	}
+
+	return revisions
+}
+
+type historyEntry struct {
+	// helmHead holds metadata without the body.
+	helmHead *storedObject
+	// multipartState is set only from a verified multipart head with the UID and resourceVersion of helmHead.
+	multipartState   *multipartState
+	ordinaryObserved bool
+	revision         Revision
+	version          int
+	visible          bool
 }
 
 func historyObjectMetadata(obj *storedObject) *storedObject {

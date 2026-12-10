@@ -77,6 +77,7 @@ func TestExecuteFrozenUpdateReleasePlan(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(`{"operations":[{"type":"update-release","version":1,"category":"release","iteration":0,"status":"","config":`+tt.config+`}],"edges":[]}`), p))
 
 			started := time.Now()
+
 			require.NoError(t, ExecutePlan(ctx, "ns", p, nil, nil, nil, history, nil, ExecutePlanOptions{}))
 
 			got, err := history.Release(ctx, 1)

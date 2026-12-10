@@ -619,6 +619,88 @@ func newMemoryReleaseStorage(t *testing.T, rels ...*helmrelease.Release) *Releas
 	return newReleaseStorage(testNamespace, backend, 0)
 }
 
+func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorage {
+	t.Helper()
+	s := newTestKubeHistoryStorage(t, kind, testNamespace, 0)
+
+	resource := s.backend.gvr().Resource
+	s.client.PrependReactor("*", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		switch action.GetVerb() {
+		case "create", "update":
+			var object runtime.Object
+			if action.GetVerb() == "create" {
+				object = action.(k8stesting.CreateAction).GetObject().DeepCopyObject()
+			} else {
+				object = action.(k8stesting.UpdateAction).GetObject().DeepCopyObject()
+			}
+
+			meta, err := apimeta.Accessor(object)
+			require.NoError(t, err)
+
+			previous, getErr := s.client.Tracker().Get(s.backend.gvr(), meta.GetNamespace(), meta.GetName())
+			if action.GetVerb() == "create" && getErr == nil {
+				return true, nil, apierrors.NewAlreadyExists(schema.GroupResource{Resource: resource}, meta.GetName())
+			}
+
+			if action.GetVerb() == "update" {
+				if getErr != nil {
+					return true, nil, fmt.Errorf("get tracked object: %w", getErr)
+				}
+
+				old, err := apimeta.Accessor(previous)
+				require.NoError(t, err)
+
+				if (meta.GetUID() != "" && meta.GetUID() != old.GetUID()) || (meta.GetResourceVersion() != "" && meta.GetResourceVersion() != old.GetResourceVersion()) {
+					return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: resource}, meta.GetName(), errors.New("instance changed"))
+				}
+
+				meta.SetUID(old.GetUID())
+			}
+
+			version := s.resourceVersion.Add(1)
+			if action.GetVerb() == "create" {
+				meta.SetUID(types.UID(fmt.Sprintf("uid-%d", version)))
+			}
+
+			meta.SetResourceVersion(strconv.FormatInt(version, 10))
+
+			if action.GetVerb() == "create" {
+				err = s.client.Tracker().Create(s.backend.gvr(), object, meta.GetNamespace())
+			} else {
+				err = s.client.Tracker().Update(s.backend.gvr(), object, meta.GetNamespace())
+			}
+
+			if err != nil {
+				return true, nil, fmt.Errorf("write tracked object: %w", err)
+			}
+
+			return true, object, nil
+		case "delete":
+			deletion := action.(k8stesting.DeleteAction)
+
+			object, err := s.client.Tracker().Get(s.backend.gvr(), action.GetNamespace(), deletion.GetName())
+			if err != nil {
+				return true, nil, fmt.Errorf("read tracked object: %w", err)
+			}
+
+			meta, err := apimeta.Accessor(object)
+			require.NoError(t, err)
+
+			if conditions := deletion.GetDeleteOptions().Preconditions; conditions != nil {
+				if (conditions.UID != nil && *conditions.UID != meta.GetUID()) || (conditions.ResourceVersion != nil && *conditions.ResourceVersion != meta.GetResourceVersion()) {
+					return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: resource}, meta.GetName(), errors.New("instance changed"))
+				}
+			}
+
+			return true, nil, s.client.Tracker().Delete(s.backend.gvr(), action.GetNamespace(), deletion.GetName())
+		}
+
+		return false, nil, nil
+	})
+
+	return s
+}
+
 func newTestReleaseWithStatus(name string, version int, status helmreleasecommon.Status) *helmrelease.Release {
 	return newTestRelease(testNamespace, name, version, status)
 }
@@ -630,6 +712,38 @@ func newUndecodableTestStoredObject(t *testing.T, namespace, name string, versio
 	obj.Body = []byte("not a release body")
 
 	return obj
+}
+
+func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*storedObject) *pagedMetadataClient {
+	t.Helper()
+
+	objects := listTestMultipartMetadata(t, s, heads[0].Labels[storageLabelName])
+	objects = append(objects, heads...)
+	sort.Slice(objects, func(i, j int) bool {
+		left := lo.Must(strconv.Atoi(objects[i].Labels[storageLabelVersion]))
+
+		right := lo.Must(strconv.Atoi(objects[j].Labels[storageLabelVersion]))
+		if left != right {
+			return left < right
+		}
+
+		return objects[i].Key < objects[j].Key
+	})
+
+	items := lo.Map(objects, func(obj *storedObject, _ int) metav1.PartialObjectMetadata {
+		return metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
+			Name: obj.Key, Namespace: obj.Namespace, UID: types.UID(obj.UID), ResourceVersion: obj.ResourceVersion, Labels: maps.Clone(obj.Labels), Annotations: maps.Clone(obj.Annotations),
+		}}
+	})
+
+	middle := len(items) / 2
+	metadataClient := &pagedMetadataClient{ResourceInterface: s.metadataClient.Resource(s.backend.gvr()).Namespace(testNamespace), pages: map[string]*metav1.PartialObjectMetadataList{
+		"":     {ListMeta: metav1.ListMeta{Continue: "next"}, Items: items[:middle]},
+		"next": {Items: items[middle:]},
+	}}
+	s.backend.metadataClient = metadataClient
+
+	return metadataClient
 }
 
 func putTestKubeRelease(t *testing.T, s *testKubeStorage, rls *helmrelease.Release) {
@@ -648,6 +762,26 @@ func rewriteTestHeadBody(t *testing.T, s *testKubeStorage, name string, rewrite 
 	require.NoError(t, s.backend.update(t.Context(), head))
 }
 
+func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *ReleaseStorage, rls *helmrelease.Release) error {
+	t.Helper()
+
+	obj, err := newStoredObject(storage.namespace, rls, storageLabelModifiedAt)
+	require.NoError(t, err)
+
+	if _, kubernetes := storage.backend.(*kubeStorageBackend); !kubernetes {
+		return storage.backend.update(ctx, obj)
+	}
+
+	current, err := storage.backend.get(ctx, obj.Namespace, obj.Key)
+	if err != nil {
+		return fmt.Errorf("read test revision: %w", err)
+	}
+
+	obj.UID, obj.ResourceVersion = current.UID, current.ResourceVersion
+
+	return storage.updateOrdinaryRevisionState(ctx, obj, multipartTestAccessor(t, rls), &historyMetadata{name: rls.Name})
+}
+
 func assertRevisionDataState(t *testing.T, want revisionState, data *RevisionData) {
 	t.Helper()
 
@@ -656,28 +790,6 @@ func assertRevisionDataState(t *testing.T, want revisionState, data *RevisionDat
 	assert.Equal(t, want.LastDeployed, data.LastDeployed)
 	assert.Equal(t, want.Deleted, data.Deleted)
 	assert.Equal(t, want.Description, data.Description)
-}
-
-func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state revisionState) error {
-	t.Helper()
-
-	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-	require.NoError(t, err)
-
-	data, err := history.LoadRevision(ctx, revision, LoadRevisionOptions{})
-	if err != nil {
-		return fmt.Errorf("load test revision: %w", err)
-	}
-
-	rel, err := RevisionAccessor(ctx, data)
-	require.NoError(t, err)
-	rel.SetStatus(state.Status)
-
-	if err := history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}); err != nil {
-		return fmt.Errorf("update test revision: %w", err)
-	}
-
-	return nil
 }
 
 func countActions(actions []k8stesting.Action, verb string) int {
@@ -796,6 +908,22 @@ func listTestKubeSecrets(t *testing.T, s *testKubeStorage, namespace string) []c
 	return secretList.Items
 }
 
+func listTestMultipartMetadata(t *testing.T, s *testKubeStorage, name string) []*storedObject {
+	t.Helper()
+
+	var objects []*storedObject
+
+	selector := labels.Set{storageLabelOwner: multipartOwner, storageLabelName: name}.AsSelector().String()
+	err := s.backend.listMetadataPages(t.Context(), testNamespace, selector, func(obj *storedObject) error {
+		objects = append(objects, obj)
+
+		return nil
+	})
+	require.NoError(t, err)
+
+	return objects
+}
+
 func multipartActionObject(t *testing.T, kind kubeStorageKind, action k8stesting.Action) *storedObject {
 	t.Helper()
 
@@ -882,99 +1010,6 @@ func newTestHistoryOfRevisions(name string, revisions []Revision) *History {
 	return history
 }
 
-func newTestMetadataPage(next string, objectLabels ...map[string]string) *metav1.PartialObjectMetadataList {
-	list := &metav1.PartialObjectMetadataList{ListMeta: metav1.ListMeta{Continue: next}}
-	for _, labels := range objectLabels {
-		list.Items = append(list.Items, metav1.PartialObjectMetadata{
-			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "sh.helm.release.v1." + labels["name"] + ".v" + labels["version"], Labels: labels},
-		})
-	}
-
-	return list
-}
-
-func newTestMultipartStorage(t *testing.T, kind kubeStorageKind) *testKubeStorage {
-	t.Helper()
-	s := newTestKubeHistoryStorage(t, kind, testNamespace, 0)
-
-	resource := s.backend.gvr().Resource
-	s.client.PrependReactor("*", resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
-		switch action.GetVerb() {
-		case "create", "update":
-			var object runtime.Object
-			if action.GetVerb() == "create" {
-				object = action.(k8stesting.CreateAction).GetObject().DeepCopyObject()
-			} else {
-				object = action.(k8stesting.UpdateAction).GetObject().DeepCopyObject()
-			}
-
-			meta, err := apimeta.Accessor(object)
-			require.NoError(t, err)
-
-			previous, getErr := s.client.Tracker().Get(s.backend.gvr(), meta.GetNamespace(), meta.GetName())
-			if action.GetVerb() == "create" && getErr == nil {
-				return true, nil, apierrors.NewAlreadyExists(schema.GroupResource{Resource: resource}, meta.GetName())
-			}
-
-			if action.GetVerb() == "update" {
-				if getErr != nil {
-					return true, nil, fmt.Errorf("get tracked object: %w", getErr)
-				}
-
-				old, err := apimeta.Accessor(previous)
-				require.NoError(t, err)
-
-				if (meta.GetUID() != "" && meta.GetUID() != old.GetUID()) || (meta.GetResourceVersion() != "" && meta.GetResourceVersion() != old.GetResourceVersion()) {
-					return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: resource}, meta.GetName(), errors.New("instance changed"))
-				}
-
-				meta.SetUID(old.GetUID())
-			}
-
-			version := s.resourceVersion.Add(1)
-			if action.GetVerb() == "create" {
-				meta.SetUID(types.UID(fmt.Sprintf("uid-%d", version)))
-			}
-
-			meta.SetResourceVersion(strconv.FormatInt(version, 10))
-
-			if action.GetVerb() == "create" {
-				err = s.client.Tracker().Create(s.backend.gvr(), object, meta.GetNamespace())
-			} else {
-				err = s.client.Tracker().Update(s.backend.gvr(), object, meta.GetNamespace())
-			}
-
-			if err != nil {
-				return true, nil, fmt.Errorf("write tracked object: %w", err)
-			}
-
-			return true, object, nil
-		case "delete":
-			deletion := action.(k8stesting.DeleteAction)
-
-			object, err := s.client.Tracker().Get(s.backend.gvr(), action.GetNamespace(), deletion.GetName())
-			if err != nil {
-				return true, nil, fmt.Errorf("read tracked object: %w", err)
-			}
-
-			meta, err := apimeta.Accessor(object)
-			require.NoError(t, err)
-
-			if conditions := deletion.GetDeleteOptions().Preconditions; conditions != nil {
-				if (conditions.UID != nil && *conditions.UID != meta.GetUID()) || (conditions.ResourceVersion != nil && *conditions.ResourceVersion != meta.GetResourceVersion()) {
-					return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: resource}, meta.GetName(), errors.New("instance changed"))
-				}
-			}
-
-			return true, nil, s.client.Tracker().Delete(s.backend.gvr(), action.GetNamespace(), deletion.GetName())
-		}
-
-		return false, nil, nil
-	})
-
-	return s
-}
-
 func newTestKubeHistoryStorage(t *testing.T, kind kubeStorageKind, namespace string, historyLimit int) *testKubeStorage {
 	t.Helper()
 	s := newTestKubeStorage(t, kind, namespace, historyLimit)
@@ -1025,6 +1060,17 @@ func newTestKubeHistoryStorage(t *testing.T, kind kubeStorageKind, namespace str
 	})
 
 	return s
+}
+
+func newTestMetadataPage(next string, objectLabels ...map[string]string) *metav1.PartialObjectMetadataList {
+	list := &metav1.PartialObjectMetadataList{ListMeta: metav1.ListMeta{Continue: next}}
+	for _, labels := range objectLabels {
+		list.Items = append(list.Items, metav1.PartialObjectMetadata{
+			ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "sh.helm.release.v1." + labels["name"] + ".v" + labels["version"], Labels: labels},
+		})
+	}
+
+	return list
 }
 
 func newTestRelease(namespace, name string, version int, status helmreleasecommon.Status) *helmrelease.Release {
@@ -1091,54 +1137,6 @@ func paginateTestKubeBodies(t *testing.T, s *testKubeStorage, first, second []*s
 
 		return true, list, nil
 	})
-}
-
-func listTestMultipartMetadata(t *testing.T, s *testKubeStorage, name string) []*storedObject {
-	t.Helper()
-
-	var objects []*storedObject
-
-	selector := labels.Set{storageLabelOwner: multipartOwner, storageLabelName: name}.AsSelector().String()
-	err := s.backend.listMetadataPages(t.Context(), testNamespace, selector, func(obj *storedObject) error {
-		objects = append(objects, obj)
-
-		return nil
-	})
-	require.NoError(t, err)
-
-	return objects
-}
-
-func paginateTestMultipartListing(t *testing.T, s *testKubeStorage, heads []*storedObject) *pagedMetadataClient {
-	t.Helper()
-
-	objects := listTestMultipartMetadata(t, s, heads[0].Labels[storageLabelName])
-	objects = append(objects, heads...)
-	sort.Slice(objects, func(i, j int) bool {
-		left := lo.Must(strconv.Atoi(objects[i].Labels[storageLabelVersion]))
-
-		right := lo.Must(strconv.Atoi(objects[j].Labels[storageLabelVersion]))
-		if left != right {
-			return left < right
-		}
-
-		return objects[i].Key < objects[j].Key
-	})
-
-	items := lo.Map(objects, func(obj *storedObject, _ int) metav1.PartialObjectMetadata {
-		return metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
-			Name: obj.Key, Namespace: obj.Namespace, UID: types.UID(obj.UID), ResourceVersion: obj.ResourceVersion, Labels: maps.Clone(obj.Labels), Annotations: maps.Clone(obj.Annotations),
-		}}
-	})
-
-	middle := len(items) / 2
-	metadataClient := &pagedMetadataClient{ResourceInterface: s.metadataClient.Resource(s.backend.gvr()).Namespace(testNamespace), pages: map[string]*metav1.PartialObjectMetadataList{
-		"":     {ListMeta: metav1.ListMeta{Continue: "next"}, Items: items[:middle]},
-		"next": {Items: items[middle:]},
-	}}
-	s.backend.metadataClient = metadataClient
-
-	return metadataClient
 }
 
 func putTestCopiedMultipartHead(t *testing.T, s *testKubeStorage, name string, source, target int) {
@@ -1250,6 +1248,17 @@ func testGetNames(actions []k8stesting.Action) []string {
 	return names
 }
 
+func testHeadIsMultipart(t *testing.T, s *testKubeStorage, name string, version int) bool {
+	t.Helper()
+
+	obj, err := s.client.Tracker().Get(s.backend.gvr(), testNamespace, storageKey(name, version))
+	require.NoError(t, err)
+	meta, err := apimeta.Accessor(obj)
+	require.NoError(t, err)
+
+	return meta.GetLabels()[multipartRoleLabel] == multipartHeadRole && meta.GetAnnotations()[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1
+}
+
 func testLatestBodySelectors(t *testing.T, create func(*storedObject), list func(context.Context, string, labels.Selector, func(*storedObject) error) error) {
 	t.Helper()
 
@@ -1315,33 +1324,24 @@ func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage *Release
 	return history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true})
 }
 
-func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *ReleaseStorage, rls *helmrelease.Release) error {
+func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state revisionState) error {
 	t.Helper()
 
-	obj, err := newStoredObject(storage.namespace, rls, storageLabelModifiedAt)
+	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
-	if _, kubernetes := storage.backend.(*kubeStorageBackend); !kubernetes {
-		return storage.backend.update(ctx, obj)
-	}
-
-	current, err := storage.backend.get(ctx, obj.Namespace, obj.Key)
+	data, err := history.LoadRevision(ctx, revision, LoadRevisionOptions{})
 	if err != nil {
-		return fmt.Errorf("read test revision: %w", err)
+		return fmt.Errorf("load test revision: %w", err)
 	}
 
-	obj.UID, obj.ResourceVersion = current.UID, current.ResourceVersion
-
-	return storage.updateOrdinaryRevisionState(ctx, obj, multipartTestAccessor(t, rls), &historyMetadata{name: rls.Name})
-}
-
-func testHeadIsMultipart(t *testing.T, s *testKubeStorage, name string, version int) bool {
-	t.Helper()
-
-	obj, err := s.client.Tracker().Get(s.backend.gvr(), testNamespace, storageKey(name, version))
+	rel, err := RevisionAccessor(ctx, data)
 	require.NoError(t, err)
-	meta, err := apimeta.Accessor(obj)
-	require.NoError(t, err)
+	rel.SetStatus(state.Status)
 
-	return meta.GetLabels()[multipartRoleLabel] == multipartHeadRole && meta.GetAnnotations()[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1
+	if err := history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}); err != nil {
+		return fmt.Errorf("update test revision: %w", err)
+	}
+
+	return nil
 }

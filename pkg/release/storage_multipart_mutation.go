@@ -78,6 +78,30 @@ func (s *ReleaseStorage) FinalizeUninstall(ctx context.Context, name string) err
 	return nil
 }
 
+// deleteOrdinaryRevision removes an ordinary head without reading its body. Parts of the revision
+// can only be left by an interrupted promotion and are removed after the head.
+func (b *kubeStorageBackend) deleteOrdinaryRevision(ctx context.Context, head *storedObject, name string, version int, inventory multipartCleanupInventory) error {
+	if err := b.deleteMultipartObject(ctx, head); err != nil {
+		return fmt.Errorf("delete revision head %q: %w", head.Key, err)
+	}
+
+	parts := inventory[strconv.Itoa(version)]
+	if inventory == nil {
+		var err error
+		if parts, err = b.multipartMetadata(ctx, head.Namespace, name, version); err != nil {
+			return fmt.Errorf("list leftover parts of revision %d: %w", version, err)
+		}
+	}
+
+	for _, part := range parts {
+		if err := b.deleteMultipartObject(ctx, part); err != nil {
+			return fmt.Errorf("delete leftover part %q: %w", part.Key, err)
+		}
+	}
+
+	return nil
+}
+
 // deleteRevision removes the Helm head of a revision together with its parts. A head the history
 // lists as ordinary is deleted without reading its body. A nil inventory lists the parts of the revision.
 func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name string, version int, metadata *historyMetadata, inventory multipartCleanupInventory) error {
@@ -110,36 +134,6 @@ func (b *kubeStorageBackend) deleteRevision(ctx context.Context, namespace, name
 	}
 
 	return b.deleteRevisionHead(ctx, head, name, version, inventory)
-}
-
-func ordinaryRevisionHead(head *storedObject) bool {
-	_, placeholder := head.Labels[multipartPlaceholderLabel]
-
-	return !placeholder && head.Labels[multipartRoleLabel] == ""
-}
-
-// deleteOrdinaryRevision removes an ordinary head without reading its body. Parts of the revision
-// can only be left by an interrupted promotion and are removed after the head.
-func (b *kubeStorageBackend) deleteOrdinaryRevision(ctx context.Context, head *storedObject, name string, version int, inventory multipartCleanupInventory) error {
-	if err := b.deleteMultipartObject(ctx, head); err != nil {
-		return fmt.Errorf("delete revision head %q: %w", head.Key, err)
-	}
-
-	parts := inventory[strconv.Itoa(version)]
-	if inventory == nil {
-		var err error
-		if parts, err = b.multipartMetadata(ctx, head.Namespace, name, version); err != nil {
-			return fmt.Errorf("list leftover parts of revision %d: %w", version, err)
-		}
-	}
-
-	for _, part := range parts {
-		if err := b.deleteMultipartObject(ctx, part); err != nil {
-			return fmt.Errorf("delete leftover part %q: %w", part.Key, err)
-		}
-	}
-
-	return nil
 }
 
 // deleteRevisionHead expects the head with its body. Everything is classified before the first
@@ -269,42 +263,6 @@ func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, h
 	return nil
 }
 
-func ordinaryReleaseForPromotion(obj *storedObject) (*helmrelease.Release, error) {
-	var raw json.RawMessage
-	if err := decodeReleaseBody(obj.Body, &raw); err != nil {
-		return nil, fmt.Errorf("decode ordinary head: %w", err)
-	}
-
-	var rls helmrelease.Release
-
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-
-	if err := decoder.Decode(&rls); err != nil {
-		return nil, fmt.Errorf("decode ordinary release: %w", err)
-	}
-
-	body, err := json.Marshal(&rls)
-	if err != nil {
-		return nil, fmt.Errorf("encode release before promotion: %w", err)
-	}
-
-	if rls.Info == nil || !jsonpatch.Equal(raw, body) {
-		return nil, errors.New("cannot promote ordinary release to multipart without losing stored fields")
-	}
-
-	if rls.Namespace == "" {
-		rls.Namespace = obj.Namespace
-	}
-
-	rls.Labels = obj.Labels
-	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-		rls.Info.Annotations = obj.Annotations
-	}
-
-	return &rls, nil
-}
-
 func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *historyEntry, rel helmrel.Accessor, metadata *historyMetadata, opts UpdateReleaseStateOptions) error {
 	if entry.revision.Deleting {
 		return deletingRevisionError(entry.revision)
@@ -325,16 +283,6 @@ func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *his
 	}
 
 	return s.updateOrdinaryRevisionState(ctx, head, rel, metadata)
-}
-
-func revisionHeadWithStatus(head *storedObject, status string) *storedObject {
-	next := *head
-	next.Labels = labels.Merge(head.Labels, labels.Set{
-		storageLabelStatus:     status,
-		storageLabelModifiedAt: strconv.FormatInt(time.Now().Unix(), 10),
-	})
-
-	return &next
 }
 
 // deletableRevisionGroups returns the group index of a multipart head or placeholder, or an empty
@@ -393,6 +341,58 @@ func multipartPlaceholderGroups(head *storedObject) (map[string]multipartGroup, 
 	}
 
 	return file.Groups, nil
+}
+
+func ordinaryReleaseForPromotion(obj *storedObject) (*helmrelease.Release, error) {
+	var raw json.RawMessage
+	if err := decodeReleaseBody(obj.Body, &raw); err != nil {
+		return nil, fmt.Errorf("decode ordinary head: %w", err)
+	}
+
+	var rls helmrelease.Release
+
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+
+	if err := decoder.Decode(&rls); err != nil {
+		return nil, fmt.Errorf("decode ordinary release: %w", err)
+	}
+
+	body, err := json.Marshal(&rls)
+	if err != nil {
+		return nil, fmt.Errorf("encode release before promotion: %w", err)
+	}
+
+	if rls.Info == nil || !jsonpatch.Equal(raw, body) {
+		return nil, errors.New("cannot promote ordinary release to multipart without losing stored fields")
+	}
+
+	if rls.Namespace == "" {
+		rls.Namespace = obj.Namespace
+	}
+
+	rls.Labels = obj.Labels
+	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+		rls.Info.Annotations = obj.Annotations
+	}
+
+	return &rls, nil
+}
+
+func ordinaryRevisionHead(head *storedObject) bool {
+	_, placeholder := head.Labels[multipartPlaceholderLabel]
+
+	return !placeholder && head.Labels[multipartRoleLabel] == ""
+}
+
+func revisionHeadWithStatus(head *storedObject, status string) *storedObject {
+	next := *head
+	next.Labels = labels.Merge(head.Labels, labels.Set{
+		storageLabelStatus:     status,
+		storageLabelModifiedAt: strconv.FormatInt(time.Now().Unix(), 10),
+	})
+
+	return &next
 }
 
 // splitMultipartParts separates the parts named and labeled exactly as the group index of the

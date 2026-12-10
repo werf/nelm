@@ -277,10 +277,6 @@ func (b *kubeStorageBackend) writeMultipartObject(ctx context.Context, obj *stor
 	return fmt.Errorf("write %q has an unconfirmed outcome; data retained: %w", obj.Key, writeErr)
 }
 
-func sameMultipartContent(a, b *storedObject) bool {
-	return bytes.Equal(a.Body, b.Body) && reflect.DeepEqual(a.Labels, b.Labels) && reflect.DeepEqual(a.Annotations, b.Annotations)
-}
-
 func multipartPlaceholderAttempt(head *storedObject) string {
 	if head == nil || head.Labels[multipartPlaceholderLabel] == "" {
 		return ""
@@ -297,4 +293,8 @@ func multipartPlaceholderAttempt(head *storedObject) string {
 	}
 
 	return attempt
+}
+
+func sameMultipartContent(a, b *storedObject) bool {
+	return bytes.Equal(a.Body, b.Body) && reflect.DeepEqual(a.Labels, b.Labels) && reflect.DeepEqual(a.Annotations, b.Annotations)
 }

@@ -170,10 +170,6 @@ func multipartStateFromRelease(obj *storedObject, rls *helmrelease.Release) (*mu
 	return state, nil
 }
 
-func multipartPartName(state *multipartState, group string, index int) string {
-	return fmt.Sprintf("nelm.release.v1.%s.v%d.%s.part-%d", state.Name, state.Revision, group, index)
-}
-
 func newMultipartStub(state *multipartState, obj *storedObject, attempt string) (*storedObject, error) {
 	data, err := json.Marshal(multipartReleaseFile{
 		Attempt:       attempt,
@@ -348,6 +344,10 @@ func encodeMultipartGroup(value any) ([]byte, error) {
 	}
 
 	return buf.Bytes(), nil
+}
+
+func multipartPartName(state *multipartState, group string, index int) string {
+	return fmt.Sprintf("nelm.release.v1.%s.v%d.%s.part-%d", state.Name, state.Revision, group, index)
 }
 
 func multipartToken() string {

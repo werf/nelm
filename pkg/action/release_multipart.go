@@ -82,24 +82,6 @@ func loadInstallPredecessor(ctx context.Context, history *release.History, revis
 	return accessor, nil
 }
 
-func revisionDataResourceSpecs(ctx context.Context, data *release.RevisionData, namespace string) ([]*spec.ResourceSpec, error) {
-	if !data.Loaded.Resources || data.Resources == nil {
-		return nil, errors.New("resources group is required")
-	}
-
-	accessor, err := release.RevisionAccessor(ctx, data)
-	if err != nil {
-		return nil, fmt.Errorf("assemble resource projection: %w", err)
-	}
-
-	specs, err := release.ReleaseToResourceSpecs(ctx, accessor, namespace)
-	if err != nil {
-		return nil, fmt.Errorf("convert resource projection: %w", err)
-	}
-
-	return specs, nil
-}
-
 func resolveSavedDiffPatches(ctx context.Context, data *release.RevisionData, defaultDisable bool, files []string, legacy spec.Patches) (spec.CompiledPatches, error) {
 	var rules []spec.Patch
 	if !defaultDisable && data.Resources.Patches != nil {
@@ -130,4 +112,22 @@ func resolveSavedDiffPatches(ctx context.Context, data *release.RevisionData, de
 	}
 
 	return spec.CompiledPatches{Diff: compiled}, nil
+}
+
+func revisionDataResourceSpecs(ctx context.Context, data *release.RevisionData, namespace string) ([]*spec.ResourceSpec, error) {
+	if !data.Loaded.Resources || data.Resources == nil {
+		return nil, errors.New("resources group is required")
+	}
+
+	accessor, err := release.RevisionAccessor(ctx, data)
+	if err != nil {
+		return nil, fmt.Errorf("assemble resource projection: %w", err)
+	}
+
+	specs, err := release.ReleaseToResourceSpecs(ctx, accessor, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("convert resource projection: %w", err)
+	}
+
+	return specs, nil
 }

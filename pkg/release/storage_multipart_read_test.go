@@ -25,6 +25,34 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
+func TestArchiveProjectionIncludesDefaults(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, multipart := range []bool{false, true} {
+			name := "ordinary"
+			if multipart {
+				name = "multipart"
+			}
+
+			t.Run(string(kind)+"/"+name, func(t *testing.T) {
+				s := newTestMultipartStorage(t, kind)
+
+				rls := multipartTestRelease(t, 1)
+				if !multipart {
+					rls.Config = nil
+				}
+
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+				data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{Archive: true})
+				require.NoError(t, err)
+				require.NotNil(t, data.Archive)
+				assert.Equal(t, rls.Chart.Values, data.Archive.Values)
+				assert.Equal(t, !multipart, data.Loaded.Resources, "an ordinary revision is one object and comes whole")
+			})
+		}
+	}
+}
+
 func TestLoadLatestRevisionReadsOnlySelectedHead(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -316,6 +344,111 @@ func TestMultipartPartPrunedDuringRead(t *testing.T) {
 	}
 }
 
+func TestMultipartReadObservesHeadChange(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+
+			revisions, err := s.storage.Revisions(ctx, rel.Name)
+			require.NoError(t, err)
+			require.Len(t, revisions, 1)
+			revision := revisions[0]
+
+			_, err = s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
+			require.NoError(t, err)
+			obj, state, err := s.backend.readMultipartState(ctx, revision)
+			require.NoError(t, err)
+
+			state.Info.Description = "head updated after the first read"
+			updateTestMultipartHead(ctx, t, s, obj, state)
+			s.client.ClearActions()
+
+			for range 2 {
+				got, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
+				require.NoError(t, err)
+				assert.Equal(t, state.Info.Description, got.Description)
+			}
+
+			headReads := 0
+			for _, action := range s.client.Actions() {
+				if get, ok := action.(k8stesting.GetAction); ok {
+					assert.NotContains(t, get.GetName(), ".part-")
+
+					if get.GetName() == obj.Key {
+						headReads++
+					}
+				}
+			}
+
+			assert.Equal(t, 2, headReads, "independent reads must see the current head")
+
+			withResources, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
+			require.NoError(t, err)
+			require.NotNil(t, withResources.Resources)
+			assert.Equal(t, rel.Manifest, withResources.Resources.Manifest)
+			assert.Equal(t, state.Info.Description, withResources.Description)
+		})
+	}
+}
+
+func TestMultipartReadsReturnIndependentFreshData(t *testing.T) {
+	ctx := context.Background()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rel := multipartTestRelease(t, 1)
+			rel.Config["precise"] = json.Number("9007199254740993")
+			rel.Chart.Files = []*chartcommon.File{{Name: "payload", Data: []byte("unmodified file")}}
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+
+			revisions, err := s.storage.Revisions(ctx, rel.Name)
+			require.NoError(t, err)
+			require.Len(t, revisions, 1)
+			revision := revisions[0]
+
+			first, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
+			require.NoError(t, err)
+
+			first.Resources.Manifest = "caller change"
+			state := revisionStateFromInfo(rel.Info)
+			state.Status = helmreleasecommon.StatusSuperseded
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, state))
+			s.client.ClearActions()
+
+			full, err := getTestRelease(ctx, s.storage, rel.Name, 1)
+			require.NoError(t, err)
+			assert.Equal(t, rel.Manifest, full.Manifest())
+			assert.Equal(t, state.Status.String(), full.Status())
+			assert.Equal(t, json.Number("9007199254740993"), full.Config()["precise"])
+
+			full.Config()["precise"] = "caller change"
+			full.Releaser().(*helmrelease.Release).Chart.Files[0].Data[0] = 'X'
+
+			s.client.ClearActions()
+
+			again, err := getTestRelease(ctx, s.storage, rel.Name, 1)
+			require.NoError(t, err)
+			assert.Equal(t, json.Number("9007199254740993"), again.Config()["precise"])
+			assert.Equal(t, []byte("unmodified file"), again.Releaser().(*helmrelease.Release).Chart.Files[0].Data)
+
+			for _, group := range multipartGroups {
+				read := false
+				for _, action := range s.client.Actions() {
+					if get, ok := action.(k8stesting.GetAction); ok && strings.Contains(get.GetName(), "."+group+".") {
+						read = true
+						break
+					}
+				}
+
+				assert.True(t, read, "an independent read must not use a retained copy of %s", group)
+			}
+		})
+	}
+}
+
 func TestMultipartRequestedGroupsCheckIntegrityWithoutLoadingOthers(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, corruption := range []string{"body", "owner", "missing", "declared size too large"} {
@@ -451,34 +584,6 @@ func TestOrphanMissingPartDoesNotHideOrdinaryRevision(t *testing.T) {
 	assert.NotEqual(t, rls.Manifest, got.Manifest())
 }
 
-func TestArchiveProjectionIncludesDefaults(t *testing.T) {
-	ctx := context.Background()
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		for _, multipart := range []bool{false, true} {
-			name := "ordinary"
-			if multipart {
-				name = "multipart"
-			}
-
-			t.Run(string(kind)+"/"+name, func(t *testing.T) {
-				s := newTestMultipartStorage(t, kind)
-
-				rls := multipartTestRelease(t, 1)
-				if !multipart {
-					rls.Config = nil
-				}
-
-				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-				data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{Archive: true})
-				require.NoError(t, err)
-				require.NotNil(t, data.Archive)
-				assert.Equal(t, rls.Chart.Values, data.Archive.Values)
-				assert.Equal(t, !multipart, data.Loaded.Resources, "an ordinary revision is one object and comes whole")
-			})
-		}
-	}
-}
-
 func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T) {
 	ctx := context.Background()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
@@ -506,111 +611,6 @@ func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T
 			require.NoError(t, err)
 			require.True(t, found)
 			assert.Equal(t, 1, data.Revision.Version)
-		})
-	}
-}
-
-func TestMultipartReadsReturnIndependentFreshData(t *testing.T) {
-	ctx := context.Background()
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			s := newTestMultipartStorage(t, kind)
-			rel := multipartTestRelease(t, 1)
-			rel.Config["precise"] = json.Number("9007199254740993")
-			rel.Chart.Files = []*chartcommon.File{{Name: "payload", Data: []byte("unmodified file")}}
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-
-			revisions, err := s.storage.Revisions(ctx, rel.Name)
-			require.NoError(t, err)
-			require.Len(t, revisions, 1)
-			revision := revisions[0]
-
-			first, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
-			require.NoError(t, err)
-
-			first.Resources.Manifest = "caller change"
-			state := revisionStateFromInfo(rel.Info)
-			state.Status = helmreleasecommon.StatusSuperseded
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, state))
-			s.client.ClearActions()
-
-			full, err := getTestRelease(ctx, s.storage, rel.Name, 1)
-			require.NoError(t, err)
-			assert.Equal(t, rel.Manifest, full.Manifest())
-			assert.Equal(t, state.Status.String(), full.Status())
-			assert.Equal(t, json.Number("9007199254740993"), full.Config()["precise"])
-
-			full.Config()["precise"] = "caller change"
-			full.Releaser().(*helmrelease.Release).Chart.Files[0].Data[0] = 'X'
-
-			s.client.ClearActions()
-
-			again, err := getTestRelease(ctx, s.storage, rel.Name, 1)
-			require.NoError(t, err)
-			assert.Equal(t, json.Number("9007199254740993"), again.Config()["precise"])
-			assert.Equal(t, []byte("unmodified file"), again.Releaser().(*helmrelease.Release).Chart.Files[0].Data)
-
-			for _, group := range multipartGroups {
-				read := false
-				for _, action := range s.client.Actions() {
-					if get, ok := action.(k8stesting.GetAction); ok && strings.Contains(get.GetName(), "."+group+".") {
-						read = true
-						break
-					}
-				}
-
-				assert.True(t, read, "an independent read must not use a retained copy of %s", group)
-			}
-		})
-	}
-}
-
-func TestMultipartReadObservesHeadChange(t *testing.T) {
-	ctx := context.Background()
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			s := newTestMultipartStorage(t, kind)
-			rel := multipartTestRelease(t, 1)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-
-			revisions, err := s.storage.Revisions(ctx, rel.Name)
-			require.NoError(t, err)
-			require.Len(t, revisions, 1)
-			revision := revisions[0]
-
-			_, err = s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
-			require.NoError(t, err)
-			obj, state, err := s.backend.readMultipartState(ctx, revision)
-			require.NoError(t, err)
-
-			state.Info.Description = "head updated after the first read"
-			updateTestMultipartHead(ctx, t, s, obj, state)
-			s.client.ClearActions()
-
-			for range 2 {
-				got, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
-				require.NoError(t, err)
-				assert.Equal(t, state.Info.Description, got.Description)
-			}
-
-			headReads := 0
-			for _, action := range s.client.Actions() {
-				if get, ok := action.(k8stesting.GetAction); ok {
-					assert.NotContains(t, get.GetName(), ".part-")
-
-					if get.GetName() == obj.Key {
-						headReads++
-					}
-				}
-			}
-
-			assert.Equal(t, 2, headReads, "independent reads must see the current head")
-
-			withResources, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
-			require.NoError(t, err)
-			require.NotNil(t, withResources.Resources)
-			assert.Equal(t, rel.Manifest, withResources.Resources.Manifest)
-			assert.Equal(t, state.Info.Description, withResources.Description)
 		})
 	}
 }

@@ -52,7 +52,10 @@ const (
 	syntaxHighlightThemeName    = "solarized-dark-customized"
 )
 
-var syntaxHighlightTheme = fmt.Sprintf(`
+var (
+	_ revisionLoader = (*release.History)(nil)
+
+	syntaxHighlightTheme = fmt.Sprintf(`
 <style name=%q>
   <entry type="Other" style="#9c4c2a"/>
   <entry type="Keyword" style="#719e07"/>
@@ -88,6 +91,12 @@ var syntaxHighlightTheme = fmt.Sprintf(`
   <entry type="GenericSubheading" style="#3f7541"/>
 </style>
 `, syntaxHighlightThemeName)
+)
+
+type revisionLoader interface {
+	LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error)
+	Revisions(ctx context.Context) ([]release.Revision, error)
+}
 
 type ReleaseReportV3 struct {
 	APIVersion          string                   `json:"apiVersion,omitempty"`
@@ -330,13 +339,6 @@ func collectPatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles 
 	patches.Render = append(patches.Render, legacyPatches.Render...)
 
 	return patches, nil
-}
-
-var _ revisionLoader = (*release.History)(nil)
-
-type revisionLoader interface {
-	LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error)
-	Revisions(ctx context.Context) ([]release.Revision, error)
 }
 
 func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader, preloaded []helmrel.Accessor, opts previousReleaseOptions) ([]helmrel.Accessor, error) {

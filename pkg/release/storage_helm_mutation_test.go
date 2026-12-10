@@ -13,96 +13,6 @@ import (
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
 
-// rewriteTestHeadAsHelmUninstall stores the head the way Helm marks an uninstall: the release is
-// re-encoded with its own labels only, and the description replaced.
-func rewriteTestHeadAsHelmUninstall(t *testing.T, s *testKubeStorage, name string, version int) {
-	t.Helper()
-
-	ctx := context.Background()
-	head, err := s.backend.get(ctx, testNamespace, storageKey(name, version))
-	require.NoError(t, err)
-	rls, err := decodeStoredObject(head)
-	require.NoError(t, err)
-
-	rls.Info.Status = helmreleasecommon.StatusUninstalling
-	rls.Info.Description = "Deletion in progress (or silently failed)"
-	obj, err := newStoredObject(testNamespace, rls, storageLabelModifiedAt)
-	require.NoError(t, err)
-
-	obj.Annotations = nil
-	obj.UID, obj.ResourceVersion, obj.kubeMeta = head.UID, head.ResourceVersion, head.kubeMeta
-	require.NoError(t, s.backend.update(ctx, obj))
-}
-
-func TestHelmUninstallOfMultipartReleaseFails(t *testing.T) {
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			ctx := t.Context()
-			s := newTestMultipartStorage(t, kind)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
-			rewriteTestHeadAsHelmUninstall(t, s, "multipart", 1)
-			before := multipartTestPartIdentities(ctx, t, s.backend, "multipart", 1)
-
-			s.client.ClearActions()
-
-			_, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{})
-			require.ErrorContains(t, err, "interrupted Helm uninstall")
-
-			for _, action := range s.client.Actions() {
-				assert.Equal(t, "get", action.GetVerb())
-			}
-
-			assert.Equal(t, before, multipartTestPartIdentities(ctx, t, s.backend, "multipart", 1))
-		})
-	}
-}
-
-func TestUninstallingRevisionsAcceptedByHelmOperationsCheck(t *testing.T) {
-	for _, test := range []struct {
-		name  string
-		setup func(t *testing.T, s *testKubeStorage)
-		reads int
-	}{
-		{name: "nelm uninstall in progress", reads: 1, setup: func(t *testing.T, s *testKubeStorage) {
-			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
-			state := revisionStateFromInfo(multipartTestRelease(t, 1).Info)
-			state.Status = helmreleasecommon.StatusUninstalling
-			require.NoError(t, updateTestRevisionState(t.Context(), t, s.storage, Revision{Name: "multipart", Namespace: testNamespace, Version: 1}, state))
-		}},
-		{name: "older revision left by Helm", setup: func(t *testing.T, s *testKubeStorage) {
-			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
-			rewriteTestHeadAsHelmUninstall(t, s, "multipart", 1)
-			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus("multipart", 2, helmreleasecommon.StatusDeployed))))
-		}},
-		{name: "ordinary release", reads: 1, setup: func(t *testing.T, s *testKubeStorage) {
-			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusUninstalling))))
-		}},
-		{name: "copied stub", reads: 1, setup: func(t *testing.T, s *testKubeStorage) {
-			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
-			putTestCopiedMultipartHead(t, s, "multipart", 1, 2)
-			rewriteTestHeadAsHelmUninstall(t, s, "multipart", 2)
-		}},
-	} {
-		for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-			t.Run(string(kind)+"/"+test.name, func(t *testing.T) {
-				ctx := t.Context()
-				s := newTestMultipartStorage(t, kind)
-				test.setup(t, s)
-
-				s.client.ClearActions()
-				s.metadataClient.ClearActions()
-
-				_, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{})
-				require.NoError(t, err)
-				assert.Equal(t, test.reads, countActions(s.client.Actions(), "get"))
-				assert.Len(t, s.client.Actions(), test.reads)
-				assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "list"))
-				assert.Len(t, s.metadataClient.Actions(), 1)
-			})
-		}
-	}
-}
-
 func TestHelmRollbackTailIsPreserved(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -136,6 +46,29 @@ func TestHelmRollbackTailIsPreserved(t *testing.T) {
 				_, deletion := action.(k8stesting.DeleteAction)
 				assert.False(t, deletion)
 			}
+		})
+	}
+}
+
+func TestHelmUninstallOfMultipartReleaseFails(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+			rewriteTestHeadAsHelmUninstall(t, s, "multipart", 1)
+			before := multipartTestPartIdentities(ctx, t, s.backend, "multipart", 1)
+
+			s.client.ClearActions()
+
+			_, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{})
+			require.ErrorContains(t, err, "interrupted Helm uninstall")
+
+			for _, action := range s.client.Actions() {
+				assert.Equal(t, "get", action.GetVerb())
+			}
+
+			assert.Equal(t, before, multipartTestPartIdentities(ctx, t, s.backend, "multipart", 1))
 		})
 	}
 }
@@ -184,4 +117,71 @@ func TestHistoryChecksHelmOperationsOnRefreshAfterFailedMutation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUninstallingRevisionsAcceptedByHelmOperationsCheck(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		setup func(t *testing.T, s *testKubeStorage)
+		reads int
+	}{
+		{name: "nelm uninstall in progress", setup: func(t *testing.T, s *testKubeStorage) {
+			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+			state := revisionStateFromInfo(multipartTestRelease(t, 1).Info)
+			state.Status = helmreleasecommon.StatusUninstalling
+			require.NoError(t, updateTestRevisionState(t.Context(), t, s.storage, Revision{Name: "multipart", Namespace: testNamespace, Version: 1}, state))
+		}, reads: 1},
+		{name: "older revision left by Helm", setup: func(t *testing.T, s *testKubeStorage) {
+			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+			rewriteTestHeadAsHelmUninstall(t, s, "multipart", 1)
+			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus("multipart", 2, helmreleasecommon.StatusDeployed))))
+		}},
+		{name: "ordinary release", setup: func(t *testing.T, s *testKubeStorage) {
+			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus("multipart", 1, helmreleasecommon.StatusUninstalling))))
+		}, reads: 1},
+		{name: "copied stub", setup: func(t *testing.T, s *testKubeStorage) {
+			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
+			putTestCopiedMultipartHead(t, s, "multipart", 1, 2)
+			rewriteTestHeadAsHelmUninstall(t, s, "multipart", 2)
+		}, reads: 1},
+	} {
+		for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+			t.Run(string(kind)+"/"+test.name, func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				test.setup(t, s)
+
+				s.client.ClearActions()
+				s.metadataClient.ClearActions()
+
+				_, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{})
+				require.NoError(t, err)
+				assert.Equal(t, test.reads, countActions(s.client.Actions(), "get"))
+				assert.Len(t, s.client.Actions(), test.reads)
+				assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "list"))
+				assert.Len(t, s.metadataClient.Actions(), 1)
+			})
+		}
+	}
+}
+
+// rewriteTestHeadAsHelmUninstall stores the head the way Helm marks an uninstall: the release is
+// re-encoded with its own labels only, and the description replaced.
+func rewriteTestHeadAsHelmUninstall(t *testing.T, s *testKubeStorage, name string, version int) {
+	t.Helper()
+
+	ctx := context.Background()
+	head, err := s.backend.get(ctx, testNamespace, storageKey(name, version))
+	require.NoError(t, err)
+	rls, err := decodeStoredObject(head)
+	require.NoError(t, err)
+
+	rls.Info.Status = helmreleasecommon.StatusUninstalling
+	rls.Info.Description = "Deletion in progress (or silently failed)"
+	obj, err := newStoredObject(testNamespace, rls, storageLabelModifiedAt)
+	require.NoError(t, err)
+
+	obj.Annotations = nil
+	obj.UID, obj.ResourceVersion, obj.kubeMeta = head.UID, head.ResourceVersion, head.kubeMeta
+	require.NoError(t, s.backend.update(ctx, obj))
 }

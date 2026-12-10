@@ -72,7 +72,10 @@ metadata:
 	secretValuesTypesSecretKey = "0123456789abcdef0123456789abcdef"
 )
 
-var _ io.Writer = (*blockingLogWriter)(nil)
+var (
+	_ io.Writer      = (*blockingLogWriter)(nil)
+	_ revisionLoader = (*fakeRevisionLoader)(nil)
+)
 
 type latestReleaseListLoads struct {
 	errs      []error
@@ -175,8 +178,7 @@ func (s *latestReleaseListStorager) loadedRevisions() []release.Revision {
 }
 
 type progressPhasesAPIState struct {
-	allowApply            bool
-	forbiddenListSelector string
+	allowApply bool
 	// appliedConfigMaps are the ConfigMaps applied by server-side apply, in order, if allowApply.
 	appliedConfigMaps     []corev1.ConfigMap
 	configMaps            map[string]corev1.ConfigMap
@@ -185,11 +187,12 @@ type progressPhasesAPIState struct {
 	failConfigMaps map[string]bool
 	// failedApplyPersists makes a forbidden apply of failConfigMaps still store the ConfigMap, as
 	// when the response to a persisted write is lost.
-	failedApplyPersists  bool
-	namespaceDeleted     bool
-	requests             []string
-	retainNamespace      bool
-	trackNamespaceStatus int
+	failedApplyPersists   bool
+	forbiddenListSelector string
+	namespaceDeleted      bool
+	requests              []string
+	retainNamespace       bool
+	trackNamespaceStatus  int
 	// updateMissingConfigMapNotFound makes PUT of a missing ConfigMap fail as in a real cluster
 	// instead of creating it.
 	updateMissingConfigMapNotFound bool
@@ -477,6 +480,41 @@ func (w *blockingLogWriter) Write(p []byte) (int, error) {
 	})
 
 	return len(p), nil
+}
+
+type fakeRevisionLoader struct {
+	getErr         error
+	gets           []int
+	prunedSet      map[int]bool
+	revisions      []release.Revision
+	revisionsErr   error
+	undecodableSet map[int]bool
+}
+
+func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
+	l.gets = append(l.gets, revision.Version)
+
+	if l.prunedSet[revision.Version] {
+		return nil, release.ErrReleaseNotFound
+	}
+
+	if l.undecodableSet[revision.Version] {
+		return nil, fmt.Errorf("%w: rev %d", release.ErrReleaseUndecodable, revision.Version)
+	}
+
+	if l.getErr != nil {
+		return nil, l.getErr
+	}
+
+	return &release.RevisionData{Revision: revision, Loaded: opts, Resources: &release.RevisionResources{}}, nil
+}
+
+func (l *fakeRevisionLoader) Revisions(ctx context.Context) ([]release.Revision, error) {
+	if l.revisionsErr != nil {
+		return nil, l.revisionsErr
+	}
+
+	return l.revisions, nil
 }
 
 func newDeleteCandidatesInstallOptions(t *testing.T, api *progressPhasesAPI, manifest string) ReleaseInstallOptions {
@@ -807,19 +845,6 @@ func addReleaseConfigMap(t *testing.T, api *progressPhasesAPI, name string, anno
 	return string(body)
 }
 
-func authenticatedMultipartProxy(token string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
-			w.WriteHeader(http.StatusUnauthorized)
-
-			return
-		}
-
-		r.Header.Del("Authorization")
-		next.ServeHTTP(w, r)
-	})
-}
-
 func appliedKeptResourceValues(api *progressPhasesAPI) []string {
 	var values []string
 	api.state.RTransaction(func(s *progressPhasesAPIState) {
@@ -831,6 +856,19 @@ func appliedKeptResourceValues(api *progressPhasesAPI) []string {
 	})
 
 	return values
+}
+
+func authenticatedMultipartProxy(token string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+
+			return
+		}
+
+		r.Header.Del("Authorization")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // buildChartCopyTestChart returns a chart archive with the files under the app directory.
@@ -921,6 +959,20 @@ func encryptSecretValuesTypesFile(t *testing.T, outputPath string) {
 		SecretKey:      secretValuesTypesSecretKey,
 		TempDirPath:    t.TempDir(),
 	}))
+}
+
+func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namespace, name string, version int) (helmrelease.Accessor, error) {
+	data, err := storage.LoadRevision(ctx, release.Revision{Name: name, Namespace: namespace, Version: version}, release.LoadRevisionOptions{Resources: true, Archive: true})
+	if err != nil {
+		return nil, fmt.Errorf("load release: %w", err)
+	}
+
+	accessor, err := release.RevisionAccessor(ctx, data)
+	if err != nil {
+		return nil, fmt.Errorf("build release: %w", err)
+	}
+
+	return accessor, nil
 }
 
 func gzipChartCopyTestData(t *testing.T, data []byte) []byte {
@@ -1110,57 +1162,6 @@ func newSecretValuesTypesChart(t *testing.T) string {
 	require.NoError(t, os.CopyFS(path, os.DirFS("testdata/secret-values-types/chart")))
 
 	return path
-}
-
-var _ revisionLoader = (*fakeRevisionLoader)(nil)
-
-type fakeRevisionLoader struct {
-	getErr         error
-	gets           []int
-	prunedSet      map[int]bool
-	revisions      []release.Revision
-	revisionsErr   error
-	undecodableSet map[int]bool
-}
-
-func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
-	l.gets = append(l.gets, revision.Version)
-
-	if l.prunedSet[revision.Version] {
-		return nil, release.ErrReleaseNotFound
-	}
-
-	if l.undecodableSet[revision.Version] {
-		return nil, fmt.Errorf("%w: rev %d", release.ErrReleaseUndecodable, revision.Version)
-	}
-
-	if l.getErr != nil {
-		return nil, l.getErr
-	}
-
-	return &release.RevisionData{Revision: revision, Loaded: opts, Resources: &release.RevisionResources{}}, nil
-}
-
-func (l *fakeRevisionLoader) Revisions(ctx context.Context) ([]release.Revision, error) {
-	if l.revisionsErr != nil {
-		return nil, l.revisionsErr
-	}
-
-	return l.revisions, nil
-}
-
-func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namespace, name string, version int) (helmrelease.Accessor, error) {
-	data, err := storage.LoadRevision(ctx, release.Revision{Name: name, Namespace: namespace, Version: version}, release.LoadRevisionOptions{Resources: true, Archive: true})
-	if err != nil {
-		return nil, fmt.Errorf("load release: %w", err)
-	}
-
-	accessor, err := release.RevisionAccessor(ctx, data)
-	if err != nil {
-		return nil, fmt.Errorf("build release: %w", err)
-	}
-
-	return accessor, nil
 }
 
 func newTestReleaseGetData(t *testing.T, accessor helmrelease.Accessor) *release.RevisionData {

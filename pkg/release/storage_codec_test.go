@@ -88,6 +88,27 @@ func TestDecodeStoredObject_TakesNamespaceFromObjectWhenBodyHasNone(t *testing.T
 	assert.Equal(t, "helm", obj.Labels["owner"], "the decoded release must not share labels with the stored object")
 }
 
+func TestEncodeRelease_ReadableByHelm(t *testing.T) {
+	rls := newTestReleaseWithStatus("myrel", 2, helmreleasecommon.StatusSuperseded)
+	rls.Manifest = "kind: Secret"
+
+	body, err := encodeRelease(rls)
+	require.NoError(t, err)
+
+	compressed, err := base64.StdEncoding.DecodeString(string(body))
+	require.NoError(t, err)
+
+	gzipReader, err := gzip.NewReader(bytes.NewReader(compressed))
+	require.NoError(t, err)
+
+	data, err := io.ReadAll(gzipReader)
+	require.NoError(t, err)
+
+	helmDecoded := &helmrelease.Release{}
+	require.NoError(t, json.Unmarshal(data, helmDecoded))
+	assert.Equal(t, rls, helmDecoded)
+}
+
 func TestMultipartManifestMarker(t *testing.T) {
 	var escaped strings.Builder
 	escaped.WriteByte('"')
@@ -104,6 +125,28 @@ func TestMultipartManifestMarker(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`"`+strings.Repeat("x", 4096)+`"`), &marker))
 	assert.False(t, bool(marker))
 	require.Error(t, json.Unmarshal([]byte(`{}`), &marker))
+}
+
+func TestOrdinaryStorageReadsExactNumbers(t *testing.T) {
+	ctx := t.Context()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
+			rls.Config = map[string]any{"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), "3"}}
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+
+			ordinary, err := getTestRelease(ctx, s.storage, rls.Name, rls.Version)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Config, ordinary.Config())
+
+			history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+			require.NoError(t, err)
+			fromHistory, err := history.Release(ctx, rls.Version)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Config, fromHistory.Config())
+		})
+	}
 }
 
 func TestRevisionSummary_MatchesFullDecode(t *testing.T) {
@@ -158,49 +201,6 @@ func TestRevisionSummary_Undecodable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			row := storage.revisionSummary(t.Context(), Revision{}, &storedObject{Namespace: "ns", Key: "key", Body: body})
 			require.ErrorIs(t, row.DecodeErr, ErrReleaseUndecodable)
-		})
-	}
-}
-
-func TestEncodeRelease_ReadableByHelm(t *testing.T) {
-	rls := newTestReleaseWithStatus("myrel", 2, helmreleasecommon.StatusSuperseded)
-	rls.Manifest = "kind: Secret"
-
-	body, err := encodeRelease(rls)
-	require.NoError(t, err)
-
-	compressed, err := base64.StdEncoding.DecodeString(string(body))
-	require.NoError(t, err)
-
-	gzipReader, err := gzip.NewReader(bytes.NewReader(compressed))
-	require.NoError(t, err)
-
-	data, err := io.ReadAll(gzipReader)
-	require.NoError(t, err)
-
-	helmDecoded := &helmrelease.Release{}
-	require.NoError(t, json.Unmarshal(data, helmDecoded))
-	assert.Equal(t, rls, helmDecoded)
-}
-
-func TestOrdinaryStorageReadsExactNumbers(t *testing.T) {
-	ctx := t.Context()
-	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
-		t.Run(string(kind), func(t *testing.T) {
-			s := newTestMultipartStorage(t, kind)
-			rls := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
-			rls.Config = map[string]any{"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), "3"}}
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-
-			ordinary, err := getTestRelease(ctx, s.storage, rls.Name, rls.Version)
-			require.NoError(t, err)
-			assert.Equal(t, rls.Config, ordinary.Config())
-
-			history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-			require.NoError(t, err)
-			fromHistory, err := history.Release(ctx, rls.Version)
-			require.NoError(t, err)
-			assert.Equal(t, rls.Config, fromHistory.Config())
 		})
 	}
 }

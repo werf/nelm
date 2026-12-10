@@ -237,19 +237,6 @@ func (h *History) UpdateReleaseState(ctx context.Context, rel helmrel.Accessor, 
 	return nil
 }
 
-type BuildHistoryOptions struct {
-	SkipHandleFailedHelmOperations bool
-}
-
-func BuildHistory(ctx context.Context, releaseName string, storage *ReleaseStorage, opts BuildHistoryOptions) (*History, error) {
-	h := &History{releaseName: releaseName, storage: storage, checkHelmOperations: !opts.SkipHandleFailedHelmOperations}
-	if err := h.loadSnapshot(ctx); err != nil {
-		return nil, fmt.Errorf("build history for release %q: %w", releaseName, err)
-	}
-
-	return h, nil
-}
-
 // loadSnapshot fails on a revision that cannot be identified instead of skipping it.
 func (h *History) loadSnapshot(ctx context.Context) error {
 	if h.snapshot.entries != nil && !h.snapshot.stale {
@@ -275,4 +262,17 @@ func (h *History) loadSnapshot(ctx context.Context) error {
 	h.snapshot = *snapshot
 
 	return nil
+}
+
+type BuildHistoryOptions struct {
+	SkipHandleFailedHelmOperations bool
+}
+
+func BuildHistory(ctx context.Context, releaseName string, storage *ReleaseStorage, opts BuildHistoryOptions) (*History, error) {
+	h := &History{checkHelmOperations: !opts.SkipHandleFailedHelmOperations, releaseName: releaseName, storage: storage}
+	if err := h.loadSnapshot(ctx); err != nil {
+		return nil, fmt.Errorf("build history for release %q: %w", releaseName, err)
+	}
+
+	return h, nil
 }

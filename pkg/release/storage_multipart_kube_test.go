@@ -668,6 +668,7 @@ func TestMultipartRevisionKeepsPartsAcrossStateUpdates(t *testing.T) {
 			require.NoError(t, err)
 			full := multipartTestAccessor(t, promoted)
 			require.NoError(t, history.CreateRelease(ctx, full))
+
 			promoted.Info.Description = payload[900000:1150000]
 
 			require.NoError(t, history.UpdateReleaseState(ctx, full, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
