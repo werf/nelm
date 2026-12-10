@@ -73,12 +73,8 @@ type RevisionResources struct {
 	UnstoredManifest string              `json:"unstored_manifest"`
 	Notes            string              `json:"notes"`
 	ApplyMethod      string              `json:"apply_method"`
-	Patches          []RevisionPatchFile `json:"patches"`
-}
-
-type RevisionPatchFile struct {
-	ChartScope string `json:"chartScope"`
-	Data       []byte `json:"data"`
+	// Patches is the patches.yaml of the root chart. Subcharts are not stored in a release.
+	Patches []byte `json:"patches"`
 }
 
 // multipartState is the release metadata and group index parsed from a published Helm head.
@@ -426,7 +422,7 @@ func revisionResourcesFromRelease(rls *helmrelease.Release) *RevisionResources {
 	if file, found := lo.Find(rls.Chart.Files, func(file *chartcommon.File) bool {
 		return file != nil && file.Name == "patches.yaml"
 	}); found {
-		resources.Patches = []RevisionPatchFile{{ChartScope: rls.Chart.Name(), Data: file.Data}}
+		resources.Patches = file.Data
 	}
 
 	return resources

@@ -146,8 +146,7 @@ func TestMultipartEmptyFieldsMatchOrdinaryCodec(t *testing.T) {
 
 				data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{Resources: true})
 				require.NoError(t, err)
-				require.Len(t, data.Resources.Patches, 1)
-				assert.Equal(t, ordinary.Chart.Files[0].Data, data.Resources.Patches[0].Data)
+				assert.Equal(t, ordinary.Chart.Files[0].Data, data.Resources.Patches)
 			})
 		}
 	}
@@ -314,11 +313,11 @@ func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {
 				expectedRules = patches.Diff
 			}
 
-			for _, file := range data.Resources.Patches {
-				patches, err := spec.ParseChartPatchesData(ctx, file.Data, file.ChartScope)
+			if data.Resources.Patches != nil {
+				patches, err := spec.ParseChartPatchesData(ctx, data.Resources.Patches, data.Chart.Name)
 				require.NoError(t, err)
 
-				actualRules = append(actualRules, patches.Diff...)
+				actualRules = patches.Diff
 			}
 
 			expected, err := spec.CompilePatches(expectedRules)

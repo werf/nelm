@@ -100,14 +100,15 @@ func revisionDataResourceSpecs(ctx context.Context, data *release.RevisionData, 
 	return specs, nil
 }
 
-func resolveSavedDiffPatches(ctx context.Context, resources *release.RevisionResources, defaultDisable bool, files []string, legacy spec.Patches) (spec.CompiledPatches, error) {
+func resolveSavedDiffPatches(ctx context.Context, data *release.RevisionData, defaultDisable bool, files []string, legacy spec.Patches) (spec.CompiledPatches, error) {
 	var rules []spec.Patch
-	for _, file := range resources.Patches {
-		if defaultDisable {
-			continue
+	if !defaultDisable && data.Resources.Patches != nil {
+		var chartScope string
+		if data.Chart != nil {
+			chartScope = data.Chart.Name
 		}
 
-		patches, err := spec.ParseChartPatchesData(ctx, file.Data, file.ChartScope)
+		patches, err := spec.ParseChartPatchesData(ctx, data.Resources.Patches, chartScope)
 		if err != nil {
 			return spec.CompiledPatches{}, fmt.Errorf("parse saved patches: %w", err)
 		}

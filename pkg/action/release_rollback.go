@@ -229,12 +229,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("assemble previous release: %w", err)
 	}
 
-	currentRevisions, err := history.Revisions(ctx)
-	if err != nil {
-		return fmt.Errorf("get release revisions: %w", err)
-	}
-
-	deployedRevisions := release.DeployedRevisions(currentRevisions)
+	deployedRevisions := release.DeployedRevisions(revisions)
 	lastDeployedRevision, lastDeployedFound := lo.Last(deployedRevisions)
 
 	rollbackRelease := prevRelease

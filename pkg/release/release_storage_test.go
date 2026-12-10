@@ -147,6 +147,20 @@ func TestReleaseStorage_CreateExistingRevision(t *testing.T) {
 	require.ErrorIs(t, err, ErrReleaseExists)
 }
 
+func TestMultipartSecretTypes(t *testing.T) {
+	ctx := t.Context()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	rls := multipartTestRelease(t, 1)
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+
+	types := map[string]corev1.SecretType{}
+	for _, secret := range listTestKubeSecrets(t, s, testNamespace) {
+		types[secret.Labels[storageLabelOwner]+"/"+string(secret.Type)] = secret.Type
+	}
+
+	assert.Equal(t, map[string]corev1.SecretType{"helm/helm.sh/release.v1": "helm.sh/release.v1", "nelm/": ""}, types, "only Helm heads carry the Helm release type")
+}
+
 func TestReleaseStorage_PruneDeletesOrdinaryHeadWithoutReadingIt(t *testing.T) {
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	s.storage.historyLimit = 3
@@ -795,9 +809,8 @@ func TestMultipartFormatBoundary(t *testing.T) {
 
 			assert.Empty(t, head.Labels[multipartRoleLabel])
 
-			ordinary, err := s.storage.LoadRevision(ctx, revisionFromRelease(rls), LoadRevisionOptions{})
+			_, err = s.storage.LoadRevision(ctx, revisionFromRelease(rls), LoadRevisionOptions{})
 			require.NoError(t, err)
-			assert.False(t, ordinary.Revision.Multipart)
 
 			rls.Version = 2
 			rls.Config = map[string]any{"payload": base64.StdEncoding.EncodeToString(payload[:min(lower+16, len(payload))])}

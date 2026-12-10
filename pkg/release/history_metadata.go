@@ -120,12 +120,6 @@ func (m *historyMetadata) recordRevision(head *storedObject, decoded *multipartS
 		decoded = entry.multipartState
 	}
 
-	if decoded != nil {
-		classified.Multipart = true
-	} else if unchanged && entry.ordinaryObserved {
-		classified.Multipart = false
-	}
-
 	entry.ordinaryObserved = unchanged && entry.ordinaryObserved && decoded == nil
 	entry.helmHead, entry.revision, entry.visible, entry.multipartState = head, classified, visible, decoded
 
@@ -147,7 +141,6 @@ func (m *historyMetadata) observeHead(version int, head *storedObject, state *mu
 
 	if entry := m.entry(version); entry != nil {
 		entry.ordinaryObserved = state == nil
-		entry.revision.Multipart = state != nil
 	}
 
 	return nil

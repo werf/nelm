@@ -1155,7 +1155,7 @@ func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namesp
 		return nil, fmt.Errorf("load release: %w", err)
 	}
 
-	accessor, err := release.FullRevisionAccessor(ctx, data)
+	accessor, err := release.RevisionAccessor(ctx, data)
 	if err != nil {
 		return nil, fmt.Errorf("build release: %w", err)
 	}

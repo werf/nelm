@@ -33,7 +33,7 @@ func TestKubeMetadataConfirmsMultipartHeadOnlyWithReleaseVersion(t *testing.T) {
 				assert.Equal(t, "list", s.metadataClient.Actions()[0].GetVerb())
 
 				require.Len(t, revisions, 2)
-				assert.Equal(t, Revision{Name: "genuine", Namespace: testNamespace, Version: 1, Status: common.StatusDeployed.String(), Multipart: true}, withoutTestAnnotations(revisions[0]))
+				assert.Equal(t, Revision{Name: "genuine", Namespace: testNamespace, Version: 1, Status: common.StatusDeployed.String()}, withoutTestAnnotations(revisions[0]))
 				assert.Equal(t, Revision{Name: "multipart", Namespace: testNamespace, Version: 2, Status: common.StatusPendingRollback.String()}, withoutTestAnnotations(revisions[1]))
 				assert.Nil(t, revisions[1].Annotations)
 
@@ -47,8 +47,6 @@ func TestKubeMetadataConfirmsMultipartHeadOnlyWithReleaseVersion(t *testing.T) {
 			revisions, err := s.storage.Revisions(ctx, "multipart")
 			require.NoError(t, err)
 			require.Len(t, revisions, 2)
-			assert.True(t, revisions[0].Multipart)
-			assert.False(t, revisions[1].Multipart)
 		})
 	}
 }
@@ -68,7 +66,7 @@ func TestKubeMultipartStateUpdateOfAmbiguousHeadChecksHistory(t *testing.T) {
 
 				h, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 				require.NoError(t, err)
-				assert.False(t, historyRevisions(t, h)[0].Multipart)
+				require.Len(t, historyRevisions(t, h), 1)
 
 				if changed {
 					require.NoError(t, s.storage.UpdateLabels(ctx, "multipart", 1, map[string]string{"external": "change"}))

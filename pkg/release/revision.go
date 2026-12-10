@@ -12,8 +12,7 @@ import (
 )
 
 type Revision struct {
-	Multipart bool `json:"multipart,omitempty"`
-	Deleting  bool `json:"deleting,omitempty"`
+	Deleting bool `json:"deleting,omitempty"`
 	// Annotations is nil when they must be read from the body.
 	Annotations map[string]string `json:"annotations,omitempty"`
 	Name        string            `json:"name"`

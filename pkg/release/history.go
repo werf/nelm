@@ -142,7 +142,7 @@ func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, e
 		return nil, fmt.Errorf("load revision %d of release %q: %w", version, h.releaseName, err)
 	}
 
-	return FullRevisionAccessor(ctx, data)
+	return RevisionAccessor(ctx, data)
 }
 
 func (h *History) Revisions(ctx context.Context) ([]Revision, error) {

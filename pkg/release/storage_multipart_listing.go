@@ -65,11 +65,7 @@ func revisionFromHead(head *storedObject) (Revision, bool, error) {
 		return revision, false, nil
 	}
 
-	switch role := head.Labels[multipartRoleLabel]; role {
-	case "":
-	case multipartHeadRole:
-		revision.Multipart = head.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1
-	default:
+	if role := head.Labels[multipartRoleLabel]; role != "" && role != multipartHeadRole {
 		return revision, false, fmt.Errorf("%w: release head %q has unexpected storage role %q", ErrReleaseUndecodable, head.Key, role)
 	}
 

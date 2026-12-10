@@ -604,7 +604,7 @@ func TestOrdinaryStateUpdatePromotesToMultipart(t *testing.T) {
 
 			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
-			assert.True(t, data.Revision.Multipart)
+			assert.True(t, testHeadIsMultipart(t, s, rls.Name, 1))
 			assert.Equal(t, rls.Info.Description, data.Description)
 			assert.Equal(t, rls.Config, data.Config)
 		})

@@ -98,7 +98,6 @@ func (b *kubeStorageBackend) headPayload(ctx context.Context, head *storedObject
 func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
 	data := &RevisionData{
 		Revision: Revision{
-			Multipart:   true,
 			Name:        state.Name,
 			Namespace:   state.Namespace,
 			Version:     state.Revision,
@@ -324,18 +323,6 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	}
 
 	return data, nil
-}
-
-func FullRevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
-	if data.Revision.Name == "" || data.Revision.Namespace == "" || data.Revision.Version <= 0 {
-		return nil, errors.New("release name, namespace and a positive revision are required")
-	}
-
-	if !data.Loaded.Resources || !data.Loaded.Archive {
-		return nil, errors.New("all revision groups must be loaded")
-	}
-
-	return RevisionAccessor(ctx, data)
 }
 
 // RevisionAccessor assembles a Helm release from the loaded groups of a revision. Groups that

@@ -334,7 +334,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build resource infos")
 
-		patches, err := resolveSavedDiffPatches(ctx, projection.Resources, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches)
+		patches, err := resolveSavedDiffPatches(ctx, projection, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches)
 		if err != nil {
 			return fmt.Errorf("resolve patches: %w", err)
 		}

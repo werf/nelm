@@ -398,11 +398,15 @@ func newKubeConfigMap(obj *storedObject) *corev1.ConfigMap {
 }
 
 func newKubeSecret(obj *storedObject) *corev1.Secret {
-	return &corev1.Secret{
+	secret := &corev1.Secret{
 		ObjectMeta: storedObjectMeta(obj),
-		Type:       storageObjectType,
 		Data:       map[string][]byte{storedObjectDataKey(obj): obj.Body},
 	}
+	if obj.Labels[storageLabelOwner] != multipartOwner {
+		secret.Type = storageObjectType
+	}
+
+	return secret
 }
 
 func storedObjectFromKubeConfigMap(configMap *corev1.ConfigMap) *storedObject {

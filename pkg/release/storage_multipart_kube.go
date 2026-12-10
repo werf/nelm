@@ -143,7 +143,7 @@ func (b *kubeStorageBackend) prepareMultipart(rls *helmrelease.Release, ordinary
 func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multipartWrite, head *storedObject) (*storedObject, error) {
 	state := write.state
 	next := *write.object
-	revision := Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision, Multipart: true}
+	revision := Revision{Name: state.Name, Namespace: state.Namespace, Version: state.Revision}
 
 	if head != nil {
 		// A creation checks the revision for leftovers itself before it prunes history.

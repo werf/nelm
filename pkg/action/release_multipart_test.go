@@ -451,7 +451,7 @@ func TestReleaseInstall_AutoRollbackRestoresPrunedMultipartRevision(t *testing.T
 	revisions, err := history.Revisions(ctx)
 	require.NoError(t, err)
 	require.Len(t, revisions, 1)
-	require.True(t, revisions[0].Multipart)
+	require.NotEmpty(t, multipartTestParts(multipartTestObjects(api), 1))
 
 	api.state.RWTransaction(func(s *progressPhasesAPIState) {
 		s.allowApply = true
@@ -546,18 +546,18 @@ func TestSavedPatchesPreserveScopeOrderAndDisable(t *testing.T) {
 	for _, disable := range []bool{false, true} {
 		t.Run(map[bool]string{false: "enabled", true: "disabled"}[disable], func(t *testing.T) {
 			ctx := context.Background()
-			resources := &release.RevisionResources{Patches: []release.RevisionPatchFile{
-				{ChartScope: "app/charts/sub", Data: []byte("diffPatches:\n- patch: '.data.value += \"S\"'\n")},
-				{ChartScope: "app", Data: []byte("diffPatches:\n- patch: '.data.value += \"R\"'\n")},
-			}}
+			data := &release.RevisionData{
+				Chart:     &release.ReleaseSummaryChart{Name: "app"},
+				Resources: &release.RevisionResources{Patches: []byte("diffPatches:\n- patch: '.data.value += \"R\"'\n")},
+			}
 			file := filepath.Join(t.TempDir(), "patches.yaml")
 			require.NoError(t, os.WriteFile(file, []byte("diffPatches:\n- patch: '.data.value += \"P\"'\n"), 0o600))
-			patches, err := resolveSavedDiffPatches(ctx, resources, disable, []string{file}, spec.Patches{
+			patches, err := resolveSavedDiffPatches(ctx, data, disable, []string{file}, spec.Patches{
 				Diff: []spec.Patch{{Patch: `.data.value += "L"`}},
 			})
 			require.NoError(t, err)
 
-			for _, chartScope := range []string{"app", "app/charts/sub"} {
+			for _, chartScope := range []string{"app", "app/charts/sub", "other"} {
 				obj := &unstructured.Unstructured{
 					Object: map[string]any{
 						"apiVersion": "v1",
@@ -571,11 +571,7 @@ func TestSavedPatchesPreserveScopeOrderAndDisable(t *testing.T) {
 				require.NoError(t, err)
 
 				expected := "RPL"
-				if chartScope == "app/charts/sub" {
-					expected = "SRPL"
-				}
-
-				if disable {
+				if disable || chartScope == "other" {
 					expected = "PL"
 				}
 

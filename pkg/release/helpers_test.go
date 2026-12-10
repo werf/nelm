@@ -352,9 +352,11 @@ func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespac
 
 	err = updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), revisionState{Status: helmreleasecommon.StatusSuperseded})
 	require.True(t, apierrors.IsForbidden(err), "%v", err)
-	before, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{})
+	_, err = storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{})
 	require.NoError(t, err)
-	require.False(t, before.Revision.Multipart)
+	head, err := backend.getObjectMetadata(ctx, namespace, storageKey(rel.Name, rel.Version))
+	require.NoError(t, err)
+	require.Empty(t, head.Labels[multipartRoleLabel])
 	require.NoError(t, quotas.Delete(ctx, quota.Name, metav1.DeleteOptions{}))
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		err := updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), revisionState{Status: helmreleasecommon.StatusSuperseded})
@@ -363,7 +365,9 @@ func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespac
 
 	after, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true})
 	require.NoError(t, err)
-	require.True(t, after.Revision.Multipart)
+	head, err = backend.getObjectMetadata(ctx, namespace, storageKey(rel.Name, rel.Version))
+	require.NoError(t, err)
+	require.Equal(t, multipartHeadRole, head.Labels[multipartRoleLabel])
 	require.Equal(t, rel.Config, after.Config)
 	require.Equal(t, helmreleasecommon.StatusSuperseded.String(), after.Revision.Status)
 	require.Equal(t, rel.Info.Description, after.Description)
@@ -396,7 +400,6 @@ func statusGrowthTestRelease(t *testing.T, namespace, name string) *helmrelease.
 
 	rls := multipartTestRelease(t, 1)
 	rls.Name, rls.Namespace = name, namespace
-	rls.Info.Description = "stored description"
 	payload := rls.Config["large"].(string)
 
 	size := func(length int, status helmreleasecommon.Status) int {
@@ -407,13 +410,26 @@ func statusGrowthTestRelease(t *testing.T, namespace, name string) *helmrelease.
 		return len(obj.Body)
 	}
 
-	length := sort.Search(len(payload), func(length int) bool {
-		return size(length, helmreleasecommon.StatusFailed) > multipartObjectLimit
-	}) - 1
-	require.Greater(t, size(length, helmreleasecommon.StatusSuperseded), multipartObjectLimit)
-	rls.Config["large"], rls.Info.Status = payload[:length], helmreleasecommon.StatusFailed
+	// The longer status rarely changes the compressed and base64 encoded size, so it crosses the
+	// limit only at a few lengths, and for some contents at none: vary the description until it does.
+	for variant := range 100 {
+		rls.Info.Description = fmt.Sprintf("stored description %d", variant)
 
-	return rls
+		first := sort.Search(len(payload), func(length int) bool {
+			return size(length, helmreleasecommon.StatusSuperseded) > multipartObjectLimit
+		})
+		for length := first; length < len(payload) && size(length, helmreleasecommon.StatusFailed) <= multipartObjectLimit; length++ {
+			if size(length, helmreleasecommon.StatusSuperseded) > multipartObjectLimit {
+				rls.Config["large"], rls.Info.Status = payload[:length], helmreleasecommon.StatusFailed
+
+				return rls
+			}
+		}
+	}
+
+	require.FailNow(t, "no payload length fits with the failed status and overflows with the superseded one")
+
+	return nil
 }
 
 func testMultipartCommitOrder(t *testing.T, config *rest.Config, kubeconfig, namespace string, backend *kubeStorageBackend, order string) {
@@ -738,7 +754,7 @@ func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, v
 		return nil, fmt.Errorf("load test release %q revision %d: %w", name, version, err)
 	}
 
-	return FullRevisionAccessor(ctx, data)
+	return RevisionAccessor(ctx, data)
 }
 
 func historyRevisions(t *testing.T, history *History) []Revision {
@@ -760,7 +776,7 @@ func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, b
 		return nil, false, nil
 	}
 
-	rel, err := FullRevisionAccessor(ctx, data)
+	rel, err := RevisionAccessor(ctx, data)
 	if err != nil {
 		return rel, false, fmt.Errorf("assemble latest test release: %w", err)
 	}
@@ -1317,4 +1333,15 @@ func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *Releas
 	obj.UID, obj.ResourceVersion = current.UID, current.ResourceVersion
 
 	return storage.updateOrdinaryRevisionState(ctx, obj, multipartTestAccessor(t, rls), &historyMetadata{name: rls.Name})
+}
+
+func testHeadIsMultipart(t *testing.T, s *testKubeStorage, name string, version int) bool {
+	t.Helper()
+
+	obj, err := s.client.Tracker().Get(s.backend.gvr(), testNamespace, storageKey(name, version))
+	require.NoError(t, err)
+	meta, err := apimeta.Accessor(obj)
+	require.NoError(t, err)
+
+	return meta.GetLabels()[multipartRoleLabel] == multipartHeadRole && meta.GetAnnotations()[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1
 }

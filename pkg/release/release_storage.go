@@ -714,8 +714,6 @@ func (s *ReleaseStorage) revisionSummary(ctx context.Context, revision Revision,
 		}
 	}
 
-	revision.Multipart = multipart
-
 	return RevisionSummary{Revision: revision, Summary: summary}
 }
 
@@ -775,8 +773,7 @@ func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, head *
 		return fmt.Errorf("record stored revision: %w", err)
 	}
 
-	entry := metadata.entry(rel.Version())
-	entry.ordinaryObserved = !entry.revision.Multipart
+	metadata.entry(rel.Version()).ordinaryObserved = true
 
 	return nil
 }

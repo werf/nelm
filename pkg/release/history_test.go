@@ -879,7 +879,7 @@ func TestMultipartHistoryKeepsCreatedRevisionIdentity(t *testing.T) {
 	require.NoError(t, history.CreateRelease(ctx, multipartTestAccessor(t, rls)))
 	revisions := historyRevisions(t, history)
 	require.Len(t, revisions, 1)
-	assert.True(t, revisions[0].Multipart)
+	assert.True(t, testHeadIsMultipart(t, s, rls.Name, 1))
 }
 
 func TestMultipartUpgradeOnlyReadsPredecessorData(t *testing.T) {
@@ -957,7 +957,7 @@ func TestOrdinaryHistoryStatusReusesExactPayload(t *testing.T) {
 					require.NoError(t, err)
 					require.True(t, found)
 
-					full, err = FullRevisionAccessor(ctx, data)
+					full, err = RevisionAccessor(ctx, data)
 					require.NoError(t, err)
 				}
 
@@ -1027,7 +1027,7 @@ func TestOrdinaryHistoryStatusUpdateRejectsStaleCache(t *testing.T) {
 					require.NoError(t, err)
 					require.True(t, found)
 
-					full, err = FullRevisionAccessor(ctx, data)
+					full, err = RevisionAccessor(ctx, data)
 					require.NoError(t, err)
 				} else {
 					require.NoError(t, history.CreateRelease(ctx, full))

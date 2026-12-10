@@ -23,33 +23,6 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
-func TestFullRevisionAccessorRequiresIdentityAndLoadedGroups(t *testing.T) {
-	revision := Revision{Name: "app", Namespace: testNamespace, Version: 1, Status: "deployed"}
-	all := LoadRevisionOptions{Archive: true, Resources: true}
-
-	acc, err := FullRevisionAccessor(t.Context(), &RevisionData{Revision: revision, Loaded: all})
-	require.NoError(t, err)
-	assert.Equal(t, revision.Status, acc.Status())
-
-	for _, invalid := range []Revision{
-		{Namespace: testNamespace, Version: 1},
-		{Name: "app", Version: 1},
-		{Name: "app", Namespace: testNamespace},
-		{Name: "app", Namespace: testNamespace, Version: -1},
-	} {
-		_, err := FullRevisionAccessor(t.Context(), &RevisionData{Revision: invalid, Loaded: all})
-		require.Error(t, err)
-	}
-
-	for _, incomplete := range []LoadRevisionOptions{
-		{Resources: true},
-		{Archive: true},
-	} {
-		_, err := FullRevisionAccessor(t.Context(), &RevisionData{Revision: revision, Loaded: incomplete})
-		require.Error(t, err)
-	}
-}
-
 func TestLoadLatestRevisionReadsOnlySelectedHead(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -419,8 +392,7 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 			assert.False(t, data.Loaded.Archive)
 			assert.Equal(t, rls.Config, data.Config)
 			assert.Nil(t, data.Archive)
-			require.Len(t, data.Resources.Patches, 1)
-			assert.Equal(t, "chart", data.Resources.Patches[0].ChartScope)
+			assert.NotNil(t, data.Resources.Patches)
 
 			for _, action := range s.client.Actions() {
 				if action.GetVerb() == "get" {
@@ -506,7 +478,7 @@ func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T
 			data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 			require.True(t, found)
-			assert.False(t, data.Revision.Multipart)
+			assert.Equal(t, 1, data.Revision.Version)
 		})
 	}
 }

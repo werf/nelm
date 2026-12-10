@@ -99,7 +99,7 @@ func TestForeignNelmObjectsDoNotBreakReleaseListings(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, revisions, 1)
 			assert.Equal(t, 1, revisions[0].Version)
-			assert.True(t, revisions[0].Multipart)
+			assert.True(t, testHeadIsMultipart(t, s, rls.Name, 1))
 
 			latest, err := s.storage.LatestRevisions(ctx, LatestRevisionsOptions{})
 			require.NoError(t, err)
@@ -147,12 +147,10 @@ func TestKubeLatestSummariesListBodiesWithoutReadingParts(t *testing.T) {
 			require.NoError(t, summaries[0].DecodeErr)
 			require.NoError(t, summaries[1].DecodeErr)
 			assert.Equal(t, "multipart", summaries[0].Revision.Name)
-			assert.True(t, summaries[0].Revision.Multipart)
 			require.NotNil(t, summaries[0].Summary)
 			require.NotNil(t, summaries[0].Summary.Chart)
 			assert.Equal(t, "chart", summaries[0].Summary.Chart.Name)
 			assert.Equal(t, "ordinary", summaries[1].Revision.Name)
-			assert.False(t, summaries[1].Revision.Multipart)
 			require.NotNil(t, summaries[1].Summary)
 			assert.Equal(t, "ordinary", summaries[1].Summary.Annotations["source"])
 
@@ -365,7 +363,6 @@ func TestLimitedRevisionSummariesDetectChangedBody(t *testing.T) {
 				assert.Equal(t, changed.Name, rows[0].Revision.Name)
 				assert.Equal(t, changed.Namespace, rows[0].Revision.Namespace)
 				assert.Equal(t, helmreleasecommon.StatusFailed.String(), rows[0].Revision.Status)
-				assert.True(t, rows[0].Revision.Multipart)
 
 				if change == "none" {
 					require.NoError(t, rows[0].DecodeErr)
@@ -479,7 +476,7 @@ func TestMultipartHeadLabelsSelectRevisions(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, latest, 1)
 	assert.Equal(t, 1, latest[0].Version)
-	assert.True(t, latest[0].Multipart)
+	assert.True(t, testHeadIsMultipart(t, s, rls.Name, 1))
 
 	head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 	require.NoError(t, err)
@@ -498,8 +495,6 @@ func TestMultipartHeadLabelsSelectRevisions(t *testing.T) {
 		assert.Equal(t, []int{1, 2}, summaryVersions(t, summaries))
 		assert.Equal(t, 1, countActions(s.client.Actions(), "list"))
 		assert.Zero(t, countActions(s.client.Actions(), "get"))
-		assert.True(t, summaries[0].Revision.Multipart)
-		assert.False(t, summaries[1].Revision.Multipart)
 	}
 }
 
@@ -528,7 +523,6 @@ func TestMultipartHistoryListsOnlyHeads(t *testing.T) {
 
 				for _, summary := range summaries {
 					require.NoError(t, summary.DecodeErr)
-					assert.True(t, summary.Revision.Multipart)
 				}
 
 				if limit == 0 {
@@ -557,17 +551,16 @@ func TestMultipartLatestSummariesSelectAcrossPages(t *testing.T) {
 	ctx := t.Context()
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, test := range []struct {
-			name      string
-			native    map[int]bool
-			selector  string
-			version   int
-			multipart bool
-			corrupt   bool
+			name     string
+			native   map[int]bool
+			selector string
+			version  int
+			corrupt  bool
 		}{
 			{name: "ordinary winner", native: map[int]bool{1: true, 2: true}, version: 3},
-			{name: "multipart winner", native: map[int]bool{1: true, 3: true}, version: 3, multipart: true},
+			{name: "multipart winner", native: map[int]bool{1: true, 3: true}, version: 3},
 			{name: "corrupt winner", native: map[int]bool{1: true, 3: true}, version: 3, corrupt: true},
-			{name: "selector skips newer head", native: map[int]bool{1: true, 2: true, 3: true}, selector: "team=current", version: 2, multipart: true},
+			{name: "selector skips newer head", native: map[int]bool{1: true, 2: true, 3: true}, selector: "team=current", version: 2},
 			{name: "selector matches nothing", native: map[int]bool{1: true}, selector: "team=old"},
 		} {
 			t.Run(string(kind)+"/"+test.name, func(t *testing.T) {
@@ -642,7 +635,6 @@ func TestMultipartLatestSummariesSelectAcrossPages(t *testing.T) {
 					return
 				}
 
-				assert.Equal(t, test.multipart, summaries[0].Revision.Multipart)
 				require.NoError(t, summaries[0].DecodeErr)
 				assert.NotNil(t, summaries[0].Summary)
 			})
@@ -668,9 +660,7 @@ func TestMultipartSummaryAPIErrors(t *testing.T) {
 					return false, nil, nil
 				})
 
-				selected := revisionFromRelease(rls)
-				selected.Multipart = true
-				_, err := s.storage.LoadRevisionSummary(ctx, selected)
+				_, err := s.storage.LoadRevisionSummary(ctx, revisionFromRelease(rls))
 				require.ErrorIs(t, err, context.Canceled)
 
 				client.ReactionChain = client.ReactionChain[1:]
@@ -754,7 +744,6 @@ func TestMultipartSummaryClassifiesRoleAndGuard(t *testing.T) {
 				require.NoError(t, summaries[0].DecodeErr)
 				require.NoError(t, loadErr)
 				require.NoError(t, summaryErr)
-				assert.Equal(t, test.multipart, summaries[0].Revision.Multipart)
 
 				if test.multipart {
 					assert.Zero(t, partLists)
@@ -860,7 +849,6 @@ func TestMultipartSummaryWithoutChartFieldsOrVersionMarker(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, summaries, 1)
 			require.NoError(t, summaries[0].DecodeErr)
-			assert.True(t, summaries[0].Revision.Multipart)
 			assert.Nil(t, summaries[0].Revision.Annotations)
 			assert.Nil(t, summaries[0].Summary.Chart)
 			assert.Equal(t, map[string]string{"team": "platform"}, summaries[0].Summary.Annotations)
@@ -949,7 +937,6 @@ func TestSummaryIgnoresOrdinaryChartFiles(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, latest, 1)
 				require.NoError(t, latest[0].DecodeErr)
-				assert.False(t, latest[0].Revision.Multipart)
 				assert.Equal(t, &ReleaseSummaryChart{Name: "chart", Version: "1.2.3"}, latest[0].Summary.Chart)
 
 				history, err := s.storage.ListRevisionSummaries(ctx, "ordinary", ListRevisionSummariesOptions{})

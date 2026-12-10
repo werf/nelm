@@ -155,7 +155,7 @@ func TestBuildFailurePlanAfterPlanWithoutFinalTracking(t *testing.T) {
 }
 
 func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
-	revision := release.Revision{Name: "app", Namespace: "test-ns", Version: 2, Multipart: true, Status: helmreleasestatus.StatusDeployed.String()}
+	revision := release.Revision{Name: "app", Namespace: "test-ns", Version: 2, Status: helmreleasestatus.StatusDeployed.String()}
 	data := &release.RevisionData{Revision: revision}
 	infos, err := BuildUninstallReleaseInfos(context.Background(), []release.Revision{revision}, data)
 	require.NoError(t, err)

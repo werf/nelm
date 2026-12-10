@@ -188,7 +188,6 @@ func TestBuildUninstallReleaseInfos_RejectsMissingOrMismatchedData(t *testing.T)
 
 func TestBuildUninstallReleaseInfos_UsesProjectedReleaseForLastRevision(t *testing.T) {
 	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}, {Name: "myrelease", Namespace: "test-ns", Version: 3}}
-	revisions[2].Multipart = true
 	revisions[2].Status = helmreleasecommon.StatusDeployed.String()
 	data := &release.RevisionData{Revision: revisions[2]}
 	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, data)
