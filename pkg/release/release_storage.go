@@ -506,7 +506,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 				continue
 			}
 
-			for _, obj := range objects {
+			for _, obj := range leftoverParts(objects) {
 				if err := backend.deleteMultipartObject(ctx, obj); err != nil {
 					return fmt.Errorf("delete leftover part %q of release %q: %w", obj.Key, rls.Name, err)
 				}

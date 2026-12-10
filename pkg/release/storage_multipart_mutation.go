@@ -12,6 +12,7 @@ import (
 	"time"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
+	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/labels"
 
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
@@ -93,7 +94,7 @@ func (b *kubeStorageBackend) deleteOrdinaryRevision(ctx context.Context, head *s
 		}
 	}
 
-	for _, part := range parts {
+	for _, part := range leftoverParts(parts) {
 		if err := b.deleteMultipartObject(ctx, part); err != nil {
 			return fmt.Errorf("delete leftover part %q: %w", part.Key, err)
 		}
@@ -158,7 +159,7 @@ func (b *kubeStorageBackend) deleteRevisionHead(ctx context.Context, head *store
 
 	own, foreign := splitMultipartParts(objects, namespace, name, version, groups)
 	if len(groups) == 0 {
-		own, foreign = objects, nil
+		own, foreign = leftoverParts(objects), nil
 	}
 
 	if len(foreign) > 0 {
@@ -316,6 +317,12 @@ func deletableRevisionGroups(head *storedObject, name string, version int) (map[
 	}
 
 	return map[string]multipartGroup{}, nil
+}
+
+func leftoverParts(objects []*storedObject) []*storedObject {
+	return lo.Filter(objects, func(obj *storedObject, _ int) bool {
+		return obj.Labels[multipartRoleLabel] == "part"
+	})
 }
 
 // multipartPlaceholderGroups returns the group index of a placeholder that reserves its own revision.

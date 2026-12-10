@@ -556,6 +556,35 @@ func TestOrdinaryMetadataUpdatePreservesProvenance(t *testing.T) {
 	}
 }
 
+func TestOrdinaryRevisionCleanupPreservesUnrelatedObject(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			app := &storedObject{
+				Namespace: testNamespace,
+				Key:       "app-settings",
+				Labels:    map[string]string{storageLabelOwner: multipartOwner, storageLabelName: "app", storageLabelVersion: "1"},
+			}
+			require.NoError(t, s.backend.create(ctx, app))
+
+			rel := newTestReleaseAccessor(t, "app", 1, helmreleasecommon.StatusDeployed)
+			require.NoError(t, createTestRevision(ctx, t, s.storage, rel))
+			_, err := s.backend.getObjectMetadata(ctx, testNamespace, app.Key)
+			require.NoError(t, err)
+
+			require.NoError(t, deleteTestRevision(ctx, t, s.storage, "app", 1))
+			_, err = s.backend.getObjectMetadata(ctx, testNamespace, app.Key)
+			require.NoError(t, err)
+
+			require.NoError(t, createTestRevision(ctx, t, s.storage, rel))
+			require.NoError(t, s.backend.deleteRevision(ctx, testNamespace, "app", 1, nil, nil))
+			_, err = s.backend.getObjectMetadata(ctx, testNamespace, app.Key)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestOrdinaryRevisionDeleteRemovesLeftoverParts(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
