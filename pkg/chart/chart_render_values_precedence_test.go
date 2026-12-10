@@ -15,6 +15,276 @@ import (
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
+func TestRenderChart_ChartValuesExportedToDependencyCondition(t *testing.T) {
+	const (
+		exportFlagToEnabled = "  export-values:\n  - parent: flag\n    child: enabled\n"
+		subCondition        = "  condition: sub.enabled\n"
+		subsubCondition     = "  condition: subsub.enabled\n"
+	)
+
+	tests := []struct {
+		name       string
+		chart      map[string]string
+		flags      werfDataFlags
+		wantCharts []string
+		wantValues map[string]interface{}
+	}{
+		{
+			name: "value from values.yaml exported to dependency condition enables dependency",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+exportFlagToEnabled, "", "enabled: false\n"),
+				map[string]string{"values.yaml": "flag: true\n"},
+			),
+			wantCharts: []string{"root", "sub", "subsub"},
+			wantValues: map[string]interface{}{"sub.enabled": true},
+		},
+		{
+			name: "value from values.yaml exported to dependency condition disables dependency",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+exportFlagToEnabled, "", "enabled: true\n"),
+				map[string]string{"values.yaml": "flag: false\n"},
+			),
+			wantCharts: []string{"root"},
+		},
+		{
+			name: "value from values.yaml exported to dependency condition overrides parent values.yaml",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+exportFlagToEnabled, "", ""),
+				map[string]string{"values.yaml": "flag: true\nsub:\n  enabled: false\n"},
+			),
+			wantCharts: []string{"root", "sub", "subsub"},
+			wantValues: map[string]interface{}{"sub.enabled": true},
+		},
+		{
+			name: "value from values.yaml exported to nested dependency condition enables nested dependency",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("  export-values:\n  - parent: flag\n    child: subsub.enabled\n", subsubCondition, "subsub:\n  enabled: false\n"),
+				map[string]string{"values.yaml": "flag: true\n"},
+			),
+			wantCharts: []string{"root", "sub", "subsub"},
+			wantValues: map[string]interface{}{"sub.subsub.enabled": true},
+		},
+		{
+			name:       "value from dependency values.yaml exported to its dependency condition enables nested dependency",
+			chart:      werfServiceValuesTestChart("", subsubCondition+exportFlagToEnabled, "flag: true\nsubsub:\n  enabled: false\n"),
+			wantCharts: []string{"root", "sub", "subsub"},
+			wantValues: map[string]interface{}{"sub.subsub.enabled": true},
+		},
+		{
+			name: "value from values.yaml exported to alias dependency condition enables alias dependency",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", "", "enabled: false\n"),
+				map[string]string{
+					"Chart.yaml":  "apiVersion: v2\nname: root\nversion: 1.0.0\ndependencies:\n- name: sub\n  alias: al\n  version: 1.0.0\n  condition: al.enabled\n" + exportFlagToEnabled,
+					"values.yaml": "flag: true\n",
+				},
+			),
+			wantCharts: []string{"al", "root", "subsub"},
+			wantValues: map[string]interface{}{"al.enabled": true},
+		},
+		{
+			name: "value from values.yaml exported from global to nested dependency condition enables nested dependency",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", subsubCondition+"  export-values:\n  - parent: global.flag\n    child: enabled\n", "subsub:\n  enabled: false\n"),
+				map[string]string{"values.yaml": "global:\n  flag: true\n"},
+			),
+			wantCharts: []string{"root", "sub", "subsub"},
+			wantValues: map[string]interface{}{"sub.subsub.enabled": true},
+		},
+		{
+			name: "map from values.yaml exported to dependency root enables dependency",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+"  export-values:\n  - parent: subConfig\n    child: .\n", "", "enabled: false\n"),
+				map[string]string{"values.yaml": "subConfig:\n  enabled: true\n"},
+			),
+			wantCharts: []string{"root", "sub", "subsub"},
+			wantValues: map[string]interface{}{"sub.enabled": true},
+		},
+		{
+			name: "map from values.yaml and secret-values.yaml exported to dependency root enables dependency",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+"  export-values:\n  - parent: subConfig\n    child: .\n", "", "enabled: false\n"),
+				map[string]string{"values.yaml": "subConfig:\n  enabled: true\n", "secret-values.yaml": "subConfig:\n  password: secret\n"}, //nolint:gosec // Test values, not credentials.
+			),
+			wantCharts: []string{"root", "sub", "subsub"},
+			wantValues: map[string]interface{}{"sub.enabled": true, "sub.password": "secret"},
+		},
+		{
+			name: "map from dependency values.yaml and secret-values.yaml exported to its dependency root enables nested dependency",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", "  condition: subsub.enabled\n  export-values:\n  - parent: subsubConfig\n    child: .\n", "subsubConfig:\n  enabled: true\nsubsub:\n  enabled: false\n"),
+				map[string]string{"charts/sub/secret-values.yaml": "subsubConfig:\n  password: secret\n"}, //nolint:gosec // Test values, not credentials.
+			),
+			wantCharts: []string{"root", "sub", "subsub"},
+			wantValues: map[string]interface{}{"sub.subsub.enabled": true, "sub.subsub.password": "secret"},
+		},
+		{
+			name: "non-bool value from values.yaml exported to dependency condition is ignored",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+exportFlagToEnabled, "", "enabled: false\n"),
+				map[string]string{"values.yaml": "flag: \"true\"\n"},
+			),
+			wantCharts: []string{"root", "sub", "subsub"},
+			wantValues: map[string]interface{}{"sub.enabled": "true"},
+		},
+		{
+			name: "null in values.yaml for dependency condition keeps dependency default",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+exportFlagToEnabled, "", "enabled: false\n"),
+				map[string]string{"values.yaml": "sub:\n  enabled: null\n"},
+			),
+			wantCharts: []string{"root"},
+		},
+		{
+			name: "value from dependency values.yaml exported to its dependency condition is read from dependency values like when rendered",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", subsubCondition+exportFlagToEnabled, "flag: false\nsubsub:\n  enabled: false\n"),
+				map[string]string{"values.yaml": "sub:\n  flag: true\n"},
+			),
+			wantCharts: []string{"root", "sub"},
+			wantValues: map[string]interface{}{"sub.flag": true, "sub.subsub.enabled": false},
+		},
+		{
+			name: "value from alias dependency values.yaml exported to its dependency condition enables nested dependency",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", subsubCondition+exportFlagToEnabled, "flag: true\nsubsub:\n  enabled: false\n"),
+				map[string]string{"Chart.yaml": "apiVersion: v2\nname: root\nversion: 1.0.0\ndependencies:\n- name: sub\n  alias: al\n  version: 1.0.0\n"},
+			),
+			wantCharts: []string{"al", "root", "subsub"},
+			wantValues: map[string]interface{}{"al.subsub.enabled": true},
+		},
+		{
+			name: "secret-values.yaml for dependency condition overrides value exported from values.yaml",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+exportFlagToEnabled, "", "enabled: true\n"),
+				map[string]string{"values.yaml": "flag: true\n", "secret-values.yaml": "sub:\n  enabled: false\n"}, //nolint:gosec // Test values, not credentials.
+			),
+			wantCharts: []string{"root"},
+			wantValues: map[string]interface{}{"sub.enabled": false},
+		},
+		{
+			name: "value exported within secret-values.yaml overrides value exported from dependency values.yaml",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", subsubCondition+exportFlagToEnabled, "flag: true\nsubsub:\n  enabled: false\n"),
+				map[string]string{"secret-values.yaml": "sub:\n  flag: false\n"}, //nolint:gosec // Test values, not credentials.
+			),
+			wantCharts: []string{"root", "sub"},
+			wantValues: map[string]interface{}{"sub.subsub.enabled": false},
+		},
+		{
+			name: "export with unset parent path does not expose dependency secret-values.yaml to its dependency condition",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", subsubCondition+"  export-values:\n  - parent: missing\n    child: enabled\n", "subsub:\n  enabled: false\n"),
+				map[string]string{"charts/sub/secret-values.yaml": "subsub:\n  enabled: true\n"}, //nolint:gosec // Test values, not credentials.
+			),
+			wantCharts: []string{"root", "sub"},
+		},
+		{
+			name: "value exported to dependency of dependency disabled by condition is ignored",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+"  export-values:\n  - parent: flag\n    child: subsub\n", "", ""),
+				map[string]string{"values.yaml": "flag: scalar\nsub:\n  enabled: false\n"},
+			),
+			wantCharts: []string{"root"},
+		},
+		{
+			name: "map exported to dependency disabled by condition with scalar for its dependency is ignored",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+"  export-values:\n  - parent: subConfig\n    child: .\n", "", ""),
+				map[string]string{"values.yaml": "subConfig:\n  subsub: scalar\nsub:\n  enabled: false\n"},
+			),
+			wantCharts: []string{"root"},
+		},
+		{
+			name: "value from dependency values.yaml overridden by its secret-values.yaml is not exported to its dependency condition",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("", subsubCondition+exportFlagToEnabled, "flag: false\n"),
+				map[string]string{"charts/sub/secret-values.yaml": "flag: true\n"},
+			),
+			wantCharts: []string{"root", "sub", "subsub"},
+			wantValues: map[string]interface{}{"sub.subsub.enabled": true},
+		},
+		{
+			name: "scalar exported to dependency key named like alias dependency of dependency",
+			chart: map[string]string{
+				"Chart.yaml":                                 "apiVersion: v2\nname: root\nversion: 1.0.0\ndependencies:\n- name: sub\n  version: 1.0.0\n  export-values:\n  - parent: label\n    child: worker\n",
+				"values.yaml":                                "label: scalar\n",
+				"templates/cm.yaml":                          "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Chart.Name }}\n",
+				"charts/sub/Chart.yaml":                      "apiVersion: v2\nname: sub\nversion: 1.0.0\ndependencies:\n- name: worker\n  alias: jobs\n  version: 1.0.0\n  condition: jobs.enabled\n",
+				"charts/sub/templates/cm.yaml":               "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Chart.Name }}\n",
+				"charts/sub/charts/worker/Chart.yaml":        "apiVersion: v2\nname: worker\nversion: 1.0.0\n",
+				"charts/sub/charts/worker/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Chart.Name }}\n",
+			},
+			wantCharts: []string{"jobs", "root", "sub"},
+			wantValues: map[string]interface{}{"sub.worker": "scalar"},
+		},
+		{
+			name: "secret-values.yaml for dependency keeps null in values.yaml for dependency condition without export",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition, "", "enabled: false\n"),
+				map[string]string{"values.yaml": "sub:\n  enabled: null\n", "secret-values.yaml": "sub:\n  password: secret\n"},
+			),
+			wantCharts: []string{"root"},
+		},
+		{
+			name: "secret-values.yaml for dependency keeps null in values.yaml for dependency condition with unrelated export",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+"  export-values:\n  - parent: other\n    child: other\n", "", "enabled: false\n"),
+				map[string]string{"values.yaml": "other: x\nsub:\n  enabled: null\n", "secret-values.yaml": "sub:\n  password: secret\n"},
+			),
+			wantCharts: []string{"root"},
+		},
+		{
+			name: "empty map from secret-values.yaml keeps map from values.yaml exported to dependency condition",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart("  condition: sub.feature.enabled\n  export-values:\n  - parent: cfg\n    child: .\n", "", "feature:\n  enabled: true\n"),
+				map[string]string{"values.yaml": "cfg:\n  feature:\n    enabled: false\n", "secret-values.yaml": "cfg:\n  feature: {}\n"}, //nolint:gosec // Test values, not credentials.
+			),
+			wantCharts: []string{"root"},
+		},
+		{
+			name: "null exported from secret-values.yaml deletes dependency condition default",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+exportFlagToEnabled, "", "enabled: false\n"),
+				map[string]string{"values.yaml": "flag: false\n", "secret-values.yaml": "flag: null\n"}, //nolint:gosec // Test values, not credentials.
+			),
+			wantCharts: []string{"root", "sub", "subsub"},
+		},
+		{
+			name: "set for dependency condition overrides value exported from values.yaml",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+exportFlagToEnabled, "", "enabled: false\n"),
+				map[string]string{"values.yaml": "flag: true\n"},
+			),
+			flags:      werfDataFlags{Set: []string{"sub.enabled=false"}},
+			wantCharts: []string{"root"},
+		},
+		{
+			name: "set for exported value overrides value exported from values.yaml",
+			chart: mergeTestFiles(
+				werfServiceValuesTestChart(subCondition+exportFlagToEnabled, "", "enabled: true\n"),
+				map[string]string{"values.yaml": "flag: true\n"},
+			),
+			flags:      werfDataFlags{Set: []string{"flag=false"}},
+			wantCharts: []string{"root"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := renderWerfDataTestChart(t, writeWerfDataTestChart(t, tt.chart), werfDataFlagsAsOptions(t, tt.flags, RenderChartOptions{}))
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantCharts, renderedConfigMapNames(result))
+
+			vals := renderedChartValues(t, result)
+			for path, want := range tt.wantValues {
+				assert.Equal(t, want, valueAtPath(t, vals, path), path)
+			}
+		})
+	}
+}
+
 func TestRenderChart_ExportAndImportValuesDependencyVersionMismatch(t *testing.T) {
 	tests := []struct {
 		name string
