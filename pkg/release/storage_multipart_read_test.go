@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
@@ -395,17 +394,6 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 			rls.Info.Annotations = map[string]string{"user": "annotation"}
 			rls.Labels = map[string]string{"user": "label"}
 			rls.Info.Notes = "notes"
-			rls.Info.Resources = map[string][]runtime.Object{
-				"ConfigMap": {
-					&unstructured.Unstructured{
-						Object: map[string]any{
-							"apiVersion": "v1",
-							"kind":       "ConfigMap",
-							"metadata":   map[string]any{"name": "app"},
-						},
-					},
-				},
-			}
 			rls.Config["exact"] = json.Number("9007199254740993")
 			rls.Chart.Values["exact"] = json.Number("9007199254740993")
 			rls.Chart.Files = []*chartcommon.File{nil, {Name: "patches.yaml", Data: []byte("diffPatches: []\n")}}
@@ -417,7 +405,6 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 			assert.Equal(t, rls.Config, decoded.Config)
 			assert.Equal(t, rls.Manifest, decoded.Manifest)
 			assert.Equal(t, rls.Chart, decoded.Chart)
-			assert.Equal(t, rls.Info.Resources, decoded.Info.Resources)
 			assert.Equal(t, rls.Info.Notes, decoded.Info.Notes)
 			assert.Equal(t, "annotation", decoded.Info.Annotations["user"])
 			assert.Equal(t, "label", decoded.Labels["user"])

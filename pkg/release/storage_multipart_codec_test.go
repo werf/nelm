@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 
 	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
@@ -123,13 +122,12 @@ func TestMultipartEmptyFieldsMatchOrdinaryCodec(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 				rls := multipartTestRelease(t, 1)
 				rls.Manifest = rls.Config["large"].(string)
-				rls.Config, rls.Hooks, rls.Info.Resources = nil, nil, nil
+				rls.Config, rls.Hooks = nil, nil
 
 				var fileData []byte
 				if empty {
 					rls.Config = map[string]any{}
 					rls.Hooks = []*helmrelease.Hook{}
-					rls.Info.Resources = map[string][]runtime.Object{}
 					fileData = []byte{}
 				}
 
@@ -145,7 +143,7 @@ func TestMultipartEmptyFieldsMatchOrdinaryCodec(t *testing.T) {
 				multipart := full.Releaser().(*helmrelease.Release)
 				assert.Equal(t, ordinary.Config, multipart.Config)
 				assert.Equal(t, ordinary.Hooks, multipart.Hooks)
-				assert.Equal(t, ordinary.Info.Resources, multipart.Info.Resources)
+
 				data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{Resources: true})
 				require.NoError(t, err)
 				require.Len(t, data.Resources.Patches, 1)

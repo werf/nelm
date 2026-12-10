@@ -9,8 +9,6 @@ import (
 	"maps"
 
 	"github.com/samber/lo"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
@@ -133,19 +131,8 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 	}
 
 	if opts.Archive {
-		var archive multipartArchive
-		if err := b.loadMultipartGroup(ctx, obj, state, "archive", &archive); err != nil {
+		if err := b.loadMultipartGroup(ctx, obj, state, "archive", &data.Archive); err != nil {
 			return nil, fmt.Errorf("release %q revision %d group \"archive\": %w", state.Name, state.Revision, err)
-		}
-
-		data.Archive = archive.Chart
-		if len(archive.Resources) != 0 {
-			resources, err := decodeArchivedResources(archive.Resources)
-			if err != nil {
-				return nil, fmt.Errorf("%w: release %q revision %d group \"archive\": decode group: %w", ErrReleaseUndecodable, state.Name, state.Revision, err)
-			}
-
-			data.ArchiveResources = resources
 		}
 	}
 
@@ -313,17 +300,16 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	}
 
 	data := &RevisionData{
-		Revision:         revisionFromRelease(rls),
-		FirstDeployed:    rls.Info.FirstDeployed,
-		LastDeployed:     rls.Info.LastDeployed,
-		Deleted:          rls.Info.Deleted,
-		Description:      rls.Info.Description,
-		Labels:           maps.Clone(rls.Labels),
-		Loaded:           LoadRevisionOptions{Archive: true, Resources: true},
-		Resources:        revisionResourcesFromRelease(rls),
-		Config:           rls.Config,
-		ArchiveResources: rls.Info.Resources,
-		ordinary:         rls,
+		Revision:      revisionFromRelease(rls),
+		FirstDeployed: rls.Info.FirstDeployed,
+		LastDeployed:  rls.Info.LastDeployed,
+		Deleted:       rls.Info.Deleted,
+		Description:   rls.Info.Description,
+		Labels:        maps.Clone(rls.Labels),
+		Loaded:        LoadRevisionOptions{Archive: true, Resources: true},
+		Resources:     revisionResourcesFromRelease(rls),
+		Config:        rls.Config,
+		ordinary:      rls,
 	}
 	if rls.Chart != nil {
 		data.Archive = rls.Chart
@@ -361,36 +347,6 @@ func RevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor
 	}
 
 	return acc, nil
-}
-
-func decodeArchivedResources(archived map[string][]json.RawMessage) (map[string][]runtime.Object, error) {
-	resources := make(map[string][]runtime.Object, len(archived))
-	for kind, objects := range archived {
-		if objects == nil {
-			resources[kind] = nil
-			continue
-		}
-
-		decoded := make([]runtime.Object, len(objects))
-		for index, object := range objects {
-			if bytes.Equal(object, []byte("null")) {
-				continue
-			}
-
-			var value unstructured.Unstructured
-			if err := value.UnmarshalJSON(object); err != nil {
-				resources[kind] = decoded[:index]
-
-				return resources, fmt.Errorf("invalid archived resource at index %d", index)
-			}
-
-			decoded[index] = &value
-		}
-
-		resources[kind] = decoded
-	}
-
-	return resources, nil
 }
 
 // Helm can copy a guard without preserving its outer markers. Only in that case
@@ -450,7 +406,6 @@ func revisionDataRelease(data *RevisionData) *helmrelease.Release {
 		Deleted:       data.Deleted,
 		Description:   data.Description,
 		Annotations:   maps.Clone(data.Revision.Annotations),
-		Resources:     data.ArchiveResources,
 	}
 
 	rls := &helmrelease.Release{

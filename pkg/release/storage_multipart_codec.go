@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/samber/lo"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
@@ -53,18 +52,17 @@ type LoadRevisionOptions struct {
 // RevisionData is a read projection of a revision. Loaded tells groups that were not read from
 // empty ones. An ordinary revision is a single object and always comes whole.
 type RevisionData struct {
-	Archive          *chartv2.Chart
-	ArchiveResources map[string][]runtime.Object
-	Chart            *ReleaseSummaryChart
-	Config           map[string]any
-	Deleted          time.Time
-	Description      string
-	FirstDeployed    time.Time
-	Labels           map[string]string
-	LastDeployed     time.Time
-	Loaded           LoadRevisionOptions
-	Resources        *RevisionResources
-	Revision         Revision
+	Archive       *chartv2.Chart
+	Chart         *ReleaseSummaryChart
+	Config        map[string]any
+	Deleted       time.Time
+	Description   string
+	FirstDeployed time.Time
+	Labels        map[string]string
+	LastDeployed  time.Time
+	Loaded        LoadRevisionOptions
+	Resources     *RevisionResources
+	Revision      Revision
 
 	ordinary *helmrelease.Release
 }
@@ -130,11 +128,6 @@ type multipartResources struct {
 	RevisionResources
 
 	Config map[string]any `json:"config"`
-}
-
-type multipartArchive struct {
-	Chart     *chartv2.Chart               `json:"chart"`
-	Resources map[string][]json.RawMessage `json:"resources"`
 }
 
 // decodeMultipartState parses a published multipart Helm head with its full body. A valid
@@ -299,21 +292,9 @@ func publishedReleaseFile(obj *storedObject, revision Revision, files []*chartco
 }
 
 func splitMultipartRelease(rls *helmrelease.Release) (map[string][]byte, error) {
-	archive := multipartArchive{Chart: rls.Chart}
-	if rls.Info.Resources != nil {
-		data, err := json.Marshal(rls.Info.Resources)
-		if err != nil {
-			return nil, fmt.Errorf("encode release resource information: %w", err)
-		}
-
-		if err := json.Unmarshal(data, &archive.Resources); err != nil {
-			return nil, fmt.Errorf("prepare release resource information: %w", err)
-		}
-	}
-
 	values := map[string]any{
 		"resources": multipartResources{RevisionResources: *revisionResourcesFromRelease(rls), Config: rls.Config},
-		"archive":   archive,
+		"archive":   rls.Chart,
 	}
 
 	groups := make(map[string][]byte, len(values))

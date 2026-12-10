@@ -66,7 +66,6 @@ func TestHistoryStatusUpdateChangesOnlyTargetStatus(t *testing.T) {
 				assert.Equal(t, rel.Manifest, data.Resources.Manifest)
 				assert.Equal(t, rel.Config, data.Config)
 				assert.Equal(t, rel.Info.Notes, data.Resources.Notes)
-				assert.Equal(t, rel.Info.Resources, data.ArchiveResources)
 			})
 		}
 	}

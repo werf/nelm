@@ -32,7 +32,6 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -378,7 +377,6 @@ func newTestLifecycleRelease(t *testing.T, multipart bool) *helmrelease.Release 
 	rel.Info.Resources = map[string][]runtime.Object{"ConfigMap": {}}
 	if multipart {
 		rel = multipartTestRelease(t, 1)
-		rel.Info.Resources = map[string][]runtime.Object{"ConfigMap": {&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap"}}}}
 	}
 
 	rel.Info.FirstDeployed = time.Date(2023, 1, 2, 3, 4, 5, 0, time.UTC)

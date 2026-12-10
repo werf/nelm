@@ -14,7 +14,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
@@ -873,15 +872,6 @@ func TestStorageMutationFidelity(t *testing.T) {
 			revs, err := s.storage.Revisions(ctx, rls.Name)
 			require.NoError(t, err)
 			assert.Len(t, revs, 1)
-		})
-		t.Run(string(kind)+"/diagnostic", func(t *testing.T) {
-			s := newTestMultipartStorage(t, kind)
-			rls := multipartTestRelease(t, 1)
-			rls.Info.Resources = map[string][]runtime.Object{"Secret": {&unstructured.Unstructured{Object: map[string]any{"data": map[string]any{"key": "synthetic-private-value"}}}}}
-			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			_, err := getTestRelease(ctx, s.storage, rls.Name, 1)
-			require.ErrorContains(t, err, "archive")
-			assert.NotContains(t, err.Error(), "synthetic-private-value")
 		})
 	}
 }
