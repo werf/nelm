@@ -1020,6 +1020,7 @@ func setupRestrictedClient(fakeClient *dynamicfake.FakeDynamicClient, allowedNam
 		if ns == "" {
 			// Cluster-scoped list
 			config.clusterScopedListAttempted = true
+			time.Sleep(restrictedClientForbiddenDelay)
 			return true, nil, apierrors.NewForbidden(
 				action.GetResource().GroupResource(),
 				"",
@@ -1027,6 +1028,7 @@ func setupRestrictedClient(fakeClient *dynamicfake.FakeDynamicClient, allowedNam
 			)
 		}
 		if !config.allowedNamespaces[ns] {
+			time.Sleep(restrictedClientForbiddenDelay)
 			return true, nil, apierrors.NewForbidden(
 				action.GetResource().GroupResource(),
 				"",
