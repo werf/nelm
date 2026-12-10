@@ -335,7 +335,7 @@ func TestMultipartRevisionStoresOnlyHelmHeadAndParts(t *testing.T) {
 	require.Len(t, revisions, 1)
 	data, err := history.LoadRevision(ctx, revisions[0], release.LoadRevisionOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, "Install complete", data.State.Description, "Nelm reads the real description")
+	assert.Equal(t, "Install complete", data.Description, "Nelm reads the real description")
 }
 
 func TestMultipartRollbackAfterOrdinaryHelmRevisionsReadsSourceGroupsOnce(t *testing.T) {

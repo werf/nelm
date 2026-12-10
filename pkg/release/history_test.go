@@ -1089,9 +1089,9 @@ func TestOrdinaryHistoryStatusUpdateUsesSuppliedOrdinaryBodyAfterObservation(t *
 			data, err := history.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true, Config: true})
 			require.NoError(t, err)
 
-			want := revisionStateFromRelease(rel)
+			want := revisionStateFromInfo(rel.Info)
 			want.Status = helmreleasecommon.StatusSuperseded
-			assert.Equal(t, want, data.State)
+			assertRevisionDataState(t, want, data)
 			assert.Equal(t, rel.Manifest, data.Resources.Manifest)
 			assert.Equal(t, rel.Config, data.Config)
 
@@ -1105,7 +1105,7 @@ func TestOrdinaryHistoryStatusUpdateUsesSuppliedOrdinaryBodyAfterObservation(t *
 			require.NoError(t, err)
 
 			want.Status = helmreleasecommon.StatusFailed
-			assert.Equal(t, want, data.State)
+			assertRevisionDataState(t, want, data)
 			assert.Equal(t, rel.Manifest, data.Resources.Manifest)
 			assert.Equal(t, rel.Config, data.Config)
 		})

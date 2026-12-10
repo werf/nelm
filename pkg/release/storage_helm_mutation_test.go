@@ -67,7 +67,7 @@ func TestUninstallingRevisionsAcceptedByHelmOperationsCheck(t *testing.T) {
 	}{
 		{name: "nelm uninstall in progress", reads: 1, setup: func(t *testing.T, s *testKubeStorage) {
 			require.NoError(t, createTestRevision(t.Context(), t, s.storage, multipartTestAccessor(t, multipartTestRelease(t, 1))))
-			state := revisionStateFromRelease(multipartTestRelease(t, 1))
+			state := revisionStateFromInfo(multipartTestRelease(t, 1).Info)
 			state.Status = helmreleasecommon.StatusUninstalling
 			require.NoError(t, updateTestRevisionState(t.Context(), t, s.storage, Revision{Name: "multipart", Namespace: testNamespace, Version: 1}, state))
 		}},

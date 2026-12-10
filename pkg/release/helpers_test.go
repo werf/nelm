@@ -351,23 +351,23 @@ func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespac
 		assert.Contains(c, current.Status.Hard, key)
 	}, 30*time.Second, 200*time.Millisecond)
 
-	err = updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), RevisionState{Status: helmreleasecommon.StatusSuperseded})
+	err = updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), revisionState{Status: helmreleasecommon.StatusSuperseded})
 	require.True(t, apierrors.IsForbidden(err), "%v", err)
 	before, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{})
 	require.NoError(t, err)
-	require.False(t, before.Multipart)
+	require.False(t, before.Revision.Multipart)
 	require.NoError(t, quotas.Delete(ctx, quota.Name, metav1.DeleteOptions{}))
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		err := updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), RevisionState{Status: helmreleasecommon.StatusSuperseded})
+		err := updateTestRevisionState(ctx, t, storage, revisionFromRelease(rel), revisionState{Status: helmreleasecommon.StatusSuperseded})
 		assert.NoError(c, err)
 	}, 15*time.Second, 200*time.Millisecond)
 
 	after, err := storage.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Config: true})
 	require.NoError(t, err)
-	require.True(t, after.Multipart)
+	require.True(t, after.Revision.Multipart)
 	require.Equal(t, rel.Config, after.Config)
-	require.Equal(t, helmreleasecommon.StatusSuperseded, after.State.Status)
-	require.Equal(t, rel.Info.Description, after.State.Description)
+	require.Equal(t, helmreleasecommon.StatusSuperseded.String(), after.Revision.Status)
+	require.Equal(t, rel.Info.Description, after.Description)
 }
 
 func newTestLifecycleRelease(t *testing.T, multipart bool) *helmrelease.Release {
@@ -655,7 +655,17 @@ func staleTestLifecycleAccessor(t *testing.T, rel *helmrelease.Release, status h
 	return stale
 }
 
-func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state RevisionState) error {
+func assertRevisionDataState(t *testing.T, want revisionState, data *RevisionData) {
+	t.Helper()
+
+	assert.Equal(t, want.Status.String(), data.Revision.Status)
+	assert.Equal(t, want.FirstDeployed, data.FirstDeployed)
+	assert.Equal(t, want.LastDeployed, data.LastDeployed)
+	assert.Equal(t, want.Deleted, data.Deleted)
+	assert.Equal(t, want.Description, data.Description)
+}
+
+func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state revisionState) error {
 	t.Helper()
 
 	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})

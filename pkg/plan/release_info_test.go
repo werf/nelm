@@ -172,22 +172,27 @@ func TestBuildReleaseInfos_FillsRevisionAndKeepsDeployedOnlySupersedes(t *testin
 	require.NotNil(t, infos[1].Release)
 }
 
-func TestBuildUninstallReleaseInfos_RejectsMissingPublishedData(t *testing.T) {
+func TestBuildUninstallReleaseInfos_RejectsMissingOrMismatchedData(t *testing.T) {
 	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 2}}
 	_, err := BuildUninstallReleaseInfos(context.Background(), revisions, nil)
 	require.Error(t, err)
-	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Revision: revisions[0]})
-	require.Error(t, err)
+
+	mismatch := revisions[0]
+	mismatch.Namespace = "other"
+	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Revision: mismatch})
+	require.ErrorContains(t, err, "identity does not match history")
 
 	missing := revisions[0]
 	missing.Version = 1
-	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Published: true, Multipart: true, Revision: missing})
+	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Revision: missing})
 	require.ErrorContains(t, err, "revision 1 is absent from history")
 }
 
 func TestBuildUninstallReleaseInfos_UsesProjectedReleaseForLastPublishedRevision(t *testing.T) {
 	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}, {Name: "myrelease", Namespace: "test-ns", Version: 3}}
-	data := &release.RevisionData{Revision: revisions[1], Multipart: true, Published: true, State: release.RevisionState{Status: helmreleasecommon.StatusDeployed}}
+	revisions[1].Multipart = true
+	revisions[1].Status = helmreleasecommon.StatusDeployed.String()
+	data := &release.RevisionData{Revision: revisions[1]}
 	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, data)
 	require.NoError(t, err)
 	require.Len(t, infos, 3)

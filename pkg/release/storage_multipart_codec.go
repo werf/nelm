@@ -39,12 +39,12 @@ const (
 
 var multipartGroups = []string{"resources", "config", "defaults", "archive"}
 
-type RevisionState struct {
-	Status        helmreleasecommon.Status `json:"status"`
-	FirstDeployed time.Time                `json:"first_deployed,omitzero"`
-	LastDeployed  time.Time                `json:"last_deployed,omitzero"`
-	Deleted       time.Time                `json:"deleted,omitzero"`
-	Description   string                   `json:"description,omitempty"`
+type revisionState struct {
+	Deleted       time.Time
+	Description   string
+	FirstDeployed time.Time
+	LastDeployed  time.Time
+	Status        helmreleasecommon.Status
 }
 
 type LoadRevisionOptions struct {
@@ -66,13 +66,14 @@ type RevisionData struct {
 	Chart            *ReleaseSummaryChart
 	Config           map[string]any
 	Defaults         map[string]any
+	Deleted          time.Time
+	Description      string
+	FirstDeployed    time.Time
 	Labels           map[string]string
+	LastDeployed     time.Time
 	Loaded           LoadRevisionOptions
-	Multipart        bool
-	Published        bool
 	Resources        *RevisionResources
 	Revision         Revision
-	State            RevisionState
 
 	ordinary *helmrelease.Release
 }
@@ -95,7 +96,7 @@ type RevisionPatchFile struct {
 type multipartState struct {
 	ChartSummary *ReleaseSummaryChart
 	Groups       map[string]multipartGroup
-	Info         RevisionState
+	Info         revisionState
 	Name         string
 	Namespace    string
 	Revision     int
@@ -103,7 +104,7 @@ type multipartState struct {
 
 func newMultipartState(rls *helmrelease.Release) *multipartState {
 	state := &multipartState{
-		Info:      revisionStateFromRelease(rls),
+		Info:      revisionStateFromInfo(rls.Info),
 		Name:      rls.Name,
 		Namespace: rls.Namespace,
 		Revision:  rls.Version,
@@ -305,10 +306,6 @@ func publishedReleaseFile(obj *storedObject, revision Revision, files []*chartco
 	return file, nil
 }
 
-func revisionStateFromRelease(rls *helmrelease.Release) RevisionState {
-	return revisionStateFromInfo(rls.Info)
-}
-
 func splitMultipartRelease(rls *helmrelease.Release) (map[string][]byte, error) {
 	resources := revisionResourcesFromRelease(rls)
 
@@ -451,7 +448,7 @@ func readMultipartReleaseFile(files []*chartcommon.File) (*multipartReleaseFile,
 	return &file, nil
 }
 
-func releaseFromRevisionState(state RevisionState) *helmrelease.Info {
+func releaseFromRevisionState(state revisionState) *helmrelease.Info {
 	return &helmrelease.Info{
 		Status:        state.Status,
 		FirstDeployed: state.FirstDeployed,
@@ -482,8 +479,8 @@ func revisionResourcesFromRelease(rls *helmrelease.Release) *RevisionResources {
 	return resources
 }
 
-func revisionStateFromInfo(info *helmrelease.Info) RevisionState {
-	return RevisionState{
+func revisionStateFromInfo(info *helmrelease.Info) revisionState {
+	return revisionState{
 		Deleted:       info.Deleted,
 		Description:   info.Description,
 		FirstDeployed: info.FirstDeployed,

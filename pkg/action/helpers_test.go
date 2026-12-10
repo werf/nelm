@@ -1138,7 +1138,7 @@ func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision release.
 		return nil, l.getErr
 	}
 
-	return &release.RevisionData{Revision: revision, Published: true, Loaded: opts, Resources: &release.RevisionResources{}, State: release.RevisionState{Status: helmreleasestatus.Status(revision.Status)}}, nil
+	return &release.RevisionData{Revision: revision, Loaded: opts, Resources: &release.RevisionResources{}}, nil
 }
 
 func (l *fakeRevisionLoader) Revisions(ctx context.Context) ([]release.Revision, error) {
@@ -1170,13 +1170,14 @@ func newTestReleaseGetData(t *testing.T, accessor helmrelease.Accessor) *release
 	require.NoError(t, err)
 
 	return &release.RevisionData{
-		Revision:  release.Revision{Name: accessor.Name(), Namespace: accessor.Namespace(), Version: accessor.Version(), Status: accessor.Status(), Annotations: accessor.Annotations()},
-		State:     release.RevisionState{Status: rls.Info.Status, LastDeployed: accessor.DeployedAt()},
-		Chart:     &release.ReleaseSummaryChart{Name: rls.Chart.Name(), Version: rls.Chart.Metadata.Version, AppVersion: rls.Chart.Metadata.AppVersion},
-		Labels:    rls.Labels,
-		Loaded:    release.LoadRevisionOptions{Resources: true, Config: true, Defaults: true},
-		Resources: &release.RevisionResources{Manifest: rls.Manifest, Hooks: rls.Hooks, UnstoredManifest: rls.UnstoredManifest, Notes: rls.Info.Notes},
-		Config:    rls.Config, Defaults: rls.Chart.Values, Published: true,
+		Revision:     release.Revision{Name: accessor.Name(), Namespace: accessor.Namespace(), Version: accessor.Version(), Status: accessor.Status(), Annotations: accessor.Annotations()},
+		LastDeployed: accessor.DeployedAt(),
+		Chart:        &release.ReleaseSummaryChart{Name: rls.Chart.Name(), Version: rls.Chart.Metadata.Version, AppVersion: rls.Chart.Metadata.AppVersion},
+		Labels:       rls.Labels,
+		Loaded:       release.LoadRevisionOptions{Resources: true, Config: true, Defaults: true},
+		Resources:    &release.RevisionResources{Manifest: rls.Manifest, Hooks: rls.Hooks, UnstoredManifest: rls.UnstoredManifest, Notes: rls.Info.Notes},
+		Config:       rls.Config,
+		Defaults:     rls.Chart.Values,
 	}
 }
 

@@ -32,7 +32,7 @@ func TestReleaseStorage_StateUpdateRefreshesKubeModifiedAt(t *testing.T) {
 				key := storageKey(rls.Name, 1)
 				rewriteTestHeadLabels(t, s, key, func(labels map[string]string) { labels[storageLabelModifiedAt] = "100" })
 
-				state := revisionStateFromRelease(rls)
+				state := revisionStateFromInfo(rls.Info)
 				state.Status = helmreleasecommon.StatusFailed
 				require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state))
 

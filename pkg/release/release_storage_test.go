@@ -806,7 +806,7 @@ func TestMultipartFormatBoundary(t *testing.T) {
 
 			ordinary, err := s.storage.LoadRevision(ctx, revisionFromRelease(rls), LoadRevisionOptions{})
 			require.NoError(t, err)
-			assert.False(t, ordinary.Multipart)
+			assert.False(t, ordinary.Revision.Multipart)
 
 			rls.Version = 2
 			rls.Config = map[string]any{"payload": base64.StdEncoding.EncodeToString(payload[:min(lower+16, len(payload))])}

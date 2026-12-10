@@ -90,15 +90,15 @@ func TestHistoryStatusUpdateDeployedTimestamps(t *testing.T) {
 					data, err := h.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{})
 					require.NoError(t, err)
 
-					want := revisionStateFromRelease(rel)
+					want := revisionStateFromInfo(rel.Info)
 
 					want.Status = helmreleasecommon.StatusSuperseded
 					if !keep {
-						assert.WithinRange(t, data.State.FirstDeployed, started, finished)
-						want.FirstDeployed, want.LastDeployed = data.State.FirstDeployed, data.State.FirstDeployed
+						assert.WithinRange(t, data.FirstDeployed, started, finished)
+						want.FirstDeployed, want.LastDeployed = data.FirstDeployed, data.FirstDeployed
 					}
 
-					assert.Equal(t, want, data.State)
+					assertRevisionDataState(t, want, data)
 				})
 			}
 		}

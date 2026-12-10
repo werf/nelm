@@ -25,6 +25,35 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
+func TestFullRevisionAccessorRequiresIdentityAndLoadedGroups(t *testing.T) {
+	revision := Revision{Name: "app", Namespace: testNamespace, Version: 1, Status: "deployed"}
+	all := LoadRevisionOptions{Archive: true, Config: true, Defaults: true, Resources: true}
+
+	acc, err := FullRevisionAccessor(t.Context(), &RevisionData{Revision: revision, Loaded: all})
+	require.NoError(t, err)
+	assert.Equal(t, revision.Status, acc.Status())
+
+	for _, invalid := range []Revision{
+		{Namespace: testNamespace, Version: 1},
+		{Name: "app", Version: 1},
+		{Name: "app", Namespace: testNamespace},
+		{Name: "app", Namespace: testNamespace, Version: -1},
+	} {
+		_, err := FullRevisionAccessor(t.Context(), &RevisionData{Revision: invalid, Loaded: all})
+		require.Error(t, err)
+	}
+
+	for _, incomplete := range []LoadRevisionOptions{
+		{Config: true, Defaults: true, Resources: true},
+		{Archive: true, Defaults: true, Resources: true},
+		{Archive: true, Config: true, Resources: true},
+		{Archive: true, Config: true, Defaults: true},
+	} {
+		_, err := FullRevisionAccessor(t.Context(), &RevisionData{Revision: revision, Loaded: incomplete})
+		require.Error(t, err)
+	}
+}
+
 func TestLoadLatestRevisionReadsOnlySelectedHead(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -495,7 +524,7 @@ func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T
 			data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 			require.True(t, found)
-			assert.False(t, data.Multipart)
+			assert.False(t, data.Revision.Multipart)
 		})
 	}
 }
@@ -519,7 +548,7 @@ func TestMultipartReadsReturnIndependentFreshData(t *testing.T) {
 			require.NoError(t, err)
 
 			first.Resources.Manifest = "caller change"
-			state := revisionStateFromRelease(rel)
+			state := revisionStateFromInfo(rel.Info)
 			state.Status = helmreleasecommon.StatusSuperseded
 			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, revision, state))
 			s.client.ClearActions()
@@ -580,7 +609,7 @@ func TestMultipartReadObservesHeadChange(t *testing.T) {
 			for range 2 {
 				got, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
 				require.NoError(t, err)
-				assert.Equal(t, state.Info.Description, got.State.Description)
+				assert.Equal(t, state.Info.Description, got.Description)
 			}
 
 			headReads := 0
@@ -600,7 +629,7 @@ func TestMultipartReadObservesHeadChange(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, withResources.Resources)
 			assert.Equal(t, rel.Manifest, withResources.Resources.Manifest)
-			assert.Equal(t, state.Info.Description, withResources.State.Description)
+			assert.Equal(t, state.Info.Description, withResources.Description)
 		})
 	}
 }

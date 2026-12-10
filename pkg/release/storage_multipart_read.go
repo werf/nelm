@@ -15,6 +15,7 @@ import (
 
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
+	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
@@ -108,12 +109,13 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 			Status:      state.Info.Status.String(),
 			Annotations: maps.Clone(obj.Annotations),
 		},
-		State:     state.Info,
-		Chart:     copyMultipartChartSummary(state.ChartSummary),
-		Labels:    multipartUserLabels(obj.Labels),
-		Loaded:    opts,
-		Multipart: true,
-		Published: true,
+		FirstDeployed: state.Info.FirstDeployed,
+		LastDeployed:  state.Info.LastDeployed,
+		Deleted:       state.Info.Deleted,
+		Description:   state.Info.Description,
+		Chart:         copyMultipartChartSummary(state.ChartSummary),
+		Labels:        multipartUserLabels(obj.Labels),
+		Loaded:        opts,
 	}
 	for _, name := range multipartGroups {
 		wanted := map[string]bool{
@@ -318,10 +320,12 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 
 	data := &RevisionData{
 		Revision:         revisionFromRelease(rls),
-		State:            revisionStateFromInfo(rls.Info),
+		FirstDeployed:    rls.Info.FirstDeployed,
+		LastDeployed:     rls.Info.LastDeployed,
+		Deleted:          rls.Info.Deleted,
+		Description:      rls.Info.Description,
 		Labels:           maps.Clone(rls.Labels),
 		Loaded:           LoadRevisionOptions{Archive: true, Config: true, Defaults: true, Resources: true},
-		Published:        true,
 		Resources:        revisionResourcesFromRelease(rls),
 		Config:           rls.Config,
 		ArchiveResources: rls.Info.Resources,
@@ -355,8 +359,12 @@ func (o LoadRevisionOptions) selected(version int, status string) LoadRevisionOp
 }
 
 func FullRevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
-	if !data.Published || !data.Loaded.Resources || !data.Loaded.Config || !data.Loaded.Defaults || !data.Loaded.Archive {
-		return nil, errors.New("a full published revision is required")
+	if data.Revision.Name == "" || data.Revision.Namespace == "" || data.Revision.Version <= 0 {
+		return nil, errors.New("release name, namespace and a positive revision are required")
+	}
+
+	if !data.Loaded.Resources || !data.Loaded.Config || !data.Loaded.Defaults || !data.Loaded.Archive {
+		return nil, errors.New("all revision groups must be loaded")
 	}
 
 	return RevisionAccessor(ctx, data)
@@ -453,8 +461,15 @@ func revisionDataRelease(data *RevisionData) *helmrelease.Release {
 		return data.ordinary
 	}
 
-	info := releaseFromRevisionState(data.State)
-	info.Annotations, info.Resources = maps.Clone(data.Revision.Annotations), data.ArchiveResources
+	info := &helmrelease.Info{
+		Status:        helmreleasecommon.Status(data.Revision.Status),
+		FirstDeployed: data.FirstDeployed,
+		LastDeployed:  data.LastDeployed,
+		Deleted:       data.Deleted,
+		Description:   data.Description,
+		Annotations:   maps.Clone(data.Revision.Annotations),
+		Resources:     data.ArchiveResources,
+	}
 
 	rls := &helmrelease.Release{
 		Name:      data.Revision.Name,
@@ -465,7 +480,11 @@ func revisionDataRelease(data *RevisionData) *helmrelease.Release {
 		Config:    data.Config,
 	}
 	if data.Resources != nil {
-		rls.Manifest, rls.Hooks, rls.UnstoredManifest, rls.ApplyMethod, info.Notes = data.Resources.Manifest, data.Resources.Hooks, data.Resources.UnstoredManifest, data.Resources.ApplyMethod, data.Resources.Notes
+		rls.Manifest = data.Resources.Manifest
+		rls.Hooks = data.Resources.Hooks
+		rls.UnstoredManifest = data.Resources.UnstoredManifest
+		rls.ApplyMethod = data.Resources.ApplyMethod
+		info.Notes = data.Resources.Notes
 	}
 
 	if data.Archive != nil {

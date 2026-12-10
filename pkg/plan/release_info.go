@@ -103,8 +103,8 @@ func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Revisio
 		return nil, nil
 	}
 
-	if data == nil || !data.Published {
-		return nil, fmt.Errorf("published uninstall data is required")
+	if data == nil {
+		return nil, fmt.Errorf("uninstall revision data is required")
 	}
 
 	lastRel, err := release.RevisionAccessor(ctx, data)

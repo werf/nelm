@@ -229,7 +229,7 @@ func TestMultipartLargeDescriptionStaysInHead(t *testing.T) {
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 			data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{})
 			require.NoError(t, err)
-			assert.Equal(t, rls.Info.Description, data.State.Description)
+			assert.Equal(t, rls.Info.Description, data.Description)
 			head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 			require.NoError(t, err)
 			stub, err := decodeStoredObject(head)
