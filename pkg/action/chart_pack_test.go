@@ -36,6 +36,7 @@ import (
 	v2util "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2/util"
 	"github.com/werf/nelm/v2/pkg/helm/pkg/provenance"
 	repo "github.com/werf/nelm/v2/pkg/helm/pkg/repo/v1"
+	"github.com/werf/nelm/v2/pkg/resource/spec"
 	"github.com/werf/nelm/v2/pkg/werfdata"
 )
 
@@ -572,6 +573,139 @@ appVersion: "1.2"
 			},
 		},
 		{
+			name: "extra values baked into values.yaml keeping its comments",
+			chart: map[string]string{
+				"Chart.yaml":             chartPackTestChartYAML,
+				"values.yaml":            "# Defaults.\nreplicas: 1 # count\n\nglobal:\n  # Shared.\n  domain: example.com\nwerf:\n  env: dev # env\n",
+				"charts/sub/Chart.yaml":  "apiVersion: v2\nname: sub\nversion: 1.0.0\n",
+				"charts/sub/values.yaml": "sub: 1\n",
+			},
+			steps: []chartPackTestStep{{
+				inputs: map[string]string{"values1.yaml": "replicas: 2\n"},
+				opts: ChartPackOptions{
+					BakeExtraValues: true,
+					ValuesOptions:   common.ValuesOptions{ValuesFiles: []string{"values1.yaml"}},
+					ExtraValues: map[string]any{
+						"global": map[string]any{"werf": map[string]any{"repo": "registry/app"}},
+						"werf":   map[string]any{"env": "production", "image": map[string]any{"app": "registry/app:tag"}},
+					},
+				},
+			}},
+			expectedData: &werfdata.Data{
+				Files: map[string][]byte{},
+				Metadata: werfdata.Metadata{
+					APIVersion: werfdata.APIVersionV2,
+					Values:     werfdata.ValuesMetadata{Values: true, ExtraValues: true},
+				},
+				Values: map[string]any{"replicas": float64(2)},
+				ExtraValues: map[string]any{
+					"global": map[string]any{"werf": map[string]any{"repo": "registry/app"}},
+					"werf":   map[string]any{"env": "production", "image": map[string]any{"app": "registry/app:tag"}},
+				},
+			},
+			expectedFiles: []string{
+				"mychart/values.yaml:# Defaults.\nreplicas: 1 # count\n\nglobal:\n  # Shared.\n  domain: example.com\n  werf:\n    repo: registry/app\nwerf:\n  env: production # env\n  image:\n    app: registry/app:tag\n",
+				"mychart/charts/sub/values.yaml:sub: 1\n",
+			},
+		},
+		{
+			name:  "extra values baked into a new values.yaml",
+			chart: map[string]string{"Chart.yaml": chartPackTestChartYAML},
+			steps: []chartPackTestStep{{opts: ChartPackOptions{
+				BakeExtraValues: true,
+				ExtraValues:     map[string]any{"werf": map[string]any{"env": "production"}},
+			}}},
+			expectedData: &werfdata.Data{
+				Files: map[string][]byte{},
+				Metadata: werfdata.Metadata{
+					APIVersion: werfdata.APIVersionV2,
+					Values:     werfdata.ValuesMetadata{ExtraValues: true},
+				},
+				ExtraValues: map[string]any{"werf": map[string]any{"env": "production"}},
+			},
+			expectedFiles: []string{"mychart/values.yaml:werf:\n  env: production\n"},
+		},
+		{
+			name:  "extra values not baked without the option",
+			chart: map[string]string{"Chart.yaml": chartPackTestChartYAML, "values.yaml": "werf:\n  env: dev\n"},
+			steps: []chartPackTestStep{{opts: ChartPackOptions{
+				ExtraValues: map[string]any{"werf": map[string]any{"env": "production"}},
+			}}},
+			expectedData: &werfdata.Data{
+				Files: map[string][]byte{},
+				Metadata: werfdata.Metadata{
+					APIVersion: werfdata.APIVersionV2,
+					Values:     werfdata.ValuesMetadata{ExtraValues: true},
+				},
+				ExtraValues: map[string]any{"werf": map[string]any{"env": "production"}},
+			},
+			expectedFiles: []string{"mychart/values.yaml:werf:\n  env: dev\n"},
+		},
+		{
+			name:  "nothing baked without extra values",
+			chart: map[string]string{"Chart.yaml": chartPackTestChartYAML, "values.yaml": "# Defaults.\nwerf: {env: dev}\n"},
+			steps: []chartPackTestStep{
+				{opts: ChartPackOptions{ExtraValues: map[string]any{"werf": "old"}}},
+				{opts: ChartPackOptions{BakeExtraValues: true, ResetValues: true}},
+			},
+			expectedData: &werfdata.Data{
+				Files:    map[string][]byte{},
+				Metadata: werfdata.Metadata{APIVersion: werfdata.APIVersionV2},
+			},
+			expectedFiles: []string{"mychart/values.yaml:# Defaults.\nwerf: {env: dev}\n"},
+		},
+		{
+			name:  "stored extra values baked on repack",
+			chart: map[string]string{"Chart.yaml": chartPackTestChartYAML},
+			steps: []chartPackTestStep{
+				{opts: ChartPackOptions{ExtraValues: map[string]any{"werf": map[string]any{"env": "production"}}}},
+				{opts: ChartPackOptions{BakeExtraValues: true}},
+			},
+			expectedData: &werfdata.Data{
+				Files: map[string][]byte{},
+				Metadata: werfdata.Metadata{
+					APIVersion: werfdata.APIVersionV2,
+					Values:     werfdata.ValuesMetadata{ExtraValues: true},
+				},
+				ExtraValues: map[string]any{"werf": map[string]any{"env": "production"}},
+			},
+			expectedFiles: []string{"mychart/values.yaml:werf:\n  env: production\n"},
+		},
+		{
+			name:  "replaced extra values baked on repack",
+			chart: map[string]string{"Chart.yaml": chartPackTestChartYAML, "values.yaml": "werf:\n  env: dev\n"},
+			steps: []chartPackTestStep{
+				{opts: ChartPackOptions{ExtraValues: map[string]any{"werf": map[string]any{"env": "staging"}}}},
+				{opts: ChartPackOptions{BakeExtraValues: true, ExtraValues: map[string]any{"werf": map[string]any{"env": "production"}}}},
+			},
+			expectedData: &werfdata.Data{
+				Files: map[string][]byte{},
+				Metadata: werfdata.Metadata{
+					APIVersion: werfdata.APIVersionV2,
+					Values:     werfdata.ValuesMetadata{ExtraValues: true},
+				},
+				ExtraValues: map[string]any{"werf": map[string]any{"env": "production"}},
+			},
+			expectedFiles: []string{"mychart/values.yaml:werf:\n  env: production\n"},
+		},
+		{
+			name:  "extra values baked into values.yaml of a v3 chart",
+			chart: map[string]string{"Chart.yaml": "apiVersion: v3\nname: mychart\nversion: 1.0.0\n", "values.yaml": "# Defaults.\nreplicas: 1\n"},
+			steps: []chartPackTestStep{{opts: ChartPackOptions{
+				BakeExtraValues: true,
+				ExtraValues:     map[string]any{"werf": map[string]any{"env": "production"}},
+			}}},
+			expectedData: &werfdata.Data{
+				Files: map[string][]byte{},
+				Metadata: werfdata.Metadata{
+					APIVersion: werfdata.APIVersionV2,
+					Values:     werfdata.ValuesMetadata{ExtraValues: true},
+				},
+				ExtraValues: map[string]any{"werf": map[string]any{"env": "production"}},
+			},
+			expectedFiles: []string{"mychart/values.yaml:# Defaults.\nreplicas: 1\nwerf:\n  env: production\n"},
+		},
+		{
 			name:  "v3 chart",
 			chart: map[string]string{"Chart.yaml": "apiVersion: v3\nname: mychart\nversion: 1.0.0\n"},
 			steps: []chartPackTestStep{{
@@ -669,6 +803,62 @@ appVersion: "1.2"
 			}
 		})
 	}
+}
+
+func TestChartPack_BakedExtraValuesRenderLikeNotBaked(t *testing.T) {
+	chartDir := t.TempDir()
+	writeChartPackTestFiles(t, chartDir, map[string]string{
+		"Chart.yaml":                   "apiVersion: v2\nname: mychart\nversion: 1.0.0\n",
+		"values.yaml":                  "werf:\n  env: dev\n  image:\n    app: default\nreplicas: 1\n",
+		"templates/cm.yaml":            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: root\ndata:\n  env: {{ .Values.werf.env }}\n  image: {{ .Values.werf.image.app }}\n  replicas: {{ .Values.replicas | quote }}\n",
+		"charts/sub/Chart.yaml":        "apiVersion: v2\nname: sub\nversion: 1.0.0\n",
+		"charts/sub/templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: sub\ndata:\n  repo: {{ .Values.global.werf.repo }}\n",
+	})
+
+	extraValues := map[string]any{
+		"global": map[string]any{"werf": map[string]any{"repo": "registry/app"}},
+		"werf":   map[string]any{"env": "production", "image": map[string]any{"app": "registry/app:tag"}},
+	}
+
+	render := func(t *testing.T, chartPath string) []map[string]any {
+		t.Helper()
+
+		rendered, err := ChartRender(newChartRenderInstallContext(t), ChartRenderOptions{
+			Chart:         chartPath,
+			OutputNoPrint: true,
+			TempDirPath:   t.TempDir(),
+		})
+		require.NoError(t, err)
+
+		return lo.Map(rendered.Resources, func(resource *spec.ResourceSpec, _ int) map[string]any {
+			return resource.Unstruct.Object
+		})
+	}
+
+	notBaked, err := ChartPack(newChartPackTestContext(), chartDir, ChartPackOptions{Destination: t.TempDir(), ExtraValues: extraValues})
+	require.NoError(t, err)
+
+	baked, err := ChartPack(newChartPackTestContext(), chartDir, ChartPackOptions{BakeExtraValues: true, Destination: t.TempDir(), ExtraValues: extraValues})
+	require.NoError(t, err)
+
+	expected := render(t, notBaked.ArchivePath)
+	require.Len(t, expected, 2)
+	assert.ElementsMatch(t, []any{
+		map[string]any{"env": "production", "image": "registry/app:tag", "replicas": "1"},
+		map[string]any{"repo": "registry/app"},
+	}, lo.Map(expected, func(object map[string]any, _ int) any { return object["data"] }))
+
+	assert.Equal(t, expected, render(t, baked.ArchivePath))
+
+	bakedWithoutWerfDataDir := t.TempDir()
+	require.NoError(t, v2util.ExpandFile(bakedWithoutWerfDataDir, baked.ArchivePath))
+	require.NoError(t, os.RemoveAll(filepath.Join(bakedWithoutWerfDataDir, "mychart", werfdata.DirName)))
+
+	assert.Equal(t, expected, render(t, filepath.Join(bakedWithoutWerfDataDir, "mychart")))
+
+	sourceValues, err := os.ReadFile(filepath.Join(chartDir, "values.yaml"))
+	require.NoError(t, err)
+	assert.Equal(t, "werf:\n  env: dev\n  image:\n    app: default\nreplicas: 1\n", string(sourceValues))
 }
 
 func TestChartPack_BuildsTypeScriptBundle(t *testing.T) {

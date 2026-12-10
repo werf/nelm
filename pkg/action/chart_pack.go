@@ -67,6 +67,13 @@ type ChartPackOptions struct {
 
 	// AppVersion overrides appVersion in Chart.yaml.
 	AppVersion string
+	// BakeExtraValues, when true, also merges the extra values stored in .werf-data over
+	// values.yaml of the root chart in the archive, for tools that don't read .werf-data, like
+	// Helm. Maps are merged recursively, other values replaced. The comments and formatting of
+	// values.yaml are kept unless it can't be edited in place. Unlike the extra values in
+	// .werf-data, the baked ones are validated against the values schemas of the chart and its
+	// dependencies. Values baked by a previous pack stay in values.yaml, even with ResetValues.
+	BakeExtraValues bool
 	// ChartRepoSkipUpdate, when true, skips updating the chart repositories index before
 	// downloading dependencies.
 	ChartRepoSkipUpdate bool
@@ -256,6 +263,12 @@ func ChartPack(ctx context.Context, chartPath string, opts ChartPackOptions) (*C
 	werfDataFiles, err := werfData.ChartFiles()
 	if err != nil {
 		return nil, fmt.Errorf("build %s files: %w", werfdata.DirName, err)
+	}
+
+	if opts.BakeExtraValues && len(werfData.ExtraValues) > 0 {
+		if err := bakeChartPackExtraValues(ctx, chartAccessor, werfData.ExtraValues); err != nil {
+			return nil, fmt.Errorf("bake extra values into values.yaml: %w", err)
+		}
 	}
 
 	if len(chartAccessor.WerfDataFiles()) == 0 {
@@ -755,6 +768,30 @@ func applyChartPackOptionsDefaults(opts ChartPackOptions) (ChartPackOptions, err
 	}
 
 	return opts, nil
+}
+
+// bakeChartPackExtraValues merges the extra values over values.yaml of the root chart, creating
+// it if the chart has none.
+func bakeChartPackExtraValues(ctx context.Context, chartAccessor helmchart.Accessor, extraValues map[string]any) error {
+	rawValues := chartCopyRawValues(chartAccessor)
+
+	var valuesData []byte
+	if rawValues != nil {
+		valuesData = rawValues.Data
+	}
+
+	valuesYAML, err := chart.MergeValuesYAML(ctx, valuesData, extraValues)
+	if err != nil {
+		return fmt.Errorf("merge values: %w", err)
+	}
+
+	if rawValues != nil {
+		rawValues.Data = valuesYAML
+	} else {
+		addChartRawFile(chartAccessor.Charter(), &chartcommon.File{Name: v2util.ValuesfileName, Data: valuesYAML})
+	}
+
+	return nil
 }
 
 func chartAnnotations(loadedChart helmchart.Charter) map[string]string {
