@@ -1094,20 +1094,6 @@ func TestOrdinaryHistoryStatusUpdateUsesSuppliedOrdinaryBodyAfterObservation(t *
 			assertRevisionDataState(t, want, data)
 			assert.Equal(t, rel.Manifest, data.Resources.Manifest)
 			assert.Equal(t, rel.Config, data.Config)
-
-			s.client.ClearActions()
-
-			stale := staleTestLifecycleAccessor(t, rel, helmreleasecommon.StatusFailed)
-			require.NoError(t, history.UpdateReleaseState(ctx, stale, UpdateReleaseStateOptions{UseStoredPayload: true, KeepDeployedTimestamps: true}))
-			assert.Equal(t, []string{storageKey(rel.Name, rel.Version)}, testGetNames(s.client.Actions()))
-
-			data, err = history.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{Resources: true})
-			require.NoError(t, err)
-
-			want.Status = helmreleasecommon.StatusFailed
-			assertRevisionDataState(t, want, data)
-			assert.Equal(t, rel.Manifest, data.Resources.Manifest)
-			assert.Equal(t, rel.Config, data.Config)
 		})
 	}
 }

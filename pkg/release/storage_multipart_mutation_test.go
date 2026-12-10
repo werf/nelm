@@ -352,7 +352,7 @@ func TestMultipartOriginAnnotationAloneDoesNotAuthorizeOverwrite(t *testing.T) {
 	require.NoError(t, s.backend.update(ctx, replacement))
 	s.client.ClearActions()
 
-	err = updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, revisionStateFromInfo(rls.Info))
+	err = updateTestReleaseStatus(ctx, t, s.storage, multipartTestAccessor(t, rls))
 	require.ErrorIs(t, err, ErrReleaseUndecodable)
 	assert.Zero(t, countActions(s.client.Actions(), "update"))
 
@@ -528,7 +528,7 @@ func TestMultipartUnpublishedAttemptRejectsUpdates(t *testing.T) {
 	s.client.ClearActions()
 
 	require.ErrorIs(t, s.storage.UpdateLabels(ctx, rls.Name, 1, map[string]string{"user": "new"}), ErrReleaseNotFound)
-	require.ErrorIs(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, revisionState{Status: helmreleasecommon.StatusFailed}), ErrReleaseNotFound)
+	require.ErrorIs(t, updateTestReleaseStatus(ctx, t, s.storage, newTestReleaseAccessor(t, rls.Name, 1, helmreleasecommon.StatusFailed)), ErrReleaseNotFound)
 
 	assert.Zero(t, countActions(s.metadataClient.Actions(), "patch"))
 
@@ -741,10 +741,9 @@ func TestRevisionMetadataRejectsNamespaceMismatch(t *testing.T) {
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	s.client.ClearActions()
 
-	revision := Revision{Name: rls.Name, Namespace: "another-namespace", Version: 1}
-	state := revisionStateFromInfo(rls.Info)
-	state.Status = helmreleasecommon.StatusFailed
-	require.Error(t, updateTestRevisionState(ctx, t, s.storage, revision, state))
+	rls.Namespace = "another-namespace"
+	rls.Info.Status = helmreleasecommon.StatusFailed
+	require.Error(t, updateTestReleaseStatus(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 	assert.Empty(t, s.client.Actions())
 }
 
@@ -835,7 +834,9 @@ func TestStorageMutationFidelity(t *testing.T) {
 			require.NoError(t, s.backend.create(ctx, obj))
 			s.client.ClearActions()
 
-			err := updateTestRevisionState(ctx, t, s.storage, revisionFromRelease(rls), revisionState{Status: helmreleasecommon.StatusFailed})
+			history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{})
+			require.NoError(t, err)
+			err = s.backend.promoteOrdinaryRevision(ctx, obj, &history.snapshot)
 			require.ErrorContains(t, err, "without losing stored fields")
 			assert.Zero(t, countActions(s.client.Actions(), "create"))
 			assert.Zero(t, countActions(s.client.Actions(), "update"))

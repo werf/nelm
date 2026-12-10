@@ -724,11 +724,11 @@ func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, head *
 		obj *storedObject
 		err error
 	)
-	if opts.UseStoredPayload || !kubernetes {
-		obj, err = s.storedOrdinaryHeadWithStatus(ctx, head, rel, opts.KeepDeployedTimestamps)
-	} else {
+	if kubernetes {
 		obj = revisionHeadWithStatus(head, rel.Status())
 		obj.Body, err = encodeOrdinaryHead(obj, rel)
+	} else {
+		obj, err = s.storedOrdinaryHeadWithStatus(ctx, head, rel, opts.KeepDeployedTimestamps)
 	}
 
 	if err != nil {

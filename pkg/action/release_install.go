@@ -40,8 +40,6 @@ import (
 
 const DefaultReleaseInstallLogLevel = log.InfoLevel
 
-var _ release.Historier = (*savedPlanHistory)(nil)
-
 type ReleaseInstallOptions struct {
 	common.ChartRepoConnectionOptions
 	common.KubeConnectionOptions
@@ -165,42 +163,6 @@ type ReleaseInstallOptions struct {
 	// is canceled or times out, the failure plan and auto-rollback get the same duration again.
 	// If 0, no timeout is applied and the operation runs until completion or error.
 	Timeout time.Duration
-}
-
-// savedPlanHistory replaces the copies of the predecessors in a saved plan, possibly stale, with
-// the ones read in this run. Storage reads the stored body of any other revision itself.
-type savedPlanHistory struct {
-	release.Historier
-
-	liveReleases []helmrel.Accessor
-}
-
-func (h *savedPlanHistory) UpdateReleaseState(ctx context.Context, rel helmrel.Accessor, opts release.UpdateReleaseStateOptions) error {
-	status, err := release.ReleaseStatus(ctx, rel)
-	if err != nil {
-		return fmt.Errorf("get target release status: %w", err)
-	}
-
-	live, found := lo.Find(h.liveReleases, func(live helmrel.Accessor) bool {
-		return live != nil && live.Name() == rel.Name() && live.Namespace() == rel.Namespace() && live.Version() == rel.Version()
-	})
-	if found {
-		copied, err := live.Copy()
-		if err != nil {
-			return fmt.Errorf("copy release: %w", err)
-		}
-
-		copied.SetStatus(status)
-		rel = copied
-	} else {
-		opts.UseStoredPayload = true
-	}
-
-	if err := h.Historier.UpdateReleaseState(ctx, rel, opts); err != nil {
-		return fmt.Errorf("update release state: %w", err)
-	}
-
-	return nil
 }
 
 type runRollbackPlanOptions struct {
@@ -862,19 +824,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 	log.Default.Debug(ctx, "Execute release install plan")
 
-	var executionHistory release.Historier = history
-	if usePlan {
-		live := []helmrel.Accessor{prevRelease, prevDeployedRelease}
-		for _, op := range installPlan.Operations() {
-			if create, ok := op.Config.(*plan.OperationConfigCreateRelease); ok && create.Release != nil {
-				live = append(live, create.Release.Accessor)
-			}
-		}
-
-		executionHistory = &savedPlanHistory{Historier: history, liveReleases: live}
-	}
-
-	executePlanErr := plan.ExecutePlan(ctx, releaseNamespace, installPlan, taskStore, logStore, informerFactory, executionHistory, clientFactory, plan.ExecutePlanOptions{
+	executePlanErr := plan.ExecutePlan(ctx, releaseNamespace, installPlan, taskStore, logStore, informerFactory, history, clientFactory, plan.ExecutePlanOptions{
 		LegacyProgressReporter:   reporter,
 		TrackingOptions:          opts.TrackingOptions,
 		NetworkParallelism:       opts.NetworkParallelism,
@@ -904,7 +854,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		failureCtx, failureCtxCancelFn := newFailureContext(trackingCtx, opts.Timeout)
 		defer failureCtxCancelFn()
 
-		runFailurePlanResult, nonCritErrs, critErrs := runFailurePlan(failureCtx, releaseNamespace, installPlan, instResInfos, relInfos, taskStore, logStore, informerFactory, executionHistory, clientFactory, runFailureInstallPlanOptions{
+		runFailurePlanResult, nonCritErrs, critErrs := runFailurePlan(failureCtx, releaseNamespace, installPlan, instResInfos, relInfos, taskStore, logStore, informerFactory, history, clientFactory, runFailureInstallPlanOptions{
 			LegacyProgressReporter: reporter,
 			TrackingOptions:        opts.TrackingOptions,
 			NetworkParallelism:     opts.NetworkParallelism,

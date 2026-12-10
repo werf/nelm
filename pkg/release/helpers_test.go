@@ -634,27 +634,6 @@ func rewriteTestHeadBody(t *testing.T, s *testKubeStorage, name string, rewrite 
 	require.NoError(t, s.backend.update(t.Context(), head))
 }
 
-// staleTestLifecycleAccessor returns a full copy of the release with the target status and with
-// payload, description and dates that differ from the stored ones.
-func staleTestLifecycleAccessor(t *testing.T, rel *helmrelease.Release, status helmreleasecommon.Status) helmrel.Accessor {
-	t.Helper()
-
-	stale, err := multipartTestAccessor(t, rel).Copy()
-	require.NoError(t, err)
-
-	staleRelease := stale.Releaser().(*helmrelease.Release)
-	staleRelease.Manifest = "stale manifest"
-	staleRelease.Config = map[string]any{"stale": true}
-	staleRelease.Info.Description = "stale description"
-	staleRelease.Info.FirstDeployed = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	staleRelease.Info.LastDeployed = time.Date(2020, 1, 2, 0, 0, 0, 0, time.UTC)
-	staleRelease.Info.Deleted = time.Time{}
-
-	stale.SetStatus(status)
-
-	return stale
-}
-
 func assertRevisionDataState(t *testing.T, want revisionState, data *RevisionData) {
 	t.Helper()
 
@@ -671,8 +650,16 @@ func updateTestRevisionState(ctx context.Context, t *testing.T, storage *Release
 	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
-	rel := multipartTestAccessor(t, &helmrelease.Release{Name: revision.Name, Namespace: revision.Namespace, Version: revision.Version, Info: releaseFromRevisionState(state)})
-	if err := history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true, UseStoredPayload: true}); err != nil {
+	data, err := history.LoadRevision(ctx, revision, LoadRevisionOptions{})
+	if err != nil {
+		return fmt.Errorf("load test revision: %w", err)
+	}
+
+	rel, err := RevisionAccessor(ctx, data)
+	require.NoError(t, err)
+	rel.SetStatus(state.Status)
+
+	if err := history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}); err != nil {
 		return fmt.Errorf("update test revision: %w", err)
 	}
 

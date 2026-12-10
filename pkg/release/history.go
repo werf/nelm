@@ -23,8 +23,6 @@ type Historier interface {
 type UpdateReleaseStateOptions struct {
 	// KeepDeployedTimestamps leaves the stored first and last deployment times unchanged.
 	KeepDeployedTimestamps bool
-	// UseStoredPayload reads the ordinary release body when the accessor came from a saved plan.
-	UseStoredPayload bool
 }
 
 type History struct {
