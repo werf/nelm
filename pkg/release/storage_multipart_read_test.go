@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -355,6 +357,31 @@ func TestMultipartRequestedGroupsCheckIntegrityWithoutLoadingOthers(t *testing.T
 				assert.Equal(t, rls.Manifest, data.Resources.Manifest)
 			})
 		}
+	}
+}
+
+func TestMultipartRevisionLabelsMatchOrdinary(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+
+			labels := map[string][]string{}
+			for name, rls := range map[string]*helmrelease.Release{
+				"ordinary":  newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed),
+				"multipart": multipartTestRelease(t, 1),
+			} {
+				rls.Labels = map[string]string{"user": "label"}
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+
+				data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{})
+				require.NoError(t, err)
+				assert.Equal(t, rls.Name, data.Labels[storageLabelName])
+				labels[name] = slices.Sorted(maps.Keys(data.Labels))
+			}
+
+			assert.Equal(t, labels["ordinary"], labels["multipart"])
+		})
 	}
 }
 

@@ -109,9 +109,13 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 		Deleted:       state.Info.Deleted,
 		Description:   state.Info.Description,
 		Chart:         copyMultipartChartSummary(state.ChartSummary),
-		Labels:        multipartUserLabels(obj.Labels),
+		Labels:        maps.Clone(obj.Labels),
 		Loaded:        opts,
 	}
+	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartPlaceholderLabel} {
+		delete(data.Labels, key)
+	}
+
 	if opts.Resources {
 		var resources multipartResources
 		if err := b.loadMultipartGroup(ctx, obj, state, "resources", &resources); err != nil {
