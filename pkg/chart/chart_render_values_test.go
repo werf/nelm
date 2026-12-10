@@ -4,7 +4,87 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestRenderChart_NestedSubchartSecretValues(t *testing.T) {
+	tests := []struct {
+		name       string
+		apiVersion string
+		// declared tells whether root, a and b declare their dependencies in Chart.yaml.
+		declared []bool
+	}{
+		{name: "v2 declared", apiVersion: "v2", declared: []bool{true, true, true}},
+		{name: "v2 undeclared", apiVersion: "v2", declared: []bool{false, false, false}},
+		{name: "v2 declared then undeclared", apiVersion: "v2", declared: []bool{true, false, false}},
+		{name: "v2 undeclared then declared", apiVersion: "v2", declared: []bool{false, true, true}},
+		{name: "v3 declared", apiVersion: "v3", declared: []bool{true, true, true}},
+		{name: "v3 undeclared", apiVersion: "v3", declared: []bool{false, false, false}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := map[string]string{
+				"templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: root\n",
+			}
+
+			addChart := func(dir, name string, deps []string, declared bool) {
+				files[dir+"Chart.yaml"] = "apiVersion: " + tt.apiVersion + "\nname: " + name + "\nversion: 1.0.0\n"
+				files[dir+"values.yaml"] = "k: " + name + "-values\nv: " + name + "-values\npk: " + name + "-values\n"
+				files[dir+"secret-values.yaml"] = "k: " + name + "-secret\ns: " + name + "-secret\npk: " + name + "-secret\n"
+
+				if declared {
+					files[dir+"Chart.yaml"] += "dependencies:\n"
+				}
+
+				for _, dep := range deps {
+					if declared {
+						files[dir+"Chart.yaml"] += "  - name: " + dep + "\n    version: 1.0.0\n"
+					}
+
+					files[dir+"values.yaml"] += dep + ":\n  pk: " + name + "-values\n"
+				}
+			}
+
+			addChart("", "root", []string{"a", "x"}, tt.declared[0])
+			addChart("charts/x/", "x", nil, false)
+			addChart("charts/a/", "a", []string{"b"}, tt.declared[1])
+			addChart("charts/a/charts/b/", "b", []string{"c"}, tt.declared[2])
+			addChart("charts/a/charts/b/charts/c/", "c", nil, false)
+
+			result, err := renderWerfDataTestChart(t, writeWerfDataTestChart(t, files), RenderChartOptions{})
+			require.NoError(t, err)
+
+			vals := renderedChartValues(t, result)
+			assert.Equal(t, "root-secret", valueAtPath(t, vals, "k"))
+
+			subcharts := []struct{ path, name, parent string }{
+				{path: "a", name: "a", parent: "root"},
+				{path: "x", name: "x", parent: "root"},
+				{path: "a.b", name: "b", parent: "a"},
+				{path: "a.b.c", name: "c", parent: "b"},
+			}
+
+			for _, sub := range subcharts {
+				assert.Equal(t, sub.name+"-values", valueAtPath(t, vals, sub.path+".v"), sub.path)
+				assert.Equal(t, sub.name+"-secret", valueAtPath(t, vals, sub.path+".s"), sub.path)
+				assert.Equal(t, sub.name+"-secret", valueAtPath(t, vals, sub.path+".k"), "%s: secret-values.yaml of the subchart overrides its values.yaml", sub.path)
+				assert.Equal(t, sub.parent+"-values", valueAtPath(t, vals, sub.path+".pk"), "%s: values.yaml of the parent overrides secret-values.yaml of the subchart", sub.path)
+			}
+
+			opts := RenderChartOptions{}
+			opts.HelmOptions.ChartLoadOpts.DefaultSecretValuesDisable = true
+			result, err = renderWerfDataTestChart(t, writeWerfDataTestChart(t, files), opts)
+			require.NoError(t, err)
+
+			vals = renderedChartValues(t, result)
+			for _, sub := range subcharts {
+				assert.Equal(t, absentValue{}, valueAtPath(t, vals, sub.path+".s"), "%s: secret-values.yaml disabled", sub.path)
+				assert.Equal(t, sub.name+"-values", valueAtPath(t, vals, sub.path+".k"), "%s: secret-values.yaml disabled", sub.path)
+			}
+		})
+	}
+}
 
 func TestRenderChart_NoDefaultSecretValuesIgnoresSubchartSecretValues(t *testing.T) {
 	tests := []struct {

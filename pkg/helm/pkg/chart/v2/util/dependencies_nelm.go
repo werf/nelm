@@ -109,12 +109,17 @@ func mergeUserGlobals(higher, lower map[string]interface{}) map[string]interface
 	return lower
 }
 
-// processDependencyExportValues applies export-values of the chart dependencies, recursively, in the
-// order of sortValuesExports, so that an export reads the values written by the exports to the
-// sibling dependencies regardless of their order. The exports to the same dependency are applied
-// together where batchChartValuesExports allows it, so that the values in between, e.g. a scalar
-// exported to a dependency root before a map exported there, are never coalesced.
+// processDependencyExportValues applies the secret-values.yaml of the chart dependencies and then
+// their export-values, recursively, in the order of sortValuesExports, so that an export reads the
+// values written by the exports to the sibling dependencies regardless of their order. The exports
+// to the same dependency are applied together where batchChartValuesExports allows it, so that the
+// values in between, e.g. a scalar exported to a dependency root before a map exported there, are
+// never coalesced.
 func processDependencyExportValues(c *chart.Chart, merge bool) error {
+	if err := applyDependenciesDefaultSecretValues(c); err != nil {
+		return fmt.Errorf("apply dependencies secret values: %w", err)
+	}
+
 	exports, err := prepareChartValuesExports(c, merge)
 	if err != nil {
 		return fmt.Errorf("prepare export values: %w", err)
@@ -223,12 +228,6 @@ func prepareChartValuesExports(c *chart.Chart, merge bool) ([]chartValuesExport,
 		if err := overrideChartValues(c, map[string]interface{}{}, merge); err != nil {
 			return nil, fmt.Errorf("merge values of dependency %q: %w", c.ChartPath(), err)
 		}
-	} else if c.Parent() != nil {
-		// A declared dependency gets its secret-values.yaml above, via overrideChartValues. An undeclared
-		// one gets it at the same step, so that the export-values see it as for a declared one.
-		if err := util.ApplyDefaultSecretValues(c); err != nil {
-			return nil, fmt.Errorf("apply secret values of undeclared dependency %q: %w", c.ChartPath(), err)
-		}
 	}
 
 	for _, d := range c.Dependencies() {
@@ -274,6 +273,23 @@ func applyChartValuesExports(exports []chartValuesExport, merge bool) error {
 	}
 
 	return overrideChartValues(c, exportedValues, merge)
+}
+
+// applyDependenciesDefaultSecretValues applies the secret-values.yaml of all the dependencies,
+// recursively, before any of their values are merged into the values of their parents, which would
+// keep their values.yaml over their secret-values.yaml.
+func applyDependenciesDefaultSecretValues(c *chart.Chart) error {
+	for _, d := range c.Dependencies() {
+		if err := util.ApplyDefaultSecretValues(d); err != nil {
+			return err
+		}
+
+		if err := applyDependenciesDefaultSecretValues(d); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func overrideChartValues(c *chart.Chart, overrides map[string]interface{}, merge bool) error {
