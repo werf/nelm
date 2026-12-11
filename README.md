@@ -316,6 +316,12 @@ Before deploying, Nelm validates rendered resources against the Kubernetes JSON 
 
 Charts can render manifests with TypeScript code from the `ts/` directory of the chart, in addition to or instead of Go templates in `templates/`. `nelm chart ts init` adds the TypeScript boilerplate to a chart, `nelm chart ts build` bundles the code into `ts/dist/bundle.js`, and `nelm chart pack` bundles it automatically.
 
+### Releases larger than 1 MiB
+
+Helm's Secret/ConfigMap-based release storage has a size limit of 1 MiB. But Nelm automatically stores a release in multipart format if its encoded size exceeds 1 MiB. Releases that fit within the limit use the standard Helm format.
+
+Multipart releases are **partially compatible with Helm**. They appear in `helm list` and `helm history`, but `helm upgrade` or `helm rollback` will fail. So you can't use Helm and Nelm interchangeably with big Release.
+
 ## Usage
 
 Nelm-specific features are described below. For general documentation, see [Helm docs](https://helm.sh/docs/) and [werf docs](https://werf.io/docs/v2/usage/deploy/overview.html).

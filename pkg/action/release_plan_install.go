@@ -16,7 +16,6 @@ import (
 
 	"github.com/werf/nelm/v2/pkg/chart"
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -115,6 +114,8 @@ type ReleasePlanInstallOptions struct {
 	// Defaults to DockerConfig/config.json if not set.
 	// Used for authenticating to OCI registries when pulling charts.
 	RegistryCredentialsPath string
+	// SkipPlanArtifact omits the returned artifact when no artifact file is requested.
+	SkipPlanArtifact bool
 	// TempDirPath is the directory for temporary files during the operation.
 	// A temporary directory is created automatically if not specified.
 	TempDirPath string
@@ -243,37 +244,25 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build release history")
 
-	history, err := release.BuildHistory(ctx, releaseName, releaseStorage)
+	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("build release history: %w", err)
 	}
 
-	revisions := history.Revisions()
+	needArtifact := !opts.SkipPlanArtifact || opts.PlanArtifactPath != ""
+
+	prevRelease, prevDeployedRelease, err := selectLastReleases(ctx, history)
+	if err != nil {
+		return nil, fmt.Errorf("select last releases: %w", err)
+	}
+
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get release revisions: %w", err)
+	}
 
 	newRevision, deployType := resolveDeployState(revisions)
-
-	var (
-		prevRelease       helmrel.Accessor
-		prevReleaseFailed bool
-	)
-
-	if lastRevision, found := lo.Last(revisions); found {
-		prevReleaseFailed = lastRevision.Status == helmreleasestatus.StatusFailed.String()
-
-		prevRelease, err = history.Release(ctx, lastRevision.Version)
-		if err != nil {
-			return nil, fmt.Errorf("get previous release: %w", err)
-		}
-	}
-
-	var prevDeployedRelease helmrel.Accessor
-	if lastDeployedRevision, found := lo.Last(release.DeployedRevisions(revisions)); found {
-		if prevRelease != nil && prevRelease.Version() == lastDeployedRevision.Version {
-			prevDeployedRelease = prevRelease
-		} else if prevDeployedRelease, err = history.Release(ctx, lastDeployedRevision.Version); err != nil {
-			return nil, fmt.Errorf("get previous deployed release: %w", err)
-		}
-	}
+	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed
 
 	log.Default.Debug(ctx, "Render chart")
 
@@ -357,7 +346,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	var prevRelResSpecs []*spec.ResourceSpec
 	if prevRelease != nil {
-		prevRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
+		prevRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
 		if err != nil {
 			return nil, fmt.Errorf("convert previous release to resource specs: %w", err)
 		}
@@ -402,7 +391,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 	if lastDeployedOrLastRelease != nil {
-		lastDeployedOrLastRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
+		lastDeployedOrLastRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
 		if err != nil {
 			return nil, fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 		}
@@ -428,12 +417,14 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.LazyRelease{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("load deployed and pending releases: %w", err)
 	}
 
-	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newRelease)
+	newLazyRelease := release.NewLazyRelease(newRelease)
+
+	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newLazyRelease)
 	if err != nil {
 		return nil, fmt.Errorf("build release infos: %w", err)
 	}
@@ -455,7 +446,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		}
 	}
 
-	result, err := release.IsReleaseUpToDate(prevRelease, newRelease)
+	result, err := release.IsReleaseUpToDate(ctx, prevRelease, newRelease)
 	if err != nil {
 		return nil, fmt.Errorf("check if release is up to date: %w", err)
 	}
@@ -489,12 +480,22 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		log.Default.Info(ctx, color.Style{color.Bold, color.Yellow}.Render(releaseMustInstallMessage(releaseName, releaseNamespace, result.Reason)))
 	}
 
+	if needArtifact {
+		// The artifact stores whole releases. Each release of the plan shares its body with one of
+		// the release infos, so a revision is read once.
+		for _, info := range relInfos {
+			if err := info.Release.Load(ctx, release.LoadRevisionOptions{Archive: true, Resources: true}); err != nil {
+				return nil, fmt.Errorf("load release revision %d for plan artifact: %w", info.Release.Version(), err)
+			}
+		}
+	}
+
 	planArtifact := &PlanArtifact{
 		APIVersion: PlanArtifactSchemeVersion,
 		Data: &PlanArtifactData{
 			Options:                  opts.ReleaseInstallRuntimeOptions,
 			RollbackOptions:          &rollbackRuntimeOptions,
-			Release:                  &release.VersionedRelease{Accessor: newRelease},
+			Release:                  newLazyRelease,
 			Plan:                     installPlan,
 			Changes:                  changes,
 			InstallableResourceInfos: instResInfos,
@@ -517,6 +518,10 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		if err := WritePlanArtifact(ctx, planArtifact, opts.PlanArtifactPath, opts.SecretKey, opts.SecretWorkDir); err != nil {
 			return nil, fmt.Errorf("save install plan to %q: %w", opts.PlanArtifactPath, err)
 		}
+	}
+
+	if !needArtifact {
+		planArtifact = nil
 	}
 
 	if opts.ErrorIfChangesPlanned {

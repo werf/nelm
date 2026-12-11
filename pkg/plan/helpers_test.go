@@ -2,10 +2,12 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/dominikbraun/graph"
 	"github.com/samber/lo"
@@ -21,6 +23,7 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/legacy/progrep"
+	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
@@ -102,6 +105,22 @@ type analysisLifecycleKubeClient struct {
 
 func (c *analysisLifecycleKubeClient) Get(ctx context.Context, meta *spec.ResourceMeta, opts kube.KubeClientGetOptions) (*unstructured.Unstructured, error) {
 	return c.get(ctx, meta, opts)
+}
+
+// resourcesOnlyLoader serves a stored revision without its archive, as a partially read multipart
+// revision would be.
+type resourcesOnlyLoader struct {
+	archiveReads int
+}
+
+func (l *resourcesOnlyLoader) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
+	if opts.Archive {
+		l.archiveReads++
+
+		return nil, errors.New("archive must not be read")
+	}
+
+	return &release.RevisionData{Revision: revision, Loaded: opts, Resources: &release.RevisionResources{}}, nil
 }
 
 func installableInfoToDeleteOnAnyOutcome(name string) *InstallableResourceInfo {
@@ -278,7 +297,30 @@ func makeResourceMeta(name, namespace string, gvk schema.GroupVersionKind) *spec
 	}
 }
 
-func newTestReleaseAccessorForPlan(t *testing.T, name, namespace string, version int, status helmreleasecommon.Status) helmrel.Accessor {
+func newFrozenUpdateReleaseHistory(t *testing.T) *release.History {
+	t.Helper()
+
+	ctx := t.Context()
+	store, err := release.NewReleaseStorage(ctx, "ns", "memory", nil, release.ReleaseStorageOptions{})
+	require.NoError(t, err)
+	history, err := release.BuildHistory(ctx, "app", store, release.BuildHistoryOptions{})
+	require.NoError(t, err)
+
+	persisted := &helmrelease.Release{Name: "app", Namespace: "ns", Version: 1, Manifest: "persisted manifest", Info: &helmrelease.Info{
+		Status:      helmreleasecommon.StatusPendingUpgrade,
+		Description: "persisted",
+		Deleted:     time.Unix(50, 0).UTC(),
+		Notes:       "persisted notes",
+		Annotations: map[string]string{"owner": "persisted"},
+	}}
+	acc, err := helmrel.NewAccessor(persisted)
+	require.NoError(t, err)
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(acc)))
+
+	return history
+}
+
+func newTestReleaseForPlan(t *testing.T, name, namespace string, version int, status helmreleasecommon.Status) *release.LazyRelease {
 	t.Helper()
 
 	acc, err := helmrel.NewAccessor(&helmrelease.Release{
@@ -289,7 +331,7 @@ func newTestReleaseAccessorForPlan(t *testing.T, name, namespace string, version
 	})
 	require.NoError(t, err)
 
-	return acc
+	return release.NewLazyRelease(acc)
 }
 
 func operationIDs(ops []progrep.Operation) []string {
@@ -383,6 +425,21 @@ func stageMetaOp(opID string) *Operation {
 
 func startTestPlan(reporter *LegacyProgressReporter, p *Plan, untouched []*InstallableResourceInfo, opts StartPlanOptions) {
 	reporter.StartPlan(p, "default", untouched, newFakeRESTMapper(), opts)
+}
+
+func storedTestRelease(ctx context.Context, t *testing.T, history *release.History, version int) helmrel.Accessor {
+	t.Helper()
+
+	revisions, err := history.Revisions(ctx)
+	require.NoError(t, err)
+
+	revision, found := lo.Find(revisions, func(r release.Revision) bool { return r.Version == version })
+	require.True(t, found)
+
+	rel, err := release.NewLazyReleaseFromRevision(revision, history).Release(ctx)
+	require.NoError(t, err)
+
+	return rel
 }
 
 func trackingTestOperations(categories []OperationCategory) []*Operation {

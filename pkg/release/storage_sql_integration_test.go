@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/lib/pq"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/labels"
 
@@ -117,8 +118,8 @@ func TestSQLStorageBackend_AnnotationStorageInteropPostgres(t *testing.T) {
 	rls.Info.Annotations = map[string]string{"first": "value", "removed": "yes"}
 	accessor, err := helmrel.NewAccessor(rls)
 	require.NoError(t, err)
-	require.NoError(t, storage.Create(ctx, accessor))
-	t.Cleanup(func() { require.NoError(t, storage.Delete(ctx, "app", 1)) })
+	require.NoError(t, createTestRevision(ctx, t, storage, accessor))
+	t.Cleanup(func() { require.NoError(t, deleteTestRevision(ctx, t, storage, "app", 1)) })
 	require.Equal(t, map[string]string{"first": "value", "removed": "yes"}, rls.Info.Annotations)
 
 	stored, err := b.get(ctx, namespace, storageKey("app", 1))
@@ -128,7 +129,7 @@ func TestSQLStorageBackend_AnnotationStorageInteropPostgres(t *testing.T) {
 	require.Equal(t, stored.Annotations, body.Info.Annotations)
 	require.Equal(t, map[string]string{"werf.io/release-version": "v1", "first": "value", "removed": "yes"}, stored.Annotations)
 
-	loaded, err := storage.GetRelease(ctx, "app", 1)
+	loaded, err := getTestRelease(ctx, storage, "app", 1)
 	require.NoError(t, err)
 	require.Equal(t, stored.Annotations, loaded.Annotations())
 
@@ -151,8 +152,8 @@ func TestSQLStorageBackend_AnnotationStorageInteropPostgres(t *testing.T) {
 	require.Equal(t, stored.Annotations, accessor.Annotations())
 
 	loaded.SetStatus(common.StatusDeployed)
-	require.NoError(t, storage.Update(ctx, loaded))
-	loaded, err = storage.GetRelease(ctx, "app", 1)
+	require.NoError(t, updateTestReleaseStatus(ctx, t, storage, loaded))
+	loaded, err = getTestRelease(ctx, storage, "app", 1)
 	require.NoError(t, err)
 	require.Equal(t, stored.Annotations, loaded.Annotations())
 
@@ -174,7 +175,7 @@ func TestSQLStorageBackend_AnnotationStorageInteropPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, stored.Annotations)
 
-	loaded, err = storage.GetRelease(ctx, "app", 1)
+	loaded, err = getTestRelease(ctx, storage, "app", 1)
 	require.NoError(t, err)
 	require.Equal(t, "superseded", loaded.Status())
 	require.Equal(t, olderAccessor.Annotations(), loaded.Annotations())
@@ -190,21 +191,17 @@ func TestSQLStorageBackend_AnnotationStorageInteropPostgres(t *testing.T) {
 	require.NoError(t, err)
 
 	updated.Info.Annotations = map[string]string{"first": "new"}
-	accessor, err = helmrel.NewAccessor(updated)
-	require.NoError(t, err)
-	require.NoError(t, storage.Update(ctx, accessor))
-	loaded, err = storage.GetRelease(ctx, "app", 1)
+	require.NoError(t, writeTestOrdinaryRelease(ctx, t, storage, updated))
+	loaded, err = getTestRelease(ctx, storage, "app", 1)
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"werf.io/release-version": "v1", "first": "new"}, loaded.Annotations())
 	updated.Info.Annotations = nil
-	accessor, err = helmrel.NewAccessor(updated)
-	require.NoError(t, err)
-	require.NoError(t, storage.Update(ctx, accessor))
+	require.NoError(t, writeTestOrdinaryRelease(ctx, t, storage, updated))
 	stored, err = b.get(ctx, namespace, storageKey("app", 1))
 	require.NoError(t, err)
 	require.Equal(t, map[string]string{"werf.io/release-version": "v1"}, stored.Annotations)
 
-	loaded, err = storage.GetRelease(ctx, "app", 1)
+	loaded, err = getTestRelease(ctx, storage, "app", 1)
 	require.NoError(t, err)
 	require.Equal(t, stored.Annotations, loaded.Annotations())
 }
@@ -257,7 +254,9 @@ func TestSQLStorageBackend_AnnotationsPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, latest, 1)
 	require.Equal(t, annotations, latest[0].Annotations)
-	require.NoError(t, storage.removeOldestRevisions(ctx, "app", 1))
+
+	storage.historyLimit = 1
+	require.ErrorIs(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rls)), ErrReleaseExists)
 	stored, err = b.get(ctx, namespace, obj.Key)
 	require.NoError(t, err)
 	require.Equal(t, annotations, stored.Annotations)
@@ -376,13 +375,13 @@ func TestSQLStorageBackend_ExplicitAnnotationPoliciesAllowStatusTransitionPostgr
 	rls.Info.Annotations = map[string]string{"team": "platform"}
 	accessor, err := helmrel.NewAccessor(rls)
 	require.NoError(t, err)
-	require.NoError(t, storage.Create(ctx, accessor))
+	require.NoError(t, createTestRevision(ctx, t, storage, accessor))
 
 	role := "nelm_transition_" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	t.Cleanup(func() {
 		_, err := b.db.ExecContext(ctx, "RESET ROLE")
 		require.NoError(t, err)
-		require.NoError(t, storage.Delete(ctx, "app", 1))
+		require.NoError(t, deleteTestRevision(ctx, t, storage, "app", 1))
 
 		for _, query := range []string{
 			"DROP POLICY IF EXISTS " + pq.QuoteIdentifier(role+"_read") + " ON releases_v1",
@@ -406,18 +405,18 @@ func TestSQLStorageBackend_ExplicitAnnotationPoliciesAllowStatusTransitionPostgr
 		require.NoError(t, err)
 	}
 
-	loaded, err := storage.GetRelease(ctx, "app", 1)
+	loaded, err := getTestRelease(ctx, storage, "app", 1)
 	require.NoError(t, err)
 	loaded.SetStatus(common.StatusDeployed)
-	require.NoError(t, storage.Update(ctx, loaded))
-	loaded, err = storage.GetRelease(ctx, "app", 1)
+	require.NoError(t, updateTestReleaseStatus(ctx, t, storage, loaded))
+	loaded, err = getTestRelease(ctx, storage, "app", 1)
 	require.NoError(t, err)
 	require.Equal(t, "deployed", loaded.Status())
 	require.Equal(t, "platform", loaded.Annotations()["team"])
 
 	loaded.SetStatus(common.StatusFailed)
-	require.Error(t, storage.Update(ctx, loaded))
-	loaded, err = storage.GetRelease(ctx, "app", 1)
+	require.Error(t, updateTestReleaseStatus(ctx, t, storage, loaded))
+	loaded, err = getTestRelease(ctx, storage, "app", 1)
 	require.NoError(t, err)
 	require.Equal(t, "deployed", loaded.Status())
 	require.Equal(t, "platform", loaded.Annotations()["team"])
@@ -494,16 +493,16 @@ func TestSQLStorageBackend_ExplicitPoliciesOpenForNonDDLRolePostgres(t *testing.
 	rls.Labels = map[string]string{"team": "platform"}
 	accessor, err := helmrel.NewAccessor(rls)
 	require.NoError(t, err)
-	require.NoError(t, storage.Create(ctx, accessor))
-	t.Cleanup(func() { require.NoError(t, storage.Delete(ctx, "app", 1)) })
+	require.NoError(t, createTestRevision(ctx, t, storage, accessor))
+	t.Cleanup(func() { require.NoError(t, deleteTestRevision(ctx, t, storage, "app", 1)) })
 
-	loaded, err := storage.GetRelease(ctx, "app", 1)
+	loaded, err := getTestRelease(ctx, storage, "app", 1)
 	require.NoError(t, err)
 	require.Equal(t, "platform", loaded.Annotations()["team"])
 	loaded.SetStatus(common.StatusDeployed)
-	require.NoError(t, storage.Update(ctx, loaded))
+	require.NoError(t, updateTestReleaseStatus(ctx, t, storage, loaded))
 	require.NoError(t, storage.UpdateLabels(ctx, "app", 1, map[string]string{"team": "changed"}))
-	loaded, err = storage.GetRelease(ctx, "app", 1)
+	loaded, err = getTestRelease(ctx, storage, "app", 1)
 	require.NoError(t, err)
 	require.Equal(t, "deployed", loaded.Status())
 	require.Equal(t, "platform", loaded.Annotations()["team"])
@@ -604,15 +603,15 @@ func TestSQLStorageBackend_LongReleaseAnnotationKeyPostgres(t *testing.T) {
 	rls := newTestRelease(namespace, strings.Repeat("a", 53), 1, common.StatusDeployed)
 	accessor, err := helmrel.NewAccessor(rls)
 	require.NoError(t, err)
-	require.NoError(t, storage.Create(ctx, accessor))
-	t.Cleanup(func() { require.NoError(t, storage.Delete(ctx, rls.Name, 1)) })
+	require.NoError(t, createTestRevision(ctx, t, storage, accessor))
+	t.Cleanup(func() { require.NoError(t, deleteTestRevision(ctx, t, storage, rls.Name, 1)) })
 
-	loaded, err := storage.GetRelease(ctx, rls.Name, 1)
+	loaded, err := getTestRelease(ctx, storage, rls.Name, 1)
 	require.NoError(t, err)
 	require.Equal(t, storageAnnotationReleaseVersionV1, loaded.Annotations()[storageAnnotationReleaseVersion])
 
 	loaded.SetStatus(common.StatusSuperseded)
-	require.NoError(t, storage.Update(ctx, loaded))
+	require.NoError(t, updateTestReleaseStatus(ctx, t, storage, loaded))
 
 	legacyRelease := newTestRelease(namespace, rls.Name, 2, common.StatusDeployed)
 	legacyRelease.Info.Annotations = map[string]string{"team": "legacy"}
@@ -622,13 +621,13 @@ func TestSQLStorageBackend_LongReleaseAnnotationKeyPostgres(t *testing.T) {
 	legacy.Annotations = nil
 	legacy.Body = encodeHelmRelease(t, legacyRelease)
 	require.NoError(t, b.create(ctx, legacy))
-	t.Cleanup(func() { require.NoError(t, storage.Delete(ctx, rls.Name, 2)) })
+	t.Cleanup(func() { require.NoError(t, deleteTestRevision(ctx, t, storage, rls.Name, 2)) })
 
-	loaded, err = storage.GetRelease(ctx, rls.Name, 2)
+	loaded, err = getTestRelease(ctx, storage, rls.Name, 2)
 	require.NoError(t, err)
 	require.Equal(t, legacyRelease.Info.Annotations, loaded.Annotations())
-	require.NoError(t, storage.Update(ctx, loaded))
-	loaded, err = storage.GetRelease(ctx, rls.Name, 2)
+	require.NoError(t, writeTestOrdinaryRelease(ctx, t, storage, lo.Must(ReleaserToV1Release(loaded.Releaser()))))
+	loaded, err = getTestRelease(ctx, storage, rls.Name, 2)
 	require.NoError(t, err)
 	require.Equal(t, "legacy", loaded.Annotations()["team"])
 	require.Equal(t, storageAnnotationReleaseVersionV1, loaded.Annotations()[storageAnnotationReleaseVersion])

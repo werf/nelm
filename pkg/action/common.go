@@ -28,7 +28,6 @@ import (
 	"github.com/werf/nelm/v2/pkg/common"
 	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/lock"
@@ -52,7 +51,10 @@ const (
 	syntaxHighlightThemeName    = "solarized-dark-customized"
 )
 
-var syntaxHighlightTheme = fmt.Sprintf(`
+var (
+	_ revisionLoader = (*release.History)(nil)
+
+	syntaxHighlightTheme = fmt.Sprintf(`
 <style name=%q>
   <entry type="Other" style="#9c4c2a"/>
   <entry type="Keyword" style="#719e07"/>
@@ -88,6 +90,13 @@ var syntaxHighlightTheme = fmt.Sprintf(`
   <entry type="GenericSubheading" style="#3f7541"/>
 </style>
 `, syntaxHighlightThemeName)
+)
+
+type revisionLoader interface {
+	release.RevisionLoader
+
+	Revisions(ctx context.Context) ([]release.Revision, error)
+}
 
 type ReleaseReportV3 struct {
 	APIVersion          string                   `json:"apiVersion,omitempty"`
@@ -111,6 +120,10 @@ type runFailurePlanResult struct {
 	CanceledResourceOps  []*plan.Operation
 	CompletedResourceOps []*plan.Operation
 	FailedResourceOps    []*plan.Operation
+}
+
+type previousReleaseOptions struct {
+	skipPruned bool
 }
 
 // Chart-shipped rules are scoped to their own chart subtree, rules from patches files and
@@ -191,26 +204,6 @@ func handleBuildPlanErr(ctx context.Context, installPlan *plan.Plan, planErr err
 	log.Default.Warn(ctx, "Plan graph saved to %q for debugging", graphPath)
 }
 
-// loadDeployedAndPendingReleases loads the bodies of the revisions BuildReleaseInfos acts on: the
-// ones with status exactly "deployed", to be superseded, and the "pending-*" ones an interrupted
-// deploy left behind, to be marked failed. release.DeployedRevisions is deliberately not used here:
-// it also returns superseded revisions, which would turn into extra supersede operations.
-// Bodies the caller already holds are passed in preloaded and reused instead of being fetched
-// again; this never changes which revisions are returned, only where their bodies come from.
-// A deployed revision whose body cannot be read is an error: it would otherwise stay deployed
-// forever. A pending one is skipped with a warning: it only stays pending, as it did before.
-func loadDeployedAndPendingReleases(ctx context.Context, history *release.History, preloaded []helmrel.Accessor) ([]helmrel.Accessor, error) {
-	return loadDeployedAndPendingReleasesWith(ctx, history, preloaded, false)
-}
-
-// loadDeployedAndPendingReleasesSkippingPruned is loadDeployedAndPendingReleases for the one reader
-// that runs after plan execution: a revision the history limit pruned meanwhile no longer exists
-// and has nothing left to supersede, so ErrReleaseNotFound is skipped. An undecodable deployed body
-// is still an error.
-func loadDeployedAndPendingReleasesSkippingPruned(ctx context.Context, history *release.History) ([]helmrel.Accessor, error) {
-	return loadDeployedAndPendingReleasesWith(ctx, history, nil, true)
-}
-
 // resolveDiffPatches compiles only the diff rules, for rollback, uninstall, install from a
 // plan artifact and install from a chart render result: nothing is rendered there, so render
 // rules have nothing to apply to and their jq variables would have no values.
@@ -265,12 +258,12 @@ func subchartContexts(chart helmchart.Accessor, values interface{}) (map[string]
 // The deletions planned by a pending or failed revision after the last deployed one might never
 // have run, so the resources of the last deployed revision that the last revision does not have
 // must be deleted too.
-func buildLastDeployedOnlyResSpecs(ctx context.Context, lastRelease helmrel.Accessor, lastRelResSpecs []*spec.ResourceSpec, lastDeployedRelease helmrel.Accessor, releaseNamespace string) ([]*spec.ResourceSpec, error) {
+func buildLastDeployedOnlyResSpecs(ctx context.Context, lastRelease *release.LazyRelease, lastRelResSpecs []*spec.ResourceSpec, lastDeployedRelease *release.LazyRelease, releaseNamespace string) ([]*spec.ResourceSpec, error) {
 	if lastDeployedRelease == nil || lastDeployedRelease.Version() == lastRelease.Version() {
 		return nil, nil
 	}
 
-	lastDeployedResSpecs, err := release.ReleaseToResourceSpecs(ctx, lastDeployedRelease, releaseNamespace)
+	lastDeployedResSpecs, err := release.LazyReleaseToResourceSpecs(ctx, lastDeployedRelease, releaseNamespace)
 	if err != nil {
 		return nil, fmt.Errorf("convert last deployed release to resource specs: %w", err)
 	}
@@ -347,26 +340,29 @@ func collectPatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles 
 	return patches, nil
 }
 
-func loadDeployedAndPendingReleasesWith(ctx context.Context, history *release.History, preloaded []helmrel.Accessor, skipPruned bool) ([]helmrel.Accessor, error) {
-	revisions := lo.Filter(history.Revisions(), func(r release.Revision, _ int) bool {
+func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader, preloaded []*release.LazyRelease, opts previousReleaseOptions) ([]*release.LazyRelease, error) {
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get release revisions: %w", err)
+	}
+
+	revisions = lo.Filter(revisions, func(r release.Revision, _ int) bool {
 		status := helmreleasestatus.Status(r.Status)
 
-		return status == helmreleasestatus.StatusDeployed || status.IsPending()
+		return !r.Deleting && (status == helmreleasestatus.StatusDeployed || status.IsPending())
 	})
 
-	rels := make([]helmrel.Accessor, 0, len(revisions))
+	rels := make([]*release.LazyRelease, 0, len(revisions))
 	for _, revision := range revisions {
-		if rel, found := lo.Find(preloaded, func(r helmrel.Accessor) bool {
+		rel, found := lo.Find(preloaded, func(r *release.LazyRelease) bool {
 			return r != nil && r.Version() == revision.Version
-		}); found {
-			rels = append(rels, rel)
-
-			continue
+		})
+		if !found {
+			rel = release.NewLazyReleaseFromRevision(revision, history)
 		}
 
-		rel, err := history.Release(ctx, revision.Version)
-		if err != nil {
-			if skipPruned && stderrors.Is(err, release.ErrReleaseNotFound) {
+		if err := rel.Load(ctx, release.LoadRevisionOptions{}); err != nil {
+			if opts.skipPruned && stderrors.Is(err, release.ErrReleaseNotFound) {
 				continue
 			}
 
@@ -377,6 +373,10 @@ func loadDeployedAndPendingReleasesWith(ctx context.Context, history *release.Hi
 			}
 
 			return nil, fmt.Errorf("get release revision %d: %w", revision.Version, err)
+		}
+
+		if opts.skipPruned && rel.Status().String() != revision.Status {
+			rel = rel.WithStatus(helmreleasestatus.Status(revision.Status))
 		}
 
 		rels = append(rels, rel)
@@ -563,6 +563,33 @@ func saveReport(reportPath string, report *ReleaseReportV3) error {
 	}
 
 	return nil
+}
+
+// selectLastReleases selects the latest and the latest deployed revisions without reading their
+// bodies. When they are the same revision, both are the same value, so a group is read only once.
+func selectLastReleases(ctx context.Context, history *release.History) (*release.LazyRelease, *release.LazyRelease, error) {
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get release revisions: %w", err)
+	}
+
+	lastRevision, found := lo.Last(revisions)
+	if !found {
+		return nil, nil, nil
+	}
+
+	last := release.NewLazyReleaseFromRevision(lastRevision, history)
+
+	deployedRevision, found := lo.Last(release.DeployedRevisions(revisions))
+	if !found {
+		return last, nil, nil
+	}
+
+	if deployedRevision.Version == lastRevision.Version {
+		return last, last, nil
+	}
+
+	return last, release.NewLazyReleaseFromRevision(deployedRevision, history), nil
 }
 
 func setEnvUntilRestore(name, value string) func() {

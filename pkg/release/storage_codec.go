@@ -12,7 +12,10 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
@@ -36,11 +39,18 @@ var (
 )
 
 type storedObject struct {
-	Annotations map[string]string
-	Body        []byte
-	Key         string
-	Labels      map[string]string
-	Namespace   string
+	Annotations     map[string]string
+	Binary          bool
+	Body            []byte
+	DataKey         string
+	Key             string
+	Labels          map[string]string
+	Namespace       string
+	ResourceVersion string
+	UID             string
+
+	deleting bool
+	kubeMeta *metav1.ObjectMeta
 }
 
 func newStoredObject(namespace string, rls *helmrelease.Release, timestampLabel string) (*storedObject, error) {
@@ -70,6 +80,7 @@ func newStoredObject(namespace string, rls *helmrelease.Release, timestampLabel 
 		labels = map[string]string{}
 	}
 
+	delete(labels, multipartPlaceholderLabel)
 	labels[timestampLabel] = strconv.FormatInt(time.Now().Unix(), 10)
 	labels[storageLabelName] = rls.Name
 	labels[storageLabelOwner] = storageOwner
@@ -110,82 +121,69 @@ func decodeStoredObject(obj *storedObject) (*helmrelease.Release, error) {
 func decodeRelease(body []byte) (*helmrelease.Release, error) {
 	rls := &helmrelease.Release{}
 	if err := decodeReleaseBody(body, rls); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decode release body: %w", err)
 	}
 
 	return rls, nil
 }
 
-func decodeStoredSummary(obj *storedObject) (*ReleaseSummary, error) {
-	var body struct {
-		Info *struct {
-			Annotations  map[string]string `json:"annotations"`
-			LastDeployed json.RawMessage   `json:"last_deployed"`
-		} `json:"info"`
-		Chart *struct {
-			Metadata *ReleaseSummaryChart `json:"metadata"`
-		} `json:"chart"`
+func decodeStoredSummary(obj *storedObject, kubernetes bool) (*ReleaseSummary, bool, error) {
+	body, files, err := inspectReleaseHead(obj, kubernetes)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
 	}
 
-	if err := decodeReleaseBody(obj.Body, &body); err != nil {
-		return nil, fmt.Errorf("%w: object %q (namespace: %q): %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
+	multipart := kubernetes && bool(body.MultipartManifest)
+	if multipart && multipartPlaceholderAttempt(obj) != "" {
+		return nil, false, fmt.Errorf("%w: release head %q is an unpublished multipart placeholder", ErrReleaseNotFound, obj.Key)
 	}
 
 	if body.Info == nil {
-		return nil, fmt.Errorf("%w: object %q (namespace: %q): release info is required", ErrReleaseUndecodable, obj.Key, obj.Namespace)
+		return nil, false, fmt.Errorf("%w: object %q (namespace: %q): release info is required", ErrReleaseUndecodable, obj.Key, obj.Namespace)
 	}
 
-	summary := &ReleaseSummary{Annotations: body.Info.Annotations}
-	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-		summary.Annotations = maps.Clone(obj.Annotations)
-	}
+	if multipart {
+		if body.Chart == nil || body.Chart.Metadata == nil {
+			return nil, false, fmt.Errorf("%w: multipart guard has no chart metadata", ErrReleaseUndecodable)
+		}
 
-	// Matches helmrelease.Info, which reads an empty string as a zero time.
-	if raw := string(body.Info.LastDeployed); raw != "" && raw != "null" && raw != `""` {
-		if err := json.Unmarshal(body.Info.LastDeployed, &summary.DeployedAt); err != nil {
-			return nil, fmt.Errorf("%w: object %q (namespace: %q): decode last deployment time: %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
+		if body.Namespace == "" {
+			body.Namespace = obj.Namespace
+		}
+
+		if _, err := releaseTime(body.Info.FirstDeployed); err != nil {
+			return nil, false, fmt.Errorf("%w: object %q: decode first deployment time: %w", ErrReleaseUndecodable, obj.Key, err)
+		}
+
+		if _, err := releaseTime(body.Info.Deleted); err != nil {
+			return nil, false, fmt.Errorf("%w: object %q: decode deletion time: %w", ErrReleaseUndecodable, obj.Key, err)
+		}
+
+		revision := Revision{Name: body.Name, Namespace: body.Namespace, Version: body.Version, Status: body.Info.Status}
+		if _, err := publishedReleaseFile(obj, revision, files); err != nil {
+			return nil, false, fmt.Errorf("verify multipart head: %w", err)
 		}
 	}
 
-	if body.Chart != nil {
-		summary.Chart = body.Chart.Metadata
+	summary := &ReleaseSummary{Annotations: body.Info.Annotations}
+	if multipart || obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+		summary.Annotations = maps.Clone(obj.Annotations)
 	}
 
-	return summary, nil
-}
-
-func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
-	name := obj.Labels[storageLabelName]
-	if name == "" {
-		return Revision{}, false, nil
-	}
-
-	versionLabel, found := obj.Labels[storageLabelVersion]
-	if !found {
-		return Revision{}, false, nil
-	}
-
-	version, err := strconv.Atoi(versionLabel)
+	deployedAt, err := releaseTime(body.Info.LastDeployed)
 	if err != nil {
-		return Revision{}, false, fmt.Errorf("release object %q (namespace: %q): unparseable version label %q", obj.Key, obj.Namespace, versionLabel)
+		return nil, false, fmt.Errorf("%w: object %q (namespace: %q): decode last deployment time: %w", ErrReleaseUndecodable, obj.Key, obj.Namespace, err)
 	}
 
-	if obj.Key != storageKey(name, version) {
-		return Revision{}, false, nil
+	summary.DeployedAt = deployedAt
+	if body.Chart != nil && body.Chart.Metadata != nil {
+		chart := body.Chart.Metadata
+		if !multipart || *chart != (ReleaseSummaryChart{}) {
+			summary.Chart = chart
+		}
 	}
 
-	var annotations map[string]string
-	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-		annotations = maps.Clone(obj.Annotations)
-	}
-
-	return Revision{
-		Annotations: annotations,
-		Name:        name,
-		Namespace:   obj.Namespace,
-		Status:      obj.Labels[storageLabelStatus],
-		Version:     version,
-	}, true, nil
+	return summary, multipart, nil
 }
 
 func decodeReleaseBody(body []byte, target any) error {
@@ -209,6 +207,7 @@ func decodeReleaseBody(body []byte, target any) error {
 	}
 
 	decoder := json.NewDecoder(jsonReader)
+	decoder.UseNumber()
 
 	if err := decoder.Decode(target); err != nil {
 		return fmt.Errorf("decode release: %w", err)
@@ -226,7 +225,7 @@ func decodeReleaseBody(body []byte, target any) error {
 	return nil
 }
 
-func encodeRelease(rls *helmrelease.Release) ([]byte, error) {
+func encodeRelease(rls any) ([]byte, error) {
 	var buf bytes.Buffer
 
 	base64Writer := base64.NewEncoder(base64.StdEncoding, &buf)
@@ -251,6 +250,54 @@ func encodeRelease(rls *helmrelease.Release) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// Helm also treats an empty date string as a zero time.
+func releaseTime(raw json.RawMessage) (time.Time, error) {
+	var t time.Time
+	if len(raw) != 0 && string(raw) != `""` {
+		if err := json.Unmarshal(raw, &t); err != nil {
+			return time.Time{}, fmt.Errorf("parse release time: %w", err)
+		}
+	}
+
+	return t, nil
+}
+
+func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
+	name := obj.Labels[storageLabelName]
+	if name == "" {
+		return Revision{}, false, nil
+	}
+
+	suffix, found := strings.CutPrefix(obj.Key, "sh.helm.release.v1."+name+".v")
+	if !found {
+		return Revision{}, false, nil
+	}
+
+	version, err := strconv.Atoi(suffix)
+	if err != nil || version <= 0 || strconv.Itoa(version) != suffix {
+		return Revision{}, false, nil
+	}
+
+	if label := obj.Labels[storageLabelVersion]; label != suffix {
+		return Revision{}, false, fmt.Errorf("release object %q (namespace: %q): inconsistent version label %q", obj.Key, obj.Namespace, label)
+	}
+
+	var annotations map[string]string
+
+	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+		annotations = maps.Clone(obj.Annotations)
+	}
+
+	return Revision{
+		Annotations: annotations,
+		Deleting:    obj.deleting,
+		Name:        name,
+		Namespace:   obj.Namespace,
+		Status:      obj.Labels[storageLabelStatus],
+		Version:     version,
+	}, true, nil
+}
+
 func storageKey(name string, version int) string {
 	return fmt.Sprintf("sh.helm.release.v1.%s.v%d", name, version)
 }
@@ -258,7 +305,7 @@ func storageKey(name string, version int) string {
 func withoutSystemLabels(labels map[string]string) map[string]string {
 	result := make(map[string]string, len(labels))
 	for key, value := range labels {
-		if slices.Contains(storageSystemLabels, key) {
+		if key == multipartPlaceholderLabel || slices.Contains(storageSystemLabels, key) {
 			continue
 		}
 

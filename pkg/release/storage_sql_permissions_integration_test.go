@@ -50,7 +50,7 @@ func TestSQLStorageBackend_AnnotationWritePermissionHintPostgres(t *testing.T) {
 	existing.Info.Annotations = map[string]string{"team": "platform"}
 	existingAccessor, err := helmrel.NewAccessor(existing)
 	require.NoError(t, err)
-	require.NoError(t, storage.Create(ctx, existingAccessor))
+	require.NoError(t, createTestRevision(ctx, t, storage, existingAccessor))
 
 	for _, query := range []string{
 		"CREATE ROLE " + pq.QuoteIdentifier(role),
@@ -67,7 +67,7 @@ func TestSQLStorageBackend_AnnotationWritePermissionHintPostgres(t *testing.T) {
 	rl.Info.Annotations = map[string]string{"team": "platform"}
 	accessor, err := helmrel.NewAccessor(rl)
 	require.NoError(t, err)
-	err = storage.Create(ctx, accessor)
+	err = createTestRevision(ctx, t, storage, accessor)
 
 	var pqErr *pq.Error
 	require.ErrorAs(t, err, &pqErr)
@@ -81,7 +81,7 @@ func TestSQLStorageBackend_AnnotationWritePermissionHintPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, stored.Annotations, "annotation rows are hidden without an annotation policy")
 
-	loaded, err := storage.GetRelease(ctx, "existing", 1)
+	loaded, err := getTestRelease(ctx, storage, "existing", 1)
 	require.NoError(t, err)
 	assert.Equal(t, "platform", loaded.Annotations()["team"])
 

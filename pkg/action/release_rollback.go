@@ -17,7 +17,6 @@ import (
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/nelm/v2/pkg/common"
 	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -198,76 +197,39 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Build release history")
 
-	history, err := release.BuildHistory(ctx, releaseName, releaseStorage)
+	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{})
 	if err != nil {
 		return fmt.Errorf("build release history: %w", err)
 	}
 
-	revisions := history.Revisions()
-	if len(revisions) == 0 {
+	prevRelease, prevDeployedRelease, err := selectLastReleases(ctx, history)
+	if err != nil {
+		return fmt.Errorf("select last releases: %w", err)
+	}
+
+	if prevRelease == nil {
 		return fmt.Errorf("not found release %q (namespace: %q)", releaseName, releaseNamespace)
 	}
 
-	deployedRevisions := release.DeployedRevisions(revisions)
-	lastRevision, _ := lo.Last(revisions)
-	lastDeployedRevision, lastDeployedFound := lo.Last(deployedRevisions)
-
-	var rollbackRevision release.Revision
-	if opts.Revision == 0 {
-		if !lastDeployedFound {
-			return fmt.Errorf("not found successfully deployed release %q (namespace: %q)", releaseName, releaseNamespace)
-		}
-
-		if lastDeployedRevision.Version != lastRevision.Version {
-			rollbackRevision = lastDeployedRevision
-		} else {
-			if len(deployedRevisions) < 2 {
-				return fmt.Errorf("not found successfully deployed (except last) release %q (namespace: %q)", releaseName, releaseNamespace)
-			}
-
-			rollbackRevision = deployedRevisions[len(deployedRevisions)-2]
-		}
-	} else {
-		var found bool
-
-		rollbackRevision, found = lo.Find(revisions, func(rev release.Revision) bool {
-			return rev.Version == opts.Revision
-		})
-		if !found {
-			return fmt.Errorf("not found revision %d for release %q (namespace: %q)", opts.Revision, releaseName, releaseNamespace)
-		}
-	}
-
-	prevRelease, err := history.Release(ctx, lastRevision.Version)
+	target, err := history.RollbackRevision(ctx, opts.Revision)
 	if err != nil {
-		return fmt.Errorf("get previous release: %w", err)
+		return fmt.Errorf("select rollback revision: %w", err)
 	}
 
-	rollbackRelease := prevRelease
-	if rollbackRevision.Version != lastRevision.Version {
-		rollbackRelease, err = history.Release(ctx, rollbackRevision.Version)
-		if err != nil {
-			return fmt.Errorf("get release revision to rollback to: %w", err)
-		}
+	rollbackLazyRelease, found := lo.Find([]*release.LazyRelease{prevRelease, prevDeployedRelease}, func(rel *release.LazyRelease) bool {
+		return rel != nil && rel.Version() == target.Version
+	})
+	if !found {
+		rollbackLazyRelease = release.NewLazyReleaseFromRevision(target, history)
 	}
 
-	var prevDeployedRelease helmrel.Accessor
-	if lastDeployedFound {
-		switch lastDeployedRevision.Version {
-		case lastRevision.Version:
-			prevDeployedRelease = prevRelease
-		case rollbackRevision.Version:
-			prevDeployedRelease = rollbackRelease
-		default:
-			prevDeployedRelease, err = history.Release(ctx, lastDeployedRevision.Version)
-			if err != nil {
-				return fmt.Errorf("get previous deployed release: %w", err)
-			}
-		}
+	rollbackRelease, err := rollbackLazyRelease.Release(ctx)
+	if err != nil {
+		return fmt.Errorf("get release revision to rollback to: %w", err)
 	}
 
-	newRevision := lastRevision.Version + 1
-	prevReleaseFailed := lastRevision.Status == helmreleasestatus.StatusFailed.String()
+	newRevision := prevRelease.Version() + 1
+	prevReleaseFailed := prevRelease.Status() == helmreleasestatus.StatusFailed
 
 	deployType := common.DeployTypeRollback
 
@@ -318,7 +280,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Convert previous release to resource specs")
 
-	prevRelResSpecs, err := release.ReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
+	prevRelResSpecs, err := release.LazyReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
 	if err != nil {
 		return fmt.Errorf("convert previous release to resource specs: %w", err)
 	}
@@ -363,7 +325,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 	if lastDeployedOrLastRelease != nil {
-		lastDeployedOrLastRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
+		lastDeployedOrLastRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
 		if err != nil {
 			return fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 		}
@@ -394,12 +356,12 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease, rollbackRelease})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.LazyRelease{prevRelease, prevDeployedRelease, rollbackLazyRelease}, previousReleaseOptions{})
 	if err != nil {
 		return fmt.Errorf("load deployed and pending releases: %w", err)
 	}
 
-	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newRelease)
+	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, release.NewLazyRelease(newRelease))
 	if err != nil {
 		return fmt.Errorf("build release infos: %w", err)
 	}
@@ -421,7 +383,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		}
 	}
 
-	result, err := release.IsReleaseUpToDate(prevRelease, newRelease)
+	result, err := release.IsReleaseUpToDate(ctx, prevRelease, newRelease)
 	if err != nil {
 		return fmt.Errorf("check if release is up to date: %w", err)
 	}
@@ -593,7 +555,9 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		allErrs.Add(criticalErrs, nonCriticalErrs)
 
 		return fmt.Errorf("failed rollback of release %q (namespace: %q): %w", releaseName, releaseNamespace, allErrs)
-	} else if nonCriticalErrs.HasErrors() {
+	}
+
+	if nonCriticalErrs.HasErrors() {
 		return fmt.Errorf("succeeded rollback of release %q (namespace: %q), but non-critical errors encountered: %w", releaseName, releaseNamespace, nonCriticalErrs)
 	} else {
 		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Succeeded rollback of release %q (namespace: %q)", releaseName, releaseNamespace)))

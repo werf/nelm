@@ -1,6 +1,7 @@
 package release
 
 import (
+	"fmt"
 	"maps"
 	"time"
 
@@ -11,12 +12,15 @@ import (
 )
 
 type Revision struct {
+	Deleting bool `json:"deleting,omitempty"`
 	// Annotations is nil when they must be read from the body.
 	Annotations map[string]string `json:"annotations,omitempty"`
 	Name        string            `json:"name"`
 	Namespace   string            `json:"namespace"`
 	Status      string            `json:"status"`
 	Version     int               `json:"version"`
+
+	deletingObject string
 }
 
 func NewRevisionFromAccessor(rel helmrel.Accessor) Revision {
@@ -42,7 +46,7 @@ type ReleaseSummary struct {
 	DeployedAt time.Time
 }
 
-// RevisionSummary has either Summary or DecodeErr wrapping ErrReleaseUndecodable.
+// RevisionSummary has either Summary or a row-specific error in DecodeErr.
 type RevisionSummary struct {
 	DecodeErr error
 	Revision  Revision
@@ -57,6 +61,7 @@ type ReleaseSummaryChart struct {
 
 // DeployedRevisions expects revisions sorted by ascending Version.
 func DeployedRevisions(revisions []Revision) []Revision {
+	revisions = lo.Filter(revisions, func(revision Revision, _ int) bool { return !revision.Deleting })
 	_, lastUninstalledIndex, lastUninstalledFound := lo.FindLastIndexOf(revisions, func(r Revision) bool {
 		return r.Status == helmreleasecommon.StatusUninstalled.String() ||
 			r.Status == helmreleasecommon.StatusUninstalling.String()
@@ -75,4 +80,13 @@ func DeployedRevisions(revisions []Revision) []Revision {
 		return r.Status == helmreleasecommon.StatusDeployed.String() ||
 			r.Status == helmreleasecommon.StatusSuperseded.String()
 	})
+}
+
+func deletingRevisionError(r Revision) error {
+	key := r.deletingObject
+	if key == "" {
+		key = storageKey(r.Name, r.Version)
+	}
+
+	return fmt.Errorf("%w: release %s/%s revision %d, storage object %q", ErrRevisionDeleting, r.Namespace, r.Name, r.Version, key)
 }

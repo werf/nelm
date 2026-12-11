@@ -278,12 +278,15 @@ func ChartRender(ctx context.Context, opts ChartRenderOptions) (*ChartRenderResu
 
 	log.Default.Debug(ctx, "Build release history")
 
-	history, err := release.BuildHistory(ctx, opts.ReleaseName, releaseStorage)
+	history, err := release.BuildHistory(ctx, opts.ReleaseName, releaseStorage, release.BuildHistoryOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("build release history: %w", err)
 	}
 
-	revisions := history.Revisions()
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get release revisions: %w", err)
+	}
 
 	newRevision, deployType := resolveDeployState(revisions)
 

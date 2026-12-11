@@ -12,7 +12,6 @@ import (
 	"github.com/werf/nelm/v2/pkg/common"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/log"
-	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
@@ -39,9 +38,7 @@ func BuildFailurePlan(failedPlan *Plan, installableInfos []*InstallableResourceI
 		return plan, fmt.Errorf("add main stages: %w", err)
 	}
 
-	if err := addFailureReleaseOperations(failedPlan, plan, releaseInfos); err != nil {
-		return plan, fmt.Errorf("add failure release operations: %w", err)
-	}
+	addFailureReleaseOperations(failedPlan, plan, releaseInfos)
 
 	if err := addFailureResourceOperations(failedPlan, plan, installableInfos); err != nil {
 		return plan, fmt.Errorf("add failure resource operations: %w", err)
@@ -70,9 +67,7 @@ func BuildPlan(ctx context.Context, installableInfos []*InstallableResourceInfo,
 		return plan, fmt.Errorf("add weighted substages: %w", err)
 	}
 
-	if err := addReleaseOperations(plan, releaseInfos); err != nil {
-		return plan, fmt.Errorf("add release operations: %w", err)
-	}
+	addReleaseOperations(plan, releaseInfos)
 
 	if err := addDeleteResourcesOps(plan, deletableInfos); err != nil {
 		return plan, fmt.Errorf("add delete resources operations: %w", err)
@@ -188,13 +183,13 @@ func connectInternalDeployDependencies(ctx context.Context, plan *Plan, instInfo
 	return nil
 }
 
-func addFailureReleaseOperations(failedPlan, plan *Plan, releaseInfos []*ReleaseInfo) error {
+func addFailureReleaseOperations(failedPlan, plan *Plan, releaseInfos []*ReleaseInfo) {
 	for _, info := range releaseInfos {
 		if !info.MustFailOnFailedDeploy {
 			continue
 		}
 
-		relID := releaseID(info.Release.Accessor.Namespace(), info.Release.Accessor.Name(), info.Release.Accessor.Version())
+		relID := releaseID(info.Release.Namespace(), info.Release.Name(), info.Release.Version())
 
 		releaseOpIDs := []string{
 			OperationID(OperationTypeCreateRelease, OperationVersionCreateRelease, 0, relID),
@@ -209,41 +204,25 @@ func addFailureReleaseOperations(failedPlan, plan *Plan, releaseInfos []*Release
 			continue
 		}
 
-		if err := addFailedReleaseOps(plan, info); err != nil {
-			return fmt.Errorf("add failed release ops for release: %w", err)
-		}
+		addFailedReleaseOps(plan, info)
 	}
-
-	return nil
 }
 
-func addReleaseOperations(plan *Plan, releaseInfos []*ReleaseInfo) error {
+func addReleaseOperations(plan *Plan, releaseInfos []*ReleaseInfo) {
 	for _, info := range releaseInfos {
 		switch info.Must {
 		case ReleaseTypeInstall:
-			if err := addPendingAndDeployedReleaseOps(plan, info, helmreleasecommon.StatusPendingInstall); err != nil {
-				return fmt.Errorf("add pending/deployed ops for release install: %w", err)
-			}
+			addPendingAndDeployedReleaseOps(plan, info, helmreleasecommon.StatusPendingInstall)
 		case ReleaseTypeUpgrade:
-			if err := addPendingAndDeployedReleaseOps(plan, info, helmreleasecommon.StatusPendingUpgrade); err != nil {
-				return fmt.Errorf("add pending/deployed ops for release upgrade: %w", err)
-			}
+			addPendingAndDeployedReleaseOps(plan, info, helmreleasecommon.StatusPendingUpgrade)
 		case ReleaseTypeRollback:
-			if err := addPendingAndDeployedReleaseOps(plan, info, helmreleasecommon.StatusPendingRollback); err != nil {
-				return fmt.Errorf("add pending/deployed ops for release rollback: %w", err)
-			}
+			addPendingAndDeployedReleaseOps(plan, info, helmreleasecommon.StatusPendingRollback)
 		case ReleaseTypeSupersede:
-			if err := addSupersedeReleaseOps(plan, info); err != nil {
-				return fmt.Errorf("add supersede ops for release: %w", err)
-			}
+			addSupersedeReleaseOps(plan, info)
 		case ReleaseTypeFail:
-			if err := addFailStuckReleaseOps(plan, info); err != nil {
-				return fmt.Errorf("add failed ops for stuck release: %w", err)
-			}
+			addFailStuckReleaseOps(plan, info)
 		case ReleaseTypeUninstall:
-			if err := addUninstallReleaseOps(plan, info); err != nil {
-				return fmt.Errorf("add uninstall ops for release: %w", err)
-			}
+			addUninstallReleaseOps(plan, info)
 		case ReleaseTypeDelete:
 			addDeleteReleaseOps(plan, info)
 		case ReleaseTypeNone:
@@ -251,8 +230,6 @@ func addReleaseOperations(plan *Plan, releaseInfos []*ReleaseInfo) error {
 			panic("unexpected release must condition")
 		}
 	}
-
-	return nil
 }
 
 func resolveDeployOpInStage(ctx context.Context, plan *Plan, instInfos []*InstallableResourceInfo, dep *resource.Dependency, sourceStage common.Stage, releaseNamespace string) ([]*Operation, error) {
@@ -552,14 +529,7 @@ func addDeleteResourcesOps(plan *Plan, infos []*DeletableResourceInfo) error {
 	return nil
 }
 
-func addFailStuckReleaseOps(plan *Plan, info *ReleaseInfo) error {
-	failedRel, err := info.Release.Accessor.Copy()
-	if err != nil {
-		return fmt.Errorf("copy release: %w", err)
-	}
-
-	failedRel.SetStatus(helmreleasecommon.StatusFailed)
-
+func addFailStuckReleaseOps(plan *Plan, info *ReleaseInfo) {
 	failOp := &Operation{
 		Type:     OperationTypeUpdateRelease,
 		Version:  OperationVersionUpdateRelease,
@@ -567,33 +537,22 @@ func addFailStuckReleaseOps(plan *Plan, info *ReleaseInfo) error {
 		Config: &OperationConfigUpdateRelease{
 			IgnoreNotFound:         true,
 			KeepDeployedTimestamps: true,
-			Release:                &release.VersionedRelease{Accessor: failedRel},
+			Release:                info.Release.WithStatus(helmreleasecommon.StatusFailed),
 		},
 	}
 	lo.Must0(plan.AddOperationChain().AddOperation(failOp).Stage(common.StageFinal).Do())
-
-	return nil
 }
 
-func addFailedReleaseOps(plan *Plan, info *ReleaseInfo) error {
-	failedRel, err := info.Release.Accessor.Copy()
-	if err != nil {
-		return fmt.Errorf("copy release: %w", err)
-	}
-
-	failedRel.SetStatus(helmreleasecommon.StatusFailed)
-
+func addFailedReleaseOps(plan *Plan, info *ReleaseInfo) {
 	failedOp := &Operation{
 		Type:     OperationTypeUpdateRelease,
 		Version:  OperationVersionUpdateRelease,
 		Category: OperationCategoryRelease,
 		Config: &OperationConfigUpdateRelease{
-			Release: &release.VersionedRelease{Accessor: failedRel},
+			Release: info.Release.WithStatus(helmreleasecommon.StatusFailed),
 		},
 	}
 	lo.Must0(plan.AddOperationChain().AddOperation(failedOp).Stage(common.StageInit).Do())
-
-	return nil
 }
 
 func addFailureResourceOperations(failedPlan, plan *Plan, infos []*InstallableResourceInfo) error {
@@ -803,80 +762,50 @@ func addMainStages(plan *Plan) error {
 	return nil
 }
 
-func addPendingAndDeployedReleaseOps(plan *Plan, info *ReleaseInfo, pendingStatus helmreleasecommon.Status) error {
-	pendingRel, err := info.Release.Accessor.Copy()
-	if err != nil {
-		return fmt.Errorf("copy release: %w", err)
-	}
-
-	pendingRel.SetStatus(pendingStatus)
-
+func addPendingAndDeployedReleaseOps(plan *Plan, info *ReleaseInfo, pendingStatus helmreleasecommon.Status) {
 	pendingOp := &Operation{
 		Type:     OperationTypeCreateRelease,
 		Version:  OperationVersionCreateRelease,
 		Category: OperationCategoryRelease,
 		Config: &OperationConfigCreateRelease{
-			Release: &release.VersionedRelease{Accessor: pendingRel},
+			Release: info.Release.WithStatus(pendingStatus),
 		},
 	}
 	lo.Must0(plan.AddOperationChain().AddOperation(pendingOp).Stage(common.StageInit).Do())
-
-	succeededRel, err := pendingRel.Copy()
-	if err != nil {
-		return fmt.Errorf("copy release: %w", err)
-	}
-
-	succeededRel.SetStatus(helmreleasecommon.StatusDeployed)
 
 	succeededOp := &Operation{
 		Type:     OperationTypeUpdateRelease,
 		Version:  OperationVersionUpdateRelease,
 		Category: OperationCategoryRelease,
 		Config: &OperationConfigUpdateRelease{
-			Release: &release.VersionedRelease{Accessor: succeededRel},
+			Release: info.Release.WithStatus(helmreleasecommon.StatusDeployed),
 		},
 	}
 	lo.Must0(plan.AddOperationChain().AddOperation(succeededOp).Stage(common.StageFinal).Do())
-
-	return nil
 }
 
-func addSupersedeReleaseOps(plan *Plan, info *ReleaseInfo) error {
-	supersededRel, err := info.Release.Accessor.Copy()
-	if err != nil {
-		return fmt.Errorf("copy release: %w", err)
-	}
-
-	supersededRel.SetStatus(helmreleasecommon.StatusSuperseded)
-
+func addSupersedeReleaseOps(plan *Plan, info *ReleaseInfo) {
 	supersedeOp := &Operation{
 		Type:     OperationTypeUpdateRelease,
 		Version:  OperationVersionUpdateRelease,
 		Category: OperationCategoryRelease,
 		Config: &OperationConfigUpdateRelease{
 			IgnoreNotFound: true,
-			Release:        &release.VersionedRelease{Accessor: supersededRel},
+			Release:        info.Release.WithStatus(helmreleasecommon.StatusSuperseded),
 		},
 	}
 	lo.Must0(plan.AddOperationChain().AddOperation(supersedeOp).Stage(common.StageFinal).Do())
-
-	return nil
 }
 
-func addUninstallReleaseOps(plan *Plan, info *ReleaseInfo) error {
-	uninstallingRel, err := info.Release.Accessor.Copy()
-	if err != nil {
-		return fmt.Errorf("copy release: %w", err)
-	}
-
-	uninstallingRel.SetStatus(helmreleasecommon.StatusUninstalling)
+func addUninstallReleaseOps(plan *Plan, info *ReleaseInfo) {
+	uninstallingRel := info.Release.WithStatus(helmreleasecommon.StatusUninstalling)
 
 	uninstallingOp := &Operation{
 		Type:     OperationTypeUpdateRelease,
 		Version:  OperationVersionUpdateRelease,
 		Category: OperationCategoryRelease,
 		Config: &OperationConfigUpdateRelease{
-			Release: &release.VersionedRelease{Accessor: uninstallingRel},
+			Release: uninstallingRel,
 		},
 	}
 	lo.Must0(plan.AddOperationChain().AddOperation(uninstallingOp).Stage(common.StageInit).Do())
@@ -892,8 +821,6 @@ func addUninstallReleaseOps(plan *Plan, info *ReleaseInfo) error {
 		},
 	}
 	lo.Must0(plan.AddOperationChain().AddOperation(uninstalledOp).Stage(common.StageFinal).Do())
-
-	return nil
 }
 
 func addWeightedSubStages(plan *Plan, infos []*InstallableResourceInfo) error {

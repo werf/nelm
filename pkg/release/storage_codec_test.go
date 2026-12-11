@@ -5,7 +5,9 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,58 +88,6 @@ func TestDecodeStoredObject_TakesNamespaceFromObjectWhenBodyHasNone(t *testing.T
 	assert.Equal(t, "helm", obj.Labels["owner"], "the decoded release must not share labels with the stored object")
 }
 
-func TestDecodeStoredSummary_MatchesFullDecode(t *testing.T) {
-	rls := newTestReleaseWithStatus("myrel", 3, helmreleasecommon.StatusDeployed)
-	rls.Manifest = "kind: ConfigMap"
-	rls.Info.LastDeployed = time.Date(2025, 1, 2, 3, 4, 5, 6, time.UTC)
-	rls.Info.Annotations = map[string]string{"managed-by": "deckhouse"}
-	rls.Chart = &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "mychart", Version: "1.2.3", AppVersion: "4.5.6"}}
-	obj := &storedObject{Namespace: "ns", Key: "key", Body: encodeHelmRelease(t, rls)}
-
-	summary, err := decodeStoredSummary(obj)
-	require.NoError(t, err)
-	assert.Equal(t, &ReleaseSummary{
-		Annotations: map[string]string{"managed-by": "deckhouse"},
-		Chart:       &ReleaseSummaryChart{AppVersion: "4.5.6", Name: "mychart", Version: "1.2.3"},
-		DeployedAt:  rls.Info.LastDeployed,
-	}, summary)
-
-	full, err := decodeStoredObject(obj)
-	require.NoError(t, err)
-	assert.True(t, full.Info.LastDeployed.Equal(summary.DeployedAt))
-}
-
-func TestDecodeStoredSummary_OptionalFields(t *testing.T) {
-	for name, body := range map[string]string{
-		"no chart":           `{"info":{"status":"deployed"}}`,
-		"chart without meta": `{"info":{"status":"deployed"},"chart":{}}`,
-		"empty deploy time":  `{"info":{"last_deployed":""}}`,
-		"null deploy time":   `{"info":{"last_deployed":null}}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			summary, err := decodeStoredSummary(&storedObject{Body: []byte(base64.StdEncoding.EncodeToString([]byte(body)))})
-			require.NoError(t, err)
-			assert.Nil(t, summary.Chart)
-			assert.True(t, summary.DeployedAt.IsZero())
-		})
-	}
-}
-
-func TestDecodeStoredSummary_Undecodable(t *testing.T) {
-	for name, body := range map[string][]byte{
-		"garbage":          []byte("not base64!"),
-		"no info":          []byte(base64.StdEncoding.EncodeToString([]byte(`{"name":"myrel"}`))),
-		"bad deploy time":  []byte(base64.StdEncoding.EncodeToString([]byte(`{"info":{"last_deployed":"yesterday"}}`))),
-		"bad annotations":  []byte(base64.StdEncoding.EncodeToString([]byte(`{"info":{"annotations":{"a":1}}}`))),
-		"trailing release": []byte(base64.StdEncoding.EncodeToString([]byte(`{"info":{}}{}`))),
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := decodeStoredSummary(&storedObject{Namespace: "ns", Key: "key", Body: body})
-			require.ErrorIs(t, err, ErrReleaseUndecodable)
-		})
-	}
-}
-
 func TestEncodeRelease_ReadableByHelm(t *testing.T) {
 	rls := newTestReleaseWithStatus("myrel", 2, helmreleasecommon.StatusSuperseded)
 	rls.Manifest = "kind: Secret"
@@ -157,4 +107,100 @@ func TestEncodeRelease_ReadableByHelm(t *testing.T) {
 	helmDecoded := &helmrelease.Release{}
 	require.NoError(t, json.Unmarshal(data, helmDecoded))
 	assert.Equal(t, rls, helmDecoded)
+}
+
+func TestMultipartManifestMarker(t *testing.T) {
+	var escaped strings.Builder
+	escaped.WriteByte('"')
+
+	for _, char := range multipartManifest {
+		fmt.Fprintf(&escaped, `\u%04x`, char)
+	}
+
+	escaped.WriteByte('"')
+
+	var marker multipartManifestMarker
+	require.NoError(t, json.Unmarshal([]byte(escaped.String()), &marker))
+	assert.True(t, bool(marker))
+	require.NoError(t, json.Unmarshal([]byte(`"`+strings.Repeat("x", 4096)+`"`), &marker))
+	assert.False(t, bool(marker))
+	require.Error(t, json.Unmarshal([]byte(`{}`), &marker))
+}
+
+func TestOrdinaryStorageReadsExactNumbers(t *testing.T) {
+	ctx := t.Context()
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newTestMultipartStorage(t, kind)
+			rls := newTestReleaseWithStatus("ordinary", 1, helmreleasecommon.StatusDeployed)
+			rls.Config = map[string]any{"nested": []any{json.Number("1.25"), json.Number("9007199254740993"), "3"}}
+			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
+
+			ordinary, err := getTestRelease(ctx, s.storage, rls.Name, rls.Version)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Config, ordinary.Config())
+
+			history, err := BuildHistory(ctx, rls.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+			require.NoError(t, err)
+			fromHistory, err := historyTestRelease(ctx, history, rls.Version)
+			require.NoError(t, err)
+			assert.Equal(t, rls.Config, fromHistory.Config())
+		})
+	}
+}
+
+func TestRevisionSummary_MatchesFullDecode(t *testing.T) {
+	storage := newReleaseStorage("ns", newMemoryStorageBackend(), 0)
+	rls := newTestReleaseWithStatus("myrel", 3, helmreleasecommon.StatusDeployed)
+	rls.Manifest = "kind: ConfigMap"
+	rls.Info.LastDeployed = time.Date(2025, 1, 2, 3, 4, 5, 6, time.UTC)
+	rls.Info.Annotations = map[string]string{"managed-by": "deckhouse"}
+	rls.Chart = &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "mychart", Version: "1.2.3", AppVersion: "4.5.6"}}
+	obj := &storedObject{Namespace: "ns", Key: "key", Body: encodeHelmRelease(t, rls)}
+
+	row := storage.revisionSummary(t.Context(), Revision{}, obj)
+	require.NoError(t, row.DecodeErr)
+
+	assert.Equal(t, &ReleaseSummary{
+		Annotations: map[string]string{"managed-by": "deckhouse"},
+		Chart:       &ReleaseSummaryChart{AppVersion: "4.5.6", Name: "mychart", Version: "1.2.3"},
+		DeployedAt:  rls.Info.LastDeployed,
+	}, row.Summary)
+
+	full, err := decodeStoredObject(obj)
+	require.NoError(t, err)
+	assert.True(t, full.Info.LastDeployed.Equal(row.Summary.DeployedAt))
+}
+
+func TestRevisionSummary_OptionalFields(t *testing.T) {
+	storage := newReleaseStorage("ns", newMemoryStorageBackend(), 0)
+	for name, body := range map[string]string{
+		"no chart":           `{"info":{"status":"deployed"}}`,
+		"chart without meta": `{"info":{"status":"deployed"},"chart":{}}`,
+		"empty deploy time":  `{"info":{"last_deployed":""}}`,
+		"null deploy time":   `{"info":{"last_deployed":null}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			row := storage.revisionSummary(t.Context(), Revision{}, &storedObject{Body: []byte(base64.StdEncoding.EncodeToString([]byte(body)))})
+			require.NoError(t, row.DecodeErr)
+			assert.Nil(t, row.Summary.Chart)
+			assert.True(t, row.Summary.DeployedAt.IsZero())
+		})
+	}
+}
+
+func TestRevisionSummary_Undecodable(t *testing.T) {
+	storage := newReleaseStorage("ns", newMemoryStorageBackend(), 0)
+	for name, body := range map[string][]byte{
+		"garbage":          []byte("not base64!"),
+		"no info":          []byte(base64.StdEncoding.EncodeToString([]byte(`{"name":"myrel"}`))),
+		"bad deploy time":  []byte(base64.StdEncoding.EncodeToString([]byte(`{"info":{"last_deployed":"yesterday"}}`))),
+		"bad annotations":  []byte(base64.StdEncoding.EncodeToString([]byte(`{"info":{"annotations":{"a":1}}}`))),
+		"trailing release": []byte(base64.StdEncoding.EncodeToString([]byte(`{"info":{}}{}`))),
+	} {
+		t.Run(name, func(t *testing.T) {
+			row := storage.revisionSummary(t.Context(), Revision{}, &storedObject{Namespace: "ns", Key: "key", Body: body})
+			require.ErrorIs(t, row.DecodeErr, ErrReleaseUndecodable)
+		})
+	}
 }

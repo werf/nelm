@@ -8,7 +8,6 @@ import (
 	"github.com/dominikbraun/graph"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	"github.com/mitchellh/copystructure"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/suite"
 
@@ -38,8 +37,11 @@ func (s *BuildPlanSuite) SetupSuite() {
 	s.cmpOpts = cmp.Options{
 		cmpopts.EquateEmpty(),
 		test.IgnoreEdgeOption(),
-		cmp.Comparer(func(a, b helmrel.Accessor) bool {
-			return cmp.Equal(a.Releaser(), b.Releaser())
+		cmp.Comparer(func(a, b *release.LazyRelease) bool {
+			aRel, aErr := a.Release(context.Background())
+			bRel, bErr := b.Release(context.Background())
+
+			return aErr == nil && bErr == nil && cmp.Equal(aRel.Releaser(), bRel.Releaser())
 		}),
 		cmpopts.SortSlices(func(a, b *plan.Operation) bool {
 			return a.ID() < b.ID()
@@ -232,18 +234,12 @@ func (s *BuildPlanSuite) TestBuildPlan() {
 					},
 				}
 
-				updatedRelRaw, err := copystructure.Copy(releaseInfos[0].Release.Accessor.Releaser())
-				s.Require().NoError(err)
-
-				updatedRel := updatedRelRaw.(*helmrelease.Release)
-				updatedRel.Info.Status = helmreleasestatus.StatusDeployed
-
 				updateReleaseOp := &plan.Operation{
 					Type:     plan.OperationTypeUpdateRelease,
 					Version:  plan.OperationVersionUpdateRelease,
 					Category: plan.OperationCategoryRelease,
 					Config: &plan.OperationConfigUpdateRelease{
-						Release: &release.VersionedRelease{Accessor: lo.Must(helmrel.NewAccessor(updatedRel))},
+						Release: releaseInfos[0].Release.WithStatus(helmreleasestatus.StatusDeployed),
 					},
 				}
 
@@ -1419,7 +1415,7 @@ func defaultReleaseInfo(releaseName, releaseNamespace string) *plan.ReleaseInfo 
 			Status:    rel.Info.Status.String(),
 			Version:   rel.Version,
 		},
-		Release:                &release.VersionedRelease{Accessor: lo.Must(helmrel.NewAccessor(rel))},
+		Release:                release.NewLazyRelease(lo.Must(helmrel.NewAccessor(rel))),
 		Must:                   plan.ReleaseTypeInstall,
 		MustFailOnFailedDeploy: true,
 	}

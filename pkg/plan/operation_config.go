@@ -162,31 +162,31 @@ func (c *OperationConfigTrackAbsence) IDHuman() string {
 }
 
 type OperationConfigCreateRelease struct {
-	Release *release.VersionedRelease `json:"release"`
+	Release *release.LazyRelease `json:"release"`
 }
 
 func (c *OperationConfigCreateRelease) ID() string {
-	return releaseID(c.Release.Accessor.Namespace(), c.Release.Accessor.Name(), c.Release.Accessor.Version())
+	return releaseID(c.Release.Namespace(), c.Release.Name(), c.Release.Version())
 }
 
 func (c *OperationConfigCreateRelease) IDHuman() string {
-	return releaseIDHuman(c.Release.Accessor.Namespace(), c.Release.Accessor.Name(), c.Release.Accessor.Version())
+	return releaseIDHuman(c.Release.Namespace(), c.Release.Name(), c.Release.Version())
 }
 
 type OperationConfigUpdateRelease struct {
 	// IgnoreNotFound makes a revision deleted meanwhile, e.g. pruned by the history limit when the new
 	// revision was created, not an error.
-	IgnoreNotFound         bool                      `json:"ignoreNotFound,omitempty"`
-	KeepDeployedTimestamps bool                      `json:"keepDeployedTimestamps,omitempty"`
-	Release                *release.VersionedRelease `json:"release"`
+	IgnoreNotFound         bool                 `json:"ignoreNotFound,omitempty"`
+	KeepDeployedTimestamps bool                 `json:"keepDeployedTimestamps,omitempty"`
+	Release                *release.LazyRelease `json:"release"`
 }
 
 func (c *OperationConfigUpdateRelease) ID() string {
-	return releaseID(c.Release.Accessor.Namespace(), c.Release.Accessor.Name(), c.Release.Accessor.Version())
+	return releaseID(c.Release.Namespace(), c.Release.Name(), c.Release.Version())
 }
 
 func (c *OperationConfigUpdateRelease) IDHuman() string {
-	return releaseIDHuman(c.Release.Accessor.Namespace(), c.Release.Accessor.Name(), c.Release.Accessor.Version())
+	return releaseIDHuman(c.Release.Namespace(), c.Release.Name(), c.Release.Version())
 }
 
 type OperationConfigDeleteRelease struct {

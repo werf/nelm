@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/release"
 )
@@ -35,8 +34,8 @@ type ReleaseType string
 // Data class, which stores all info to make a decision on what to do with the release revision
 // in the plan.
 type ReleaseInfo struct {
-	Revision release.Revision          `json:"revision"`
-	Release  *release.VersionedRelease `json:"release"`
+	Revision release.Revision     `json:"revision"`
+	Release  *release.LazyRelease `json:"release"`
 
 	Must                   ReleaseType `json:"must"`
 	MustFailOnFailedDeploy bool        `json:"mustFailOnFailedDeploy"`
@@ -46,29 +45,29 @@ type ReleaseInfo struct {
 // do with each release revision. Compute here as much as you can: Release shouldn't be used for
 // decision making (its just a JSON representation of a Helm release) and BuildPlan is complex
 // enough already.
-func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevReleases []helmrel.Accessor, newRel helmrel.Accessor) ([]*ReleaseInfo, error) {
+func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevReleases []*release.LazyRelease, newRel *release.LazyRelease) ([]*ReleaseInfo, error) {
 	var infos []*ReleaseInfo
 	switch deployType {
 	case common.DeployTypeInitial, common.DeployTypeInstall:
 		infos = append(infos, &ReleaseInfo{
 			Must:                   ReleaseTypeInstall,
 			MustFailOnFailedDeploy: true,
-			Release:                &release.VersionedRelease{Accessor: newRel},
-			Revision:               release.NewRevisionFromAccessor(newRel),
+			Release:                newRel,
+			Revision:               newRel.Revision(),
 		})
 	case common.DeployTypeUpgrade:
 		infos = append(infos, &ReleaseInfo{
 			Must:                   ReleaseTypeUpgrade,
 			MustFailOnFailedDeploy: true,
-			Release:                &release.VersionedRelease{Accessor: newRel},
-			Revision:               release.NewRevisionFromAccessor(newRel),
+			Release:                newRel,
+			Revision:               newRel.Revision(),
 		})
 	case common.DeployTypeRollback:
 		infos = append(infos, &ReleaseInfo{
 			Must:                   ReleaseTypeRollback,
 			MustFailOnFailedDeploy: true,
-			Release:                &release.VersionedRelease{Accessor: newRel},
-			Revision:               release.NewRevisionFromAccessor(newRel),
+			Release:                newRel,
+			Revision:               newRel.Revision(),
 		})
 	default:
 		panic("unexpected deploy type")
@@ -76,7 +75,7 @@ func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevRe
 
 	for _, rel := range prevReleases {
 		var must ReleaseType
-		switch status := helmreleasecommon.Status(rel.Status()); {
+		switch status := rel.Status(); {
 		case status == helmreleasecommon.StatusDeployed:
 			must = ReleaseTypeSupersede
 		case status.IsPending():
@@ -87,49 +86,49 @@ func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevRe
 
 		infos = append(infos, &ReleaseInfo{
 			Must:     must,
-			Release:  &release.VersionedRelease{Accessor: rel},
-			Revision: release.NewRevisionFromAccessor(rel),
+			Release:  rel,
+			Revision: rel.Revision(),
 		})
 	}
 
 	return infos, nil
 }
 
-// Build ReleaseInfos for an uninstall. Only the last revision needs a release body, since it is the
-// only one whose status is rewritten; older revisions are dropped by name and version alone.
-func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Revision, lastRel helmrel.Accessor) ([]*ReleaseInfo, error) {
+// BuildUninstallReleaseInfos requires the release only for the last revision, whose status
+// is updated during uninstall. Older revisions are deleted by name and version.
+func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Revision, lastRel *release.LazyRelease) ([]*ReleaseInfo, error) {
 	if len(revisions) == 0 {
 		return nil, nil
 	}
 
-	lastRevision := revisions[len(revisions)-1]
-
 	if lastRel == nil {
-		return nil, fmt.Errorf("no release body for the last revision %d", lastRevision.Version)
+		return nil, fmt.Errorf("uninstall release is required")
 	}
 
+	lastRevision := revisions[len(revisions)-1]
 	if lastRel.Version() != lastRevision.Version {
-		return nil, fmt.Errorf("release body revision %d does not match the last revision %d", lastRel.Version(), lastRevision.Version)
+		return nil, fmt.Errorf("uninstall release revision %d does not match the last revision %d", lastRel.Version(), lastRevision.Version)
+	}
+
+	if lastRel.Name() != lastRevision.Name || lastRel.Namespace() != lastRevision.Namespace {
+		return nil, fmt.Errorf("uninstall release identity does not match history")
 	}
 
 	infos := make([]*ReleaseInfo, 0, len(revisions))
-	for i, revision := range revisions {
-		if i < len(revisions)-1 {
-			infos = append(infos, &ReleaseInfo{
-				Must:     ReleaseTypeDelete,
-				Revision: revision,
-			})
 
-			continue
-		}
-
+	for _, revision := range revisions[:len(revisions)-1] {
 		infos = append(infos, &ReleaseInfo{
-			Must:                   ReleaseTypeUninstall,
-			MustFailOnFailedDeploy: true,
-			Release:                &release.VersionedRelease{Accessor: lastRel},
-			Revision:               revision,
+			Must:     ReleaseTypeDelete,
+			Revision: revision,
 		})
 	}
+
+	infos = append(infos, &ReleaseInfo{
+		Must:                   ReleaseTypeUninstall,
+		MustFailOnFailedDeploy: true,
+		Release:                lastRel,
+		Revision:               lastRevision,
+	})
 
 	return infos, nil
 }

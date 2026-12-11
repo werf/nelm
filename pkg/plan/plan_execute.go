@@ -16,6 +16,7 @@ import (
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/kubedog/pkg/informer"
 	"github.com/werf/nelm/v2/pkg/common"
+	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
 	"github.com/werf/nelm/v2/pkg/release"
@@ -315,7 +316,7 @@ func execOpCreate(ctx context.Context, op *Operation, releaseNamespace string, c
 func execOpCreateRelease(ctx context.Context, op *Operation, history release.Historier) error {
 	opConfig := op.Config.(*OperationConfigCreateRelease)
 
-	if err := history.CreateRelease(ctx, opConfig.Release.Accessor); err != nil {
+	if err := history.CreateRelease(ctx, opConfig.Release); err != nil {
 		return fmt.Errorf("create release: %w", err)
 	}
 
@@ -361,11 +362,22 @@ func execOpUpdate(ctx context.Context, op *Operation, releaseNamespace string, c
 func execOpUpdateRelease(ctx context.Context, op *Operation, history release.Historier) error {
 	opConfig := op.Config.(*OperationConfigUpdateRelease)
 
-	if err := history.UpdateRelease(ctx, opConfig.Release.Accessor, release.UpdateReleaseOptions{
+	if opConfig.Release == nil {
+		return errors.New("release is required for release update")
+	}
+
+	if err := history.UpdateReleaseState(ctx, opConfig.Release, release.UpdateReleaseStateOptions{
 		KeepDeployedTimestamps: opConfig.KeepDeployedTimestamps,
 	}); err != nil {
-		if opConfig.IgnoreNotFound && errors.Is(err, release.ErrReleaseNotFound) {
-			return nil
+		if errors.Is(err, release.ErrReleaseNotFound) {
+			if opConfig.IgnoreNotFound {
+				return nil
+			}
+
+			// Plans saved before supersede operations got IgnoreNotFound still rely on it.
+			if opConfig.Release.Status() == helmreleasecommon.StatusSuperseded {
+				return nil
+			}
 		}
 
 		return fmt.Errorf("update release: %w", err)

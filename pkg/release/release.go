@@ -57,9 +57,10 @@ type IsReleaseUpToDateResult struct {
 
 // Check if the new Release is up-to-date compared to the old Release. It doesn't check any
 // resources of the release in the cluster, just compares Release objects. Manifests of resources
-// that don't trigger releases are not compared.
-func IsReleaseUpToDate(oldRel, newRel helmrel.Accessor) (IsReleaseUpToDateResult, error) {
-	if oldRel == nil {
+// that don't trigger releases are not compared. The resources group of a deployed previous
+// release is read if it was not read yet.
+func IsReleaseUpToDate(ctx context.Context, prevRel *LazyRelease, newRel helmrel.Accessor) (IsReleaseUpToDateResult, error) {
+	if prevRel == nil {
 		return IsReleaseUpToDateResult{Reason: ReleaseOutdatedReasonNoPreviousRelease}, nil
 	}
 
@@ -67,8 +68,13 @@ func IsReleaseUpToDate(oldRel, newRel helmrel.Accessor) (IsReleaseUpToDateResult
 		cmpopts.EquateEmpty(),
 	}
 
-	if oldRel.Status() != helmreleasecommon.StatusDeployed.String() {
+	if prevRel.Status() != helmreleasecommon.StatusDeployed {
 		return IsReleaseUpToDateResult{Reason: ReleaseOutdatedReasonReleaseStatusNotDeployed}, nil
+	}
+
+	oldRel, err := prevRel.resourcesRelease(ctx)
+	if err != nil {
+		return IsReleaseUpToDateResult{}, fmt.Errorf("get previous release resources: %w", err)
 	}
 
 	if oldRel.Notes() != newRel.Notes() {

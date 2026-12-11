@@ -58,7 +58,7 @@ func TestReleaseInstallProgressPhasesEmptyChartThenSkipped(t *testing.T) {
 	}
 }
 
-func TestReleaseInstallProgressPhasesPlanningBeforeDeployedBodyRead(t *testing.T) {
+func TestReleaseInstallProgressPhasesIncludeHeadClassificationAndPlanning(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	addProgressPhaseRevision(t, api, 1, "")
 	addProgressPhaseRevision(t, api, 2, "")
@@ -97,16 +97,20 @@ func TestReleaseInstallProgressPhasesPlanningBeforeDeployedBodyRead(t *testing.T
 	assert.Equal(t, helmreleasestatus.Status("skipped"), result.Release.Status)
 
 	var observed []progrep.ProgressReport
-	select {
-	case observed = <-bodyReadReports:
-	default:
-		t.Fatal("the deployed release body was not requested")
+
+	planningReadFound := false
+	for len(bodyReadReports) > 0 {
+		batch := <-bodyReadReports
+		if len(batch) > 0 && batch[len(batch)-1].CurrentPhase == progrep.PhaseKindPlanning {
+			planningReadFound = true
+		}
+
+		observed = append(observed, batch...)
 	}
 
-	initialReports := observed
-	require.NotEmpty(t, initialReports)
-	assert.Equal(t, progrep.PhaseKindPlanning, initialReports[len(initialReports)-1].CurrentPhase)
+	require.True(t, planningReadFound, "release-info payload loading must happen during planning")
 	observed = append(observed, progressPhaseReports(t, ch)...)
+
 	assert.Equal(t, []progrep.PhaseKind{progrep.PhaseKindInitializing, progrep.PhaseKindRendering, progrep.PhaseKindAnalyzing, progrep.PhaseKindPlanning, progrep.PhaseKindExecuting}, progressPhaseSequence(observed))
 }
 

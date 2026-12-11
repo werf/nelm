@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -50,6 +51,7 @@ import (
 	helmaction "github.com/werf/nelm/v2/pkg/helm/pkg/action"
 	"github.com/werf/nelm/v2/pkg/helm/pkg/provenance"
 	"github.com/werf/nelm/v2/pkg/helm/pkg/registry"
+	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/legacy/progrep"
@@ -71,7 +73,10 @@ metadata:
 	secretValuesTypesSecretKey = "0123456789abcdef0123456789abcdef"
 )
 
-var _ io.Writer = (*blockingLogWriter)(nil)
+var (
+	_ io.Writer      = (*blockingLogWriter)(nil)
+	_ revisionLoader = (*fakeRevisionLoader)(nil)
+)
 
 type latestReleaseListLoads struct {
 	errs      []error
@@ -183,11 +188,12 @@ type progressPhasesAPIState struct {
 	failConfigMaps map[string]bool
 	// failedApplyPersists makes a forbidden apply of failConfigMaps still store the ConfigMap, as
 	// when the response to a persisted write is lost.
-	failedApplyPersists  bool
-	namespaceDeleted     bool
-	requests             []string
-	retainNamespace      bool
-	trackNamespaceStatus int
+	failedApplyPersists   bool
+	forbiddenListSelector string
+	namespaceDeleted      bool
+	requests              []string
+	retainNamespace       bool
+	trackNamespaceStatus  int
 	// updateMissingConfigMapNotFound makes PUT of a missing ConfigMap fail as in a real cluster
 	// instead of creating it.
 	updateMissingConfigMapNotFound bool
@@ -261,6 +267,12 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 				switch r.Method {
 				case http.MethodGet:
 					if key == "" {
+						if s.forbiddenListSelector != "" && r.URL.Query().Get("labelSelector") == s.forbiddenListSelector {
+							status = http.StatusForbidden
+
+							break
+						}
+
 						selector, err := labels.Parse(r.URL.Query().Get("labelSelector"))
 						if err != nil {
 							t.Errorf("parse label selector: %s", err)
@@ -321,7 +333,7 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 					}
 
 					cm.Kind, cm.APIVersion = "ConfigMap", "v1"
-					cm.Namespace, cm.ResourceVersion = "progress-ns", "1"
+					cm.Namespace, cm.ResourceVersion, cm.UID = "progress-ns", fmt.Sprint(len(s.requests)), types.UID("uid-"+cm.Name)
 
 					if r.Method == http.MethodPut && s.failConfigMaps[cm.Name] {
 						delete(s.failConfigMaps, cm.Name)
@@ -486,6 +498,41 @@ func (w *blockingLogWriter) Write(p []byte) (int, error) {
 	})
 
 	return len(p), nil
+}
+
+type fakeRevisionLoader struct {
+	getErr         error
+	gets           []int
+	prunedSet      map[int]bool
+	revisions      []release.Revision
+	revisionsErr   error
+	undecodableSet map[int]bool
+}
+
+func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
+	l.gets = append(l.gets, revision.Version)
+
+	if l.prunedSet[revision.Version] {
+		return nil, release.ErrReleaseNotFound
+	}
+
+	if l.undecodableSet[revision.Version] {
+		return nil, fmt.Errorf("%w: rev %d", release.ErrReleaseUndecodable, revision.Version)
+	}
+
+	if l.getErr != nil {
+		return nil, l.getErr
+	}
+
+	return &release.RevisionData{Revision: revision, Loaded: opts, Resources: &release.RevisionResources{}}, nil
+}
+
+func (l *fakeRevisionLoader) Revisions(ctx context.Context) ([]release.Revision, error) {
+	if l.revisionsErr != nil {
+		return nil, l.revisionsErr
+	}
+
+	return l.revisions, nil
 }
 
 func newDeleteCandidatesInstallOptions(t *testing.T, api *progressPhasesAPI, manifest string) ReleaseInstallOptions {
@@ -762,7 +809,7 @@ func addProgressPhaseRevisionWithStatus(t *testing.T, api *progressPhasesAPI, re
 	api.state.RWTransaction(func(s *progressPhasesAPIState) {
 		s.configMaps[key] = corev1.ConfigMap{
 			TypeMeta: metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
-			ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: "progress-ns", Labels: map[string]string{
+			ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: "progress-ns", UID: types.UID("uid-" + key), ResourceVersion: "1", Labels: map[string]string{
 				"owner": "helm", "name": "progress-release", "version": fmt.Sprint(revision), "status": status.String(),
 			}},
 			Data: map[string]string{"release": base64.StdEncoding.EncodeToString(body)},
@@ -827,6 +874,19 @@ func appliedKeptResourceValues(api *progressPhasesAPI) []string {
 	})
 
 	return values
+}
+
+func authenticatedMultipartProxy(token string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+
+			return
+		}
+
+		r.Header.Del("Authorization")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // buildChartCopyTestChart returns a chart archive with the files under the app directory.
@@ -917,6 +977,15 @@ func encryptSecretValuesTypesFile(t *testing.T, outputPath string) {
 		SecretKey:      secretValuesTypesSecretKey,
 		TempDirPath:    t.TempDir(),
 	}))
+}
+
+func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namespace, name string, version int) (helmrelease.Accessor, error) {
+	accessor, err := release.NewLazyReleaseFromRevision(release.Revision{Name: name, Namespace: namespace, Version: version}, storage).Release(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load release: %w", err)
+	}
+
+	return accessor, nil
 }
 
 func gzipChartCopyTestData(t *testing.T, data []byte) []byte {
@@ -1106,6 +1175,24 @@ func newSecretValuesTypesChart(t *testing.T) string {
 	require.NoError(t, os.CopyFS(path, os.DirFS("testdata/secret-values-types/chart")))
 
 	return path
+}
+
+func newTestReleaseGetData(t *testing.T, accessor helmrelease.Accessor) *release.RevisionData {
+	t.Helper()
+
+	rls, err := release.ReleaserToV1Release(accessor.Releaser())
+	require.NoError(t, err)
+
+	return &release.RevisionData{
+		Revision:     release.Revision{Name: accessor.Name(), Namespace: accessor.Namespace(), Version: accessor.Version(), Status: accessor.Status(), Annotations: accessor.Annotations()},
+		LastDeployed: accessor.DeployedAt(),
+		Chart:        &release.ReleaseSummaryChart{Name: rls.Chart.Name(), Version: rls.Chart.Metadata.Version, AppVersion: rls.Chart.Metadata.AppVersion},
+		Labels:       rls.Labels,
+		Loaded:       release.LoadRevisionOptions{Resources: true, Archive: true},
+		Resources:    &release.RevisionResources{Manifest: rls.Manifest, Hooks: rls.Hooks, UnstoredManifest: rls.UnstoredManifest, Notes: rls.Info.Notes},
+		Config:       rls.Config,
+		Archive:      rls.Chart,
+	}
 }
 
 func newTestReleaseSummary() *release.ReleaseSummary {

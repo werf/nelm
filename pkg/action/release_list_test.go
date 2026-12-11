@@ -2,6 +2,7 @@ package action
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/werf/logboek"
 	"github.com/werf/nelm/v2/pkg/common"
@@ -43,7 +46,7 @@ func TestBuildReleaseHistoryResult(t *testing.T) {
 		{Revision: release.Revision{Namespace: "ns", Name: "myrel", Version: 3, Status: "failed"}, DecodeErr: release.ErrReleaseUndecodable},
 	}}
 
-	result, err := buildReleaseHistoryResult(ctx, storage, "myrel", 5)
+	result, err := buildReleaseHistoryResult(ctx, storage, "myrel", "ns", 5)
 	require.NoError(t, err)
 	assert.Equal(t, "myrel", storage.historyName)
 	assert.Equal(t, 5, storage.historyLimit)
@@ -59,8 +62,19 @@ func TestBuildReleaseHistoryResult(t *testing.T) {
 	assert.Equal(t, &ReleaseHistoryResultRelease{Name: "myrel", Namespace: "ns", Revision: 3, Status: helmreleasestatus.StatusFailed}, result.Releases[2])
 	require.NotPanics(t, func() { buildReleaseHistoryOutputTable(ctx, result).Render() })
 
-	_, err = buildReleaseHistoryResult(ctx, &latestReleaseListStorager{err: errors.New("connection refused")}, "myrel", 0)
+	_, err = buildReleaseHistoryResult(ctx, &latestReleaseListStorager{err: errors.New("connection refused")}, "myrel", "ns", 0)
 	require.ErrorContains(t, err, "connection refused")
+}
+
+func TestBuildReleaseHistoryResultEmptySelection(t *testing.T) {
+	storage := &latestReleaseListStorager{}
+	_, err := buildReleaseHistoryResult(t.Context(), storage, "myrel", "ns", 1)
+	require.Equal(t, &ReleaseNotFoundError{ReleaseName: "myrel", ReleaseNamespace: "ns"}, err)
+
+	storage.historySummaries = []release.RevisionSummary{}
+	result, err := buildReleaseHistoryResult(t.Context(), storage, "myrel", "ns", 1)
+	require.NoError(t, err)
+	assert.Equal(t, []*ReleaseHistoryResultRelease{}, result.Releases)
 }
 
 func TestBuildReleaseListResultBackendError(t *testing.T) {
@@ -209,12 +223,12 @@ func TestBuildReleaseListResultMetadataAnnotationsOnlyForLibrary(t *testing.T) {
 	}
 }
 
-func TestBuildReleaseListResultProjectsAndSorts(t *testing.T) {
+func TestBuildReleaseListResultProjectsStorageSummaries(t *testing.T) {
 	ctx := context.Background()
 	storage := &latestReleaseListStorager{latestSummaries: []release.RevisionSummary{
-		newLatestRevisionSummary("z", "same", 3),
-		newLatestRevisionSummary("a", "same", 10),
 		newLatestRevisionSummary("a", "other", 1),
+		newLatestRevisionSummary("a", "same", 10),
+		newLatestRevisionSummary("z", "same", 3),
 	}}
 
 	result, err := buildReleaseListResult(ctx, storage, "packageChecksum")
@@ -284,6 +298,74 @@ func TestListsReleasesByMetadata(t *testing.T) {
 		{opts: ReleaseListOptions{OutputFormat: common.OutputFormatTable, OutputNoPrint: true, LegacyMetadataOnly: true}, expected: true},
 	} {
 		assert.Equal(t, tt.expected, listsReleasesByMetadata(tt.opts), "%+v", tt.opts)
+	}
+}
+
+func TestReleaseListKeepsHealthyReleaseWithDeletingLatest(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+
+	const namespace = "progress-ns"
+
+	ctx := logboek.NewContext(t.Context(), logboek.NewLogger(io.Discard, io.Discard))
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		for _, name := range []string{"healthy", "held"} {
+			key := fmt.Sprintf("sh.helm.release.v1.%s.v1", name)
+			body := fmt.Sprintf(`{"name":%q,"namespace":%q,"version":1,"info":{"status":"deployed"},"chart":{"metadata":{"name":"chart"}}}`, name, namespace)
+
+			cm := corev1.ConfigMap{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+				ObjectMeta: metav1.ObjectMeta{
+					Name: key, Namespace: namespace,
+					Labels: map[string]string{"owner": "helm", "name": name, "version": "1", "status": "deployed"},
+				},
+				Data: map[string]string{"release": base64.StdEncoding.EncodeToString([]byte(body))},
+			}
+			if name == "held" {
+				cm.DeletionTimestamp = lo.ToPtr(metav1.Now())
+				cm.Finalizers = []string{"test.nelm.io/hold"}
+			}
+
+			s.configMaps[key] = cm
+		}
+	})
+
+	const (
+		healthyGet = "GET /api/v1/namespaces/progress-ns/configmaps/sh.helm.release.v1.healthy.v1"
+		heldGet    = "GET /api/v1/namespaces/progress-ns/configmaps/sh.helm.release.v1.held.v1"
+	)
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("metadata-only=%t", legacy), func(t *testing.T) {
+			api.state.RWTransaction(func(s *progressPhasesAPIState) { s.requests = nil })
+			result, err := ReleaseList(ctx, ReleaseListOptions{
+				KubeConnectionOptions: api.kubeOpts,
+				LegacyMetadataOnly:    legacy,
+				OutputNoPrint:         true,
+				ReleaseNamespace:      namespace,
+				ReleaseStorageDriver:  common.ReleaseStorageDriverConfigMaps,
+				TempDirPath:           t.TempDir(),
+			})
+			require.NoError(t, err)
+			require.Len(t, result.Releases, 2)
+			assert.Equal(t, "healthy", result.Releases[0].Name)
+			assert.Equal(t, "held", result.Releases[1].Name)
+
+			api.state.RTransaction(func(s *progressPhasesAPIState) {
+				assert.NotContains(t, s.requests, healthyGet)
+			})
+
+			chart, err := result.Releases[0].Chart(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, "chart", chart.Name)
+
+			_, err = result.Releases[1].Chart(ctx)
+			require.ErrorIs(t, err, release.ErrRevisionDeleting)
+			require.ErrorContains(t, err, "sh.helm.release.v1.held.v1")
+			api.state.RTransaction(func(s *progressPhasesAPIState) {
+				assert.Equal(t, legacy, lo.Contains(s.requests, healthyGet))
+				assert.NotContains(t, s.requests, heldGet)
+			})
+		})
 	}
 }
 
@@ -411,7 +493,7 @@ func TestReleaseListResultReleaseMetadataAnnotationsSurviveBrokenBody(t *testing
 	_, err = result.Releases[0].DeployedAt(ctx)
 	require.ErrorIs(t, err, release.ErrReleaseUndecodable)
 
-	history, err := buildReleaseHistoryResult(ctx, storage, "a", 0)
+	history, err := buildReleaseHistoryResult(ctx, storage, "a", "ns", 0)
 	require.NoError(t, err)
 	require.Len(t, history.Releases, 1)
 	assert.Equal(t, annotations, history.Releases[0].Annotations)

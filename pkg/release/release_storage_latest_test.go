@@ -22,14 +22,14 @@ import (
 
 func TestReleaseStorage_AnnotationsSurviveStorageAndListing(t *testing.T) {
 	ctx := context.Background()
-	s := newTestKubeStorage(t, kubeStorageKindSecret, "ns", 0)
-	rls := newTestRelease("ns", "myrel", 1, helmreleasecommon.StatusDeployed)
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	rls := newTestRelease(testNamespace, "myrel", 1, helmreleasecommon.StatusDeployed)
 	rls.Info.Annotations = map[string]string{"packages.deckhouse.io/managed-by": "deckhouse"}
 	acc, err := helmrel.NewAccessor(rls)
 	require.NoError(t, err)
-	require.NoError(t, s.storage.Create(ctx, acc))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, acc))
 
-	loaded, err := s.storage.GetRelease(ctx, "myrel", 1)
+	loaded, err := getTestRelease(ctx, s.storage, "myrel", 1)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "packages.deckhouse.io/managed-by": "deckhouse"}, loaded.Annotations())
 
@@ -204,7 +204,7 @@ func TestReleaseStorage_LoadRevisionSummary(t *testing.T) {
 	rls.Info.Annotations = map[string]string{"managed-by": "deckhouse"}
 	acc, err := helmrel.NewAccessor(rls)
 	require.NoError(t, err)
-	require.NoError(t, s.storage.Create(ctx, acc))
+	require.NoError(t, createTestRevision(ctx, t, s.storage, acc))
 
 	cluster := newReleaseStorage("", s.backend, 0)
 

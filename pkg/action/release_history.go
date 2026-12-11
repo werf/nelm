@@ -112,16 +112,9 @@ func ReleaseHistory(ctx context.Context, releaseName, releaseNamespace string, o
 
 	log.Default.Info(ctx, "Build release history")
 
-	result, err := buildReleaseHistoryResult(ctx, releaseStorage, releaseName, opts.RevisionsLimit)
+	result, err := buildReleaseHistoryResult(ctx, releaseStorage, releaseName, releaseNamespace, opts.RevisionsLimit)
 	if err != nil {
-		return nil, err
-	}
-
-	if len(result.Releases) == 0 {
-		return nil, &ReleaseNotFoundError{
-			ReleaseName:      releaseName,
-			ReleaseNamespace: releaseNamespace,
-		}
+		return nil, fmt.Errorf("build release history result: %w", err)
 	}
 
 	if opts.OutputNoPrint {
@@ -237,7 +230,7 @@ func applyReleaseHistoryOptionsDefaults(opts ReleaseHistoryOptions, homeDir stri
 	return opts, nil
 }
 
-func buildReleaseHistoryResult(ctx context.Context, storage release.ReleaseStorager, releaseName string, revisionsLimit int) (*ReleaseHistoryResultV1, error) {
+func buildReleaseHistoryResult(ctx context.Context, storage release.ReleaseStorager, releaseName, releaseNamespace string, revisionsLimit int) (*ReleaseHistoryResultV1, error) {
 	summaries, err := storage.ListRevisionSummaries(ctx, releaseName, release.ListRevisionSummariesOptions{
 		Limit: revisionsLimit,
 	})
@@ -245,8 +238,16 @@ func buildReleaseHistoryResult(ctx context.Context, storage release.ReleaseStora
 		return nil, fmt.Errorf("read history of release %q: %w", releaseName, err)
 	}
 
+	if summaries == nil {
+		return nil, &ReleaseNotFoundError{
+			ReleaseName:      releaseName,
+			ReleaseNamespace: releaseNamespace,
+		}
+	}
+
 	result := &ReleaseHistoryResultV1{
 		APIVersion: "v1",
+		Releases:   make([]*ReleaseHistoryResultRelease, 0, len(summaries)),
 	}
 
 	for _, summary := range summaries {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -378,11 +379,42 @@ func TestReleaseInstall_ClosesProgressReportChannelOnEarlyError(t *testing.T) {
 	}
 }
 
+func TestReleaseInstall_OrdinaryUpgradeReadsPreviousBodyOnce(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	manifest := addProgressPhasesConfigMap(t, api)
+	addProgressPhaseRevision(t, api, 1, "")
+	chartPath := newProgressPhasesChart(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(chartPath, "templates"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(chartPath, "templates", "cm.yaml"), []byte(manifest), 0o600))
+
+	ctx, cancel := context.WithTimeout(logboek.NewContext(t.Context(), logboek.NewLogger(io.Discard, io.Discard)), 10*time.Second)
+	defer cancel()
+
+	result, err := ReleaseInstall(ctx, "progress-release", "progress-ns", ReleaseInstallOptions{
+		Chart: chartPath, KubeConnectionOptions: api.kubeOpts,
+		LegacyNoReleaseLock: true, NoCreateNamespace: true, NoShowNotes: true, TempDirPath: t.TempDir(),
+		TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true, NoFinalTracking: true},
+		ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{
+			ReleaseStorageDriver: "configmap", ResourceValidationOptions: common.ResourceValidationOptions{NoResourceValidation: true},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result.Release)
+	assert.Equal(t, 2, result.Release.Revision)
+	assert.Equal(t, helmreleasestatus.StatusDeployed, result.Release.Status)
+	api.state.RTransaction(func(s *progressPhasesAPIState) {
+		reads := lo.Filter(s.requests, func(req string, _ int) bool {
+			return strings.HasPrefix(req, "GET /api/v1/namespaces/progress-ns/configmaps/sh.helm.release.v1.progress-release.")
+		})
+		assert.Equal(t, []string{"GET /api/v1/namespaces/progress-ns/configmaps/sh.helm.release.v1.progress-release.v1"}, reads)
+	})
+}
+
 func TestReleaseInstall_PlanArtifactKeepsInstallHistoryLimit(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 
 	manifest := addProgressPhasesConfigMap(t, api)
-	for revision := 1; revision <= 3; revision++ {
+	for revision := 1; revision <= 4; revision++ {
 		addProgressPhaseRevision(t, api, revision, "")
 	}
 
@@ -393,24 +425,41 @@ func TestReleaseInstall_PlanArtifactKeepsInstallHistoryLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(logboek.NewContext(context.Background(), logboek.NewLogger(io.Discard, io.Discard)), 10*time.Second)
 	defer cancel()
 
-	planArtifact, err := ReleasePlanInstall(ctx, "progress-release", "progress-ns", ReleasePlanInstallOptions{
-		KubeConnectionOptions: api.kubeOpts, Chart: chartPath,
+	artifactPath := filepath.Join(t.TempDir(), "plan.gz")
+	_, err := ReleasePlanInstall(ctx, "progress-release", "progress-ns", ReleasePlanInstallOptions{
+		PlanArtifactPath: artifactPath, KubeConnectionOptions: api.kubeOpts, Chart: chartPath,
 		ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{
 			ReleaseStorageDriver: "configmap", ResourceValidationOptions: common.ResourceValidationOptions{NoResourceValidation: true},
 		}, TempDirPath: t.TempDir(),
 	})
 	require.NoError(t, err)
 
+	planArtifact, err := ReadPlanArtifact(ctx, artifactPath, "", t.TempDir())
+	require.NoError(t, err)
+
+	bodyReads := make(chan string, 16)
+	api.onRequest = func(req *http.Request) {
+		if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/sh.helm.release.v1.progress-release.") && !strings.Contains(req.Header.Get("Accept"), "PartialObjectMetadata") {
+			bodyReads <- filepath.Base(req.URL.Path)
+		}
+	}
 	_, err = ReleaseInstall(ctx, "progress-release", "progress-ns", ReleaseInstallOptions{
 		KubeConnectionOptions: api.kubeOpts,
 		TrackingOptions:       common.TrackingOptions{NoProgressTablePrint: true},
 		NoCreateNamespace:     true, LegacyNoReleaseLock: true, NoShowNotes: true,
 		LegacyPlanArtifact: planArtifact, PlanArtifactLifetime: time.Hour,
-		ReleaseHistoryLimit: 2,
+		ReleaseHistoryLimit: 3,
 		TempDirPath:         t.TempDir(),
 	})
 	require.NoError(t, err)
 
+	var reads []string
+	for len(bodyReads) > 0 {
+		reads = append(reads, <-bodyReads)
+	}
+
+	assert.ElementsMatch(t, []string{"sh.helm.release.v1.progress-release.v4"}, reads, "pruned ordinary heads are deleted without reading their bodies, retained revisions are not re-read")
+	t.Logf("ordinary body GETs for saved DAG: %v", reads)
 	api.state.RTransaction(func(s *progressPhasesAPIState) {
 		deletedRevisions := lo.Filter(s.requests, func(req string, _ int) bool {
 			return strings.HasPrefix(req, "DELETE /api/v1/namespaces/progress-ns/configmaps/sh.helm.release.v1.")

@@ -41,6 +41,79 @@ func TestEnsureSQLStorageSchema_SkipsMigrationsWhenAllApplied(t *testing.T) {
 	require.NoError(t, ensureSQLStorageSchema(context.Background(), backend.db))
 }
 
+func TestSQLHistoryRefreshesAfterUnconfirmedCommit(t *testing.T) {
+	ctx := t.Context()
+	backend, mock := newTestSQLBackend(t)
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+		WithArgs("helm", testNamespace, "myrel").
+		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}))
+	history, err := BuildHistory(ctx, "myrel", newReleaseStorage(testNamespace, backend, 0), BuildHistoryOptions{})
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`INSERT INTO releases_v1 (key,type,body,name,namespace,version,status,owner,createdAt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(`DELETE FROM nelm_release_annotations_v1 WHERE releaseKey = $1 AND releaseNamespace = $2`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`INSERT INTO nelm_release_annotations_v1 (releaseKey,releaseNamespace,key,value,releaseModifiedAt) SELECT r.key,r.namespace,a.key,a.value,COALESCE(r.modifiedAt, 0) FROM releases_v1 r CROSS JOIN unnest($3::text[], $4::text[]) AS a(key,value) WHERE r.key = $1 AND r.namespace = $2`).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit().WillReturnError(assert.AnError)
+
+	err = history.CreateRelease(ctx, NewLazyRelease(newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusPendingInstall)))
+	require.ErrorIs(t, err, assert.AnError)
+
+	listErr := errors.New("list unavailable")
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+		WithArgs("helm", testNamespace, "myrel").
+		WillReturnError(listErr)
+
+	_, err = history.Revisions(ctx)
+	require.ErrorIs(t, err, listErr)
+
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+		WithArgs("helm", testNamespace, "myrel").
+		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
+			AddRow(storageKey("myrel", 1), testNamespace, "myrel", 1, "pending-install", "helm", 100, 0))
+
+	revisions := historyRevisions(t, history)
+	require.Len(t, revisions, 1)
+	assert.Equal(t, 1, revisions[0].Version)
+	assert.Equal(t, revisions, historyRevisions(t, history), "refreshed metadata is cached again")
+}
+
+func TestSQLHistoryStatusWritesSuppliedReleaseAndLabels(t *testing.T) {
+	ctx := t.Context()
+	backend, mock := newTestSQLBackend(t)
+
+	rls := newTestReleaseWithStatus("myrel", 1, helmreleasecommon.StatusDeployed)
+	rls.Manifest = "supplied manifest"
+	rls.Labels = map[string]string{"team": "new"}
+	obj, err := newStoredObject(testNamespace, rls, storageLabelModifiedAt)
+	require.NoError(t, err)
+
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+		WithArgs("helm", testNamespace, "myrel").
+		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
+			AddRow(obj.Key, testNamespace, "myrel", 1, "pending-install", "helm", 100, 0))
+	history, err := BuildHistory(ctx, "myrel", newReleaseStorage(testNamespace, backend, 0), BuildHistoryOptions{})
+	require.NoError(t, err)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE releases_v1 SET body = $1, name = $2, version = $3, status = $4, owner = $5, modifiedAt = $6 WHERE key = $7 AND namespace = $8`).
+		WithArgs(string(obj.Body), "myrel", 1, "deployed", "helm", sqlmock.AnyArg(), obj.Key, testNamespace).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`DELETE FROM custom_labels_v1 WHERE releaseKey = $1 AND releaseNamespace = $2`).
+		WithArgs(obj.Key, testNamespace).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`INSERT INTO custom_labels_v1 (releaseKey,releaseNamespace,key,value) VALUES ($1,$2,$3,$4)`).
+		WithArgs(obj.Key, testNamespace, "team", "new").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(`DELETE FROM nelm_release_annotations_v1 WHERE releaseKey = $1 AND releaseNamespace = $2`).
+		WithArgs(obj.Key, testNamespace).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO nelm_release_annotations_v1 (releaseKey,releaseNamespace,key,value,releaseModifiedAt) SELECT r.key,r.namespace,a.key,a.value,COALESCE(r.modifiedAt, 0) FROM releases_v1 r CROSS JOIN unnest($3::text[], $4::text[]) AS a(key,value) WHERE r.key = $1 AND r.namespace = $2`).
+		WithArgs(obj.Key, testNamespace, pq.Array([]string{"werf.io/release-version"}), pq.Array([]string{"v1"})).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	require.NoError(t, history.UpdateReleaseState(ctx, NewLazyRelease(multipartTestAccessor(t, rls)), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+}
+
 func TestSQLLabelRequirementUnsupportedOperator(t *testing.T) {
 	_, err := sqlLabelRequirement(labels.Requirement{})
 	require.ErrorContains(t, err, "unsupported operator")
@@ -153,14 +226,14 @@ func TestSQLStorageBackend_AnnotationInsertRollsBack(t *testing.T) {
 func TestSQLStorageBackend_CreateExisting(t *testing.T) {
 	backend, mock := newTestSQLBackend(t)
 
-	obj := newTestStoredObject(t, newTestReleaseWithStatus("myrel", 1, helmreleasecommon.StatusPendingInstall))
+	rel := newTestReleaseWithStatus("myrel", 1, helmreleasecommon.StatusPendingInstall)
 
 	mock.ExpectBegin()
 	mock.ExpectExec(`INSERT INTO releases_v1 (key,type,body,name,namespace,version,status,owner,createdAt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`).
 		WillReturnError(&pq.Error{Code: pqerror.UniqueViolation})
 	mock.ExpectRollback()
 
-	require.ErrorIs(t, backend.create(context.Background(), obj), ErrReleaseExists)
+	require.ErrorIs(t, backend.create(context.Background(), newTestStoredObject(t, rel)), ErrReleaseExists)
 }
 
 func TestSQLStorageBackend_CreateInsertsReleaseAndCustomLabels(t *testing.T) {
@@ -198,6 +271,16 @@ func TestSQLStorageBackend_CreateLegacyWithoutAnnotations(t *testing.T) {
 	mock.ExpectCommit()
 
 	require.NoError(t, backend.create(context.Background(), obj))
+}
+
+func TestSQLStorageBackend_CreateReusesHistory(t *testing.T) {
+	backend, mock := newTestSQLBackend(t)
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+		WithArgs("helm", testNamespace, "myrel").
+		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
+			AddRow(storageKey("myrel", 1), testNamespace, "myrel", 1, "deployed", "helm", 100, 0))
+
+	require.ErrorIs(t, createTestRevision(t.Context(), t, newReleaseStorage(testNamespace, backend, 1), newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusDeployed)), ErrReleaseExists)
 }
 
 func TestSQLStorageBackend_DeleteMissing(t *testing.T) {
@@ -624,16 +707,6 @@ func TestSQLStorageBackend_MetadataAnnotations(t *testing.T) {
 	assert.Nil(t, objects[1].Body)
 }
 
-func TestSQLStorageBackend_PruningReadsNoAnnotations(t *testing.T) {
-	backend, mock := newTestSQLBackend(t)
-	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
-		WithArgs("helm", testNamespace, "myrel").
-		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
-			AddRow(storageKey("myrel", 1), testNamespace, "myrel", 1, "deployed", "helm", 100, 0))
-
-	require.NoError(t, newReleaseStorage(testNamespace, backend, 0).removeOldestRevisions(context.Background(), "myrel", 1))
-}
-
 func TestSQLStorageBackend_RevisionsOfRelease(t *testing.T) {
 	backend, mock := newTestSQLBackend(t)
 
@@ -694,35 +767,6 @@ func TestSQLStorageBackend_UpdateMissing(t *testing.T) {
 	mock.ExpectRollback()
 
 	require.ErrorIs(t, backend.update(context.Background(), obj), ErrReleaseNotFound)
-}
-
-func TestSQLStorageBackend_UpdateReplacesCustomLabels(t *testing.T) {
-	backend, mock := newTestSQLBackend(t)
-
-	rls := newTestReleaseWithStatus("myrel", 1, helmreleasecommon.StatusDeployed)
-	rls.Labels = map[string]string{"team": "new"}
-	obj, err := newStoredObject(testNamespace, rls, storageLabelModifiedAt)
-	require.NoError(t, err)
-
-	obj.Annotations = map[string]string{"werf.io/release-version": "v1"}
-
-	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE releases_v1 SET body = $1, name = $2, version = $3, status = $4, owner = $5, modifiedAt = $6 WHERE key = $7 AND namespace = $8`).
-		WithArgs(string(obj.Body), "myrel", 1, "deployed", "helm", sqlmock.AnyArg(), obj.Key, testNamespace).
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`DELETE FROM custom_labels_v1 WHERE releaseKey = $1 AND releaseNamespace = $2`).
-		WithArgs(obj.Key, testNamespace).
-		WillReturnResult(sqlmock.NewResult(0, 2))
-	mock.ExpectExec(`INSERT INTO custom_labels_v1 (releaseKey,releaseNamespace,key,value) VALUES ($1,$2,$3,$4)`).
-		WithArgs(obj.Key, testNamespace, "team", "new").
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectExec(`DELETE FROM nelm_release_annotations_v1 WHERE releaseKey = $1 AND releaseNamespace = $2`).
-		WithArgs(obj.Key, testNamespace).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`INSERT INTO nelm_release_annotations_v1 (releaseKey,releaseNamespace,key,value,releaseModifiedAt) SELECT r.key,r.namespace,a.key,a.value,COALESCE(r.modifiedAt, 0) FROM releases_v1 r CROSS JOIN unnest($3::text[], $4::text[]) AS a(key,value) WHERE r.key = $1 AND r.namespace = $2`).
-		WithArgs(obj.Key, testNamespace, pq.Array([]string{"werf.io/release-version"}), pq.Array([]string{"v1"})).WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
-
-	require.NoError(t, backend.update(context.Background(), obj))
 }
 
 func TestSQLStorageBackend_ValidateAnnotations(t *testing.T) {

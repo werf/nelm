@@ -13,7 +13,6 @@ import (
 
 	"github.com/werf/nelm/v2/pkg/chart"
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -248,40 +247,23 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	log.Default.Debug(ctx, "Build release history")
 
-	history, err := release.BuildHistory(ctx, opts.ReleaseName, releaseStorage)
+	history, err := release.BuildHistory(ctx, opts.ReleaseName, releaseStorage, release.BuildHistoryOptions{})
 	if err != nil {
 		return fmt.Errorf("build release history: %w", err)
 	}
 
-	revisions := history.Revisions()
+	prevRelease, prevDeployedRelease, err := selectLastReleases(ctx, history)
+	if err != nil {
+		return fmt.Errorf("select last releases: %w", err)
+	}
+
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return fmt.Errorf("get release revisions: %w", err)
+	}
 
 	newRevision, deployType := resolveDeployState(revisions)
-
-	var (
-		prevRelease       helmrel.Accessor
-		prevReleaseFailed bool
-	)
-
-	if lastRevision, found := lo.Last(revisions); found {
-		prevReleaseFailed = lastRevision.Status == helmreleasestatus.StatusFailed.String()
-
-		prevRelease, err = history.Release(ctx, lastRevision.Version)
-		if err != nil {
-			return fmt.Errorf("get previous release: %w", err)
-		}
-	}
-
-	deployedRevisions := release.DeployedRevisions(revisions)
-
-	var prevDeployedRelease helmrel.Accessor
-	if lastDeployedRevision, found := lo.Last(deployedRevisions); found {
-		if prevRelease != nil && prevRelease.Version() == lastDeployedRevision.Version {
-			prevDeployedRelease = prevRelease
-		} else if prevDeployedRelease, err = history.Release(ctx, lastDeployedRevision.Version); err != nil {
-			return fmt.Errorf("get previous deployed release: %w", err)
-		}
-	}
-
+	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed
 	chartTreeOptions := chart.RenderChartOptions{
 		ChartRepoConnectionOptions:      opts.ChartRepoConnectionOptions,
 		ValuesOptions:                   opts.ValuesOptions,
@@ -364,7 +346,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	var prevRelResSpecs []*spec.ResourceSpec
 	if prevRelease != nil {
-		prevRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, prevRelease, opts.ReleaseNamespace)
+		prevRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, prevRelease, opts.ReleaseNamespace)
 		if err != nil {
 			return fmt.Errorf("convert previous release to resource specs: %w", err)
 		}
@@ -413,7 +395,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 	if lastDeployedOrLastRelease != nil {
-		lastDeployedOrLastRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, opts.ReleaseNamespace)
+		lastDeployedOrLastRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, opts.ReleaseNamespace)
 		if err != nil {
 			return fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 		}
@@ -439,12 +421,12 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.LazyRelease{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
 	if err != nil {
 		return fmt.Errorf("load deployed and pending releases: %w", err)
 	}
 
-	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newRelease)
+	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, release.NewLazyRelease(newRelease))
 	if err != nil {
 		return fmt.Errorf("build release infos: %w", err)
 	}

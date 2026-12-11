@@ -1,21 +1,28 @@
 package action
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/goccy/go-yaml"
+	"github.com/gookit/color"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 
+	"github.com/werf/nelm/v2/pkg/common"
 	helmchartv3 "github.com/werf/nelm/v2/pkg/helm/intern/chart/v3"
 	helmreleasev2 "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
 	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmreleasev1 "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
+	"github.com/werf/nelm/v2/pkg/release"
 )
 
 func TestBuildReleaseGetResult(t *testing.T) {
@@ -57,7 +64,7 @@ metadata:
 	})
 	require.NoError(t, err)
 
-	result, err := buildReleaseGetResult(ctx, relAccessor, "ns")
+	result, err := buildReleaseGetProjectionResult(ctx, newTestReleaseGetData(t, relAccessor), "ns", true)
 	require.NoError(t, err)
 	require.NotNil(t, result.Release)
 	assert.Equal(t, "v3", result.APIVersion)
@@ -139,7 +146,7 @@ func TestBuildReleaseGetResultDeployedAt(t *testing.T) {
 					accessor, err := helmrelease.NewAccessor(releaseCase.newRelease())
 					require.NoError(t, err)
 					accessor.SetLastDeployed(deployedAt)
-					result, err := buildReleaseGetResult(ctx, accessor, "ns")
+					result, err := buildReleaseGetProjectionResult(ctx, newTestReleaseGetData(t, accessor), "ns", true)
 					require.NoError(t, err)
 					require.NotNil(t, result.Release.DeployedAt)
 					assert.Equal(t, deployedAt.String(), result.Release.DeployedAt.Human)
@@ -180,5 +187,92 @@ func TestBuildReleaseGetResultDeployedAt(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestReleaseGetNumericValues(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	ctx, history := newMultipartTestHistory(t, api)
+
+	for _, revision := range []int{1, 2} {
+		acc := newMultipartTestRelease(t, revision, helmreleasestatus.StatusDeployed, "")
+		chart := acc.Chart().(*helmchart.Chart)
+
+		if revision == 1 {
+			chart.Files = nil
+		}
+
+		chart.Values = map[string]any{"number": 3, "string": "3"}
+		acc.Config()["nested"] = []any{json.Number("1.25"), json.Number("9007199254740993"), json.Number("1e3"), json.Number("2E-3")}
+		require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(acc)))
+	}
+
+	colorEnabled := color.Enable
+	color.Enable = false
+	t.Cleanup(func() { color.Enable = colorEnabled })
+
+	for _, format := range []string{common.OutputFormatJSON, common.OutputFormatYAML} {
+		for layout, revision := range map[string]int{"ordinary": 1, "multipart": 2} {
+			t.Run(layout+"/"+format, func(t *testing.T) {
+				directory := t.TempDir()
+				output, err := os.CreateTemp(directory, "output")
+				require.NoError(t, err)
+				t.Cleanup(func() { assert.NoError(t, output.Close()) })
+
+				stdout := os.Stdout
+				os.Stdout = output
+				t.Cleanup(func() { os.Stdout = stdout })
+
+				result, err := ReleaseGet(t.Context(), "progress-release", "progress-ns", ReleaseGetOptions{
+					KubeConnectionOptions: api.kubeOpts,
+					OutputFormat:          format,
+					PrintValues:           true,
+					ReleaseStorageDriver:  common.ReleaseStorageDriverConfigMaps,
+					Revision:              revision,
+					TempDirPath:           directory,
+				})
+				require.NoError(t, err)
+
+				want := map[string]any{
+					"number": int64(3), "string": "3", "revision": int64(revision),
+					"nested": []any{1.25, int64(9007199254740993), float64(1000), 0.002},
+				}
+				assert.Equal(t, want, result.Values)
+
+				opts := ReleaseGetOptions{
+					KubeConnectionOptions: api.kubeOpts,
+					OutputNoPrint:         true,
+					ReleaseStorageDriver:  common.ReleaseStorageDriverConfigMaps,
+					Revision:              revision,
+					TempDirPath:           directory,
+				}
+				silent, err := ReleaseGet(t.Context(), "progress-release", "progress-ns", opts)
+				require.NoError(t, err)
+				assert.Equal(t, want, silent.Values)
+
+				opts.SkipValues = true
+				skipped, err := ReleaseGet(t.Context(), "progress-release", "progress-ns", opts)
+				require.NoError(t, err)
+				assert.Empty(t, skipped.Values)
+
+				printed, err := os.ReadFile(output.Name())
+				require.NoError(t, err)
+
+				if format == common.OutputFormatYAML {
+					printed, err = yaml.YAMLToJSON(printed)
+					require.NoError(t, err)
+				}
+
+				var decoded struct {
+					Values map[string]any `json:"values"`
+				}
+
+				decoder := json.NewDecoder(bytes.NewReader(printed))
+				decoder.UseNumber()
+				require.NoError(t, decoder.Decode(&decoded))
+				require.NoError(t, utiljson.ConvertMapNumbers(decoded.Values, 0))
+				assert.Equal(t, string(lo.Must(json.Marshal(want))), string(lo.Must(json.Marshal(decoded.Values))))
+			})
+		}
 	}
 }

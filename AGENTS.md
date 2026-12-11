@@ -44,7 +44,7 @@ Nelm is a Go-based Kubernetes deployment tool, which deploys Helm charts, is com
 - Constructors: `New<TypeName>[...]()`. No network/filesystem calls in constructors.
 - Interfaces: ALWAYS add `var _ Animal = (*Dog)(nil)` compile-time check.
 - Constants: avoid `iota`. Prefix enum constants with type name: `LogLevelDebug LogLevel = "debug"`.
-- Errors: ALWAYS wrap with context: `fmt.Errorf("read config: %w", err)`. Describe what is being done, not what failed. Use `MultiError{}` for aggregation. Panic on programmer errors. Prefer one-line `if err := ...; err != nil`.
+- Errors: ALWAYS wrap with context: `fmt.Errorf("read config: %w", err)`. When returning a non-nil local error (`return err` or `return ..., err`), always wrap it with operation context, even if the callee already wrapped it. Leave predefined errors, direct call returns, and stored errors as-is. Describe what is being done, not what failed. Use `MultiError{}` for aggregation. Panic on programmer errors. Prefer one-line `if err := ...; err != nil`.
 - Concurrency: use `Concurrent{}` helper instead of raw mutexes.
 
 ### Nelm-specific (MANDATORY)

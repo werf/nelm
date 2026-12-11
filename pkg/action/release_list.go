@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"sort"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -496,14 +495,6 @@ func listsReleasesByMetadata(opts ReleaseListOptions) bool {
 }
 
 func newReleaseListResult(releases []*ReleaseListResultRelease) *ReleaseListResultV2 {
-	sort.Slice(releases, func(i, j int) bool {
-		if releases[i].Namespace != releases[j].Namespace {
-			return releases[i].Namespace < releases[j].Namespace
-		}
-
-		return releases[i].Name < releases[j].Name
-	})
-
 	return &ReleaseListResultV2{
 		APIVersion: "v2",
 		Releases:   releases,

@@ -19,8 +19,6 @@ import (
 	"github.com/werf/kubedog/pkg/dyntracker/statestore"
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/nelm/v2/pkg/common"
-	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/legacy/progrep"
@@ -253,49 +251,53 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build release history")
 
-		history, err := release.BuildHistory(ctx, releaseName, releaseStorage)
+		history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{})
 		if err != nil {
 			return fmt.Errorf("build release history: %w", err)
 		}
 
-		revisions := history.Revisions()
-		if len(revisions) == 0 {
+		lastRelease, lastDeployedRelease, err := selectLastReleases(ctx, history)
+		if err != nil {
+			return fmt.Errorf("select last releases: %w", err)
+		}
+
+		if lastRelease == nil {
+			if err := releaseStorage.FinalizeUninstall(ctx, releaseName); err != nil {
+				return fmt.Errorf("clean up release storage: %w", err)
+			}
+
 			log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped release %q (namespace: %q) uninstall: no release found", releaseName, releaseNamespace)))
 
 			return nil
 		}
 
-		lastRevision, _ := lo.Last(revisions)
-
-		prevRelease, err := history.Release(ctx, lastRevision.Version)
+		projection, err := lastRelease.Data(ctx, release.LoadRevisionOptions{Resources: true})
 		if err != nil {
 			if stderrors.Is(err, release.ErrReleaseUndecodable) {
-				return fmt.Errorf("get last release: %w; the resources of this revision cannot be determined, so nothing was deleted — remove the storage object of revision %d by hand and rerun", err, lastRevision.Version)
+				return fmt.Errorf("get last release: %w; its resources cannot be determined; check the stored revision before retrying", err)
 			}
 
 			return fmt.Errorf("get last release: %w", err)
 		}
 
-		var prevDeployedRelease helmrel.Accessor
-		if lastDeployedRevision, found := lo.Last(release.DeployedRevisions(revisions)); found && lastDeployedRevision.Version != lastRevision.Version {
-			if prevDeployedRelease, err = history.Release(ctx, lastDeployedRevision.Version); err != nil {
-				return fmt.Errorf("get last deployed release: %w", err)
-			}
+		revisions, err := history.Revisions(ctx)
+		if err != nil {
+			return fmt.Errorf("get release revisions: %w", err)
 		}
 
-		prevReleaseFailed := prevRelease.Status() == helmreleasestatus.StatusFailed.String()
+		prevReleaseFailed := lastRelease.Status() == helmreleasestatus.StatusFailed
 		deployType := common.DeployTypeUninstall
 
 		log.Default.Debug(ctx, "Convert previous release to resource specs")
 
-		prevRelResSpecs, err := release.ReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
+		prevRelResSpecs, err := release.RevisionDataToResourceSpecs(ctx, projection, releaseNamespace)
 		if err != nil {
-			return fmt.Errorf("convert previous release to resource specs: %w", err)
+			return fmt.Errorf("convert previous resources: %w", err)
 		}
 
 		log.Default.Debug(ctx, "Build last deployed only resource specs")
 
-		lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, prevRelease, prevRelResSpecs, prevDeployedRelease, releaseNamespace)
+		lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, lastRelease, prevRelResSpecs, lastDeployedRelease, releaseNamespace)
 		if err != nil {
 			return fmt.Errorf("build last deployed only resource specs: %w", err)
 		}
@@ -321,12 +323,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build resource infos")
 
-		uninstallChart, err := helmchart.NewAccessor(prevRelease.Chart())
-		if err != nil {
-			return fmt.Errorf("access chart of previous release: %w", err)
-		}
-
-		patches, err := resolveDiffPatches(uninstallChart, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches)
+		patches, err := resolveSavedDiffPatches(ctx, projection, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches)
 		if err != nil {
 			return fmt.Errorf("resolve patches: %w", err)
 		}
@@ -357,7 +354,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build release infos")
 
-		relInfos, err := plan.BuildUninstallReleaseInfos(ctx, revisions, prevRelease)
+		relInfos, err := plan.BuildUninstallReleaseInfos(ctx, revisions, lastRelease)
 		if err != nil {
 			return fmt.Errorf("build release infos: %w", err)
 		}
@@ -478,12 +475,18 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 		sort.Strings(reportCanceledOps)
 		sort.Strings(reportFailedOps)
 
+		if !criticalErrs.HasErrors() {
+			if err := releaseStorage.FinalizeUninstall(ctx, releaseName); err != nil {
+				criticalErrs.Add(fmt.Errorf("clean up release storage: %w", err))
+			}
+		}
+
 		report := &ReleaseReportV3{
 			APIVersion:          "v3",
 			Release:             releaseName,
 			Namespace:           releaseNamespace,
-			Revision:            prevRelease.Version(),
-			Status:              helmreleasestatus.StatusUninstalled,
+			Revision:            lastRelease.Version(),
+			Status:              lo.Ternary(criticalErrs.HasErrors(), helmreleasestatus.StatusFailed, helmreleasestatus.StatusUninstalled),
 			CompletedOperations: reportCompletedOps,
 			CanceledOperations:  reportCanceledOps,
 			FailedOperations:    reportFailedOps,
@@ -504,13 +507,15 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			allErrs.Add(criticalErrs, nonCriticalErrs)
 
 			return fmt.Errorf("uninstall failed for release %q (namespace: %q): %w", releaseName, releaseNamespace, allErrs)
-		} else if nonCriticalErrs.HasErrors() {
-			return fmt.Errorf("uninstall succeeded for release %q (namespace: %q), but non-critical errors encountered: %w", releaseName, releaseNamespace, nonCriticalErrs)
-		} else {
-			log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Uninstalled release %q (namespace: %q)", releaseName, releaseNamespace)))
-
-			return nil
 		}
+
+		if nonCriticalErrs.HasErrors() {
+			return fmt.Errorf("uninstall succeeded for release %q (namespace: %q), but non-critical errors encountered: %w", releaseName, releaseNamespace, nonCriticalErrs)
+		}
+
+		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Uninstalled release %q (namespace: %q)", releaseName, releaseNamespace)))
+
+		return nil
 	}(); err != nil {
 		return err
 	}

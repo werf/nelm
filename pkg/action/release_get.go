@@ -10,12 +10,12 @@ import (
 
 	"github.com/goccy/go-yaml"
 	"github.com/gookit/color"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 
 	"github.com/werf/nelm/v2/pkg/common"
-	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
 	chartcommonutil "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common/util"
 	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/loader"
-	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release"
+	chartv2 "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -54,6 +54,8 @@ type ReleaseGetOptions struct {
 	// Revision specifies which release revision to retrieve.
 	// If 0, retrieves the latest deployed revision.
 	Revision int
+	// SkipValues omits value loading and computation; library calls compute values by default.
+	SkipValues bool
 	// TempDirPath is the directory for temporary files during the operation.
 	// A temporary directory is created automatically if not specified.
 	TempDirPath string
@@ -125,10 +127,12 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 
 	log.Default.Debug(ctx, "Get release")
 
-	relAccessor, err := releaseStorage.GetRelease(ctx, releaseName, opts.Revision)
+	revision := release.Revision{Name: releaseName, Namespace: releaseNamespace, Version: opts.Revision}
+
+	projection, err := releaseStorage.LoadRevision(ctx, revision, release.LoadRevisionOptions{Resources: true, Archive: !opts.SkipValues})
 	if err != nil {
 		if errors.Is(err, release.ErrReleaseUndecodable) {
-			return nil, fmt.Errorf("%w; remove its storage object by hand to make the release readable again", err)
+			return nil, fmt.Errorf("read release data: %w; check the stored revision before retrying", err)
 		}
 
 		if !errors.Is(err, release.ErrReleaseNotFound) {
@@ -136,17 +140,13 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 		}
 
 		if opts.Revision != 0 {
-			_, existsErr := releaseStorage.GetRelease(ctx, releaseName, 0)
-			if existsErr == nil {
-				return nil, &ReleaseRevisionNotFoundError{
-					ReleaseName:      releaseName,
-					ReleaseNamespace: releaseNamespace,
-					Revision:         opts.Revision,
-				}
+			revisions, existsErr := releaseStorage.Revisions(ctx, releaseName)
+			if existsErr != nil {
+				return nil, fmt.Errorf("check release existence: %w", existsErr)
 			}
 
-			if !errors.Is(existsErr, release.ErrReleaseNotFound) {
-				return nil, fmt.Errorf("check release existence: %w", existsErr)
+			if len(revisions) > 0 {
+				return nil, &ReleaseRevisionNotFoundError{ReleaseName: releaseName, ReleaseNamespace: releaseNamespace, Revision: opts.Revision}
 			}
 		}
 
@@ -156,9 +156,9 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 		}
 	}
 
-	result, err := buildReleaseGetResult(ctx, relAccessor, releaseNamespace)
+	result, err := buildReleaseGetProjectionResult(ctx, projection, releaseNamespace, !opts.SkipValues)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build release result: %w", err)
 	}
 
 	if opts.OutputNoPrint {
@@ -233,50 +233,51 @@ func applyReleaseGetOptionsDefaults(opts ReleaseGetOptions, homeDir string) (Rel
 	return opts, nil
 }
 
-func buildReleaseGetResult(ctx context.Context, relAccessor helmrelease.Accessor, releaseNamespace string) (*ReleaseGetResultV3, error) {
-	chartAccessor, err := helmchart.NewAccessor(relAccessor.Chart())
+func buildReleaseGetProjectionResult(ctx context.Context, data *release.RevisionData, namespace string, withValues bool) (*ReleaseGetResultV3, error) {
+	specs, err := release.RevisionDataToResourceSpecs(ctx, data, namespace)
 	if err != nil {
-		return nil, fmt.Errorf("construct chart accessor: %w", err)
+		return nil, fmt.Errorf("build release resource specs: %w", err)
 	}
 
-	values, err := chartcommonutil.CoalesceValues(relAccessor.Chart(), relAccessor.Config())
-	if err != nil {
-		return nil, fmt.Errorf("coalesce release values: %w", err)
+	chart := &ReleaseGetResultChart{}
+	if data.Chart != nil {
+		chart.Name, chart.Version, chart.AppVersion = data.Chart.Name, data.Chart.Version, data.Chart.AppVersion
 	}
 
-	chartMetadata := chartAccessor.MetadataAsMap()
-	chartVersion, _ := chartMetadata["Version"].(string)
-	chartAppVersion, _ := chartMetadata["AppVersion"].(string)
+	var values map[string]any
+	if withValues {
+		var defaults map[string]any
+		if data.Archive != nil {
+			defaults = data.Archive.Values
+		}
 
-	result := &ReleaseGetResultV3{
+		values, err = chartcommonutil.CoalesceValues(&chartv2.Chart{Metadata: &chartv2.Metadata{Name: chart.Name}, Values: defaults}, data.Config)
+		if err != nil {
+			return nil, fmt.Errorf("coalesce release values: %w", err)
+		}
+
+		if err := utiljson.ConvertMapNumbers(values, 0); err != nil {
+			return nil, fmt.Errorf("convert release values numbers: %w", err)
+		}
+	}
+
+	return &ReleaseGetResultV3{
 		APIVersion: "v3",
-		Chart: &ReleaseGetResultChart{
-			Name:       chartAccessor.Name(),
-			Version:    chartVersion,
-			AppVersion: chartAppVersion,
-		},
-		Notes: relAccessor.Notes(),
+		Chart:      chart,
+		Notes:      data.Resources.Notes,
 		Release: &ReleaseGetResultRelease{
-			Name:      relAccessor.Name(),
-			Namespace: relAccessor.Namespace(),
-			Revision:  relAccessor.Version(),
-			Status:    helmreleasestatus.Status(relAccessor.Status()),
+			Name:        data.Revision.Name,
+			Namespace:   data.Revision.Namespace,
+			Revision:    data.Revision.Version,
+			Status:      helmreleasestatus.Status(data.Revision.Status),
+			Annotations: data.Revision.Annotations,
+			Labels:      data.Labels,
 			DeployedAt: &ReleaseGetResultDeployedAt{
-				Human: relAccessor.DeployedAt().String(),
-				Unix:  int(relAccessor.DeployedAt().Unix()),
+				Human: data.LastDeployed.String(),
+				Unix:  int(data.LastDeployed.Unix()),
 			},
-			Annotations: relAccessor.Annotations(),
-			Labels:      relAccessor.Labels(),
 		},
-		Values: values,
-	}
-
-	resSpecs, err := release.ReleaseToResourceSpecs(ctx, relAccessor, releaseNamespace)
-	if err != nil {
-		return nil, fmt.Errorf("convert release to resource specs: %w", err)
-	}
-
-	result.ResourceSpecs = append(result.ResourceSpecs, resSpecs...)
-
-	return result, nil
+		ResourceSpecs: specs,
+		Values:        values,
+	}, nil
 }

@@ -33,7 +33,7 @@ type PlanArtifactData struct {
 	Options                  common.ReleaseInstallRuntimeOptions `json:"options"`
 	Changes                  []*plan.ResourceChange              `json:"changes"`
 	Plan                     *plan.Plan                          `json:"plan"`
-	Release                  *release.VersionedRelease           `json:"release"`
+	Release                  *release.LazyRelease                `json:"release"`
 	InstallableResourceInfos []*plan.InstallableResourceInfo     `json:"installableResourceInfos"`
 	ReleaseInfos             []*plan.ReleaseInfo                 `json:"releaseInfos"`
 	// RollbackOptions are the options of the plan caller, without the ones from the .werf-data of the

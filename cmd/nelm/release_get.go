@@ -53,6 +53,7 @@ func newReleaseGetCommand(ctx context.Context, afterAllCommandsBuiltFuncs map[*c
 				}
 			}
 
+			cfg.SkipValues = !cfg.PrintValues
 			if _, err := action.ReleaseGet(ctx, cfg.ReleaseName, cfg.ReleaseNamespace, cfg.ReleaseGetOptions); err != nil {
 				return fmt.Errorf("release get: %w", err)
 			}

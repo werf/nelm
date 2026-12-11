@@ -1,0 +1,157 @@
+package release
+
+import (
+	"testing"
+	"time"
+
+	"github.com/samber/lo"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+)
+
+func TestHistoryStatusUpdateChangesOnlyTargetStatus(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, multipart := range []bool{false, true} {
+			t.Run(string(kind)+"/"+lo.Ternary(multipart, "multipart", "ordinary"), func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				rel := newTestLifecycleRelease(t, multipart)
+				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+
+				revision := Revision{Name: rel.Name, Namespace: testNamespace, Version: 1}
+				head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+				require.NoError(t, err)
+
+				parts := multipartTestPartIdentities(ctx, t, s.backend, rel.Name, 1)
+				before := storedTestReleaseInfo(t, head, multipart)
+				summary, err := s.storage.LoadRevisionSummary(ctx, revision)
+				require.NoError(t, err)
+
+				h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+				require.NoError(t, err)
+				s.client.ClearActions()
+				s.metadataClient.ClearActions()
+
+				target := NewLazyReleaseFromRevision(revision, h).WithStatus(helmreleasecommon.StatusSuperseded)
+				require.NoError(t, h.UpdateReleaseState(ctx, target, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+
+				assert.Equal(t, []string{head.Key}, testGetNames(s.client.Actions()), "one read of the head and none of the parts")
+				assert.Empty(t, s.metadataClient.Actions())
+				assert.Equal(t, 1, countActions(s.client.Actions(), "update"))
+
+				updated, err := s.backend.get(ctx, testNamespace, head.Key)
+				require.NoError(t, err)
+
+				want := before
+				want.Status = helmreleasecommon.StatusSuperseded
+				assert.Equal(t, want, storedTestReleaseInfo(t, updated, multipart))
+				assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), updated.Labels[storageLabelStatus])
+				assert.Equal(t, parts, multipartTestPartIdentities(ctx, t, s.backend, rel.Name, 1))
+
+				updatedSummary, err := s.storage.LoadRevisionSummary(ctx, revision)
+				require.NoError(t, err)
+				assert.Equal(t, summary.Annotations, updatedSummary.Annotations)
+
+				data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Archive: true})
+				require.NoError(t, err)
+				assert.Equal(t, rel.Manifest, data.Resources.Manifest)
+				assert.Equal(t, rel.Config, data.Config)
+				assert.Equal(t, rel.Info.Notes, data.Resources.Notes)
+			})
+		}
+	}
+}
+
+func TestHistoryStatusUpdateDeployedTimestamps(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, multipart := range []bool{false, true} {
+			for _, keep := range []bool{true, false} {
+				t.Run(string(kind)+"/"+lo.Ternary(multipart, "multipart", "ordinary")+"/"+lo.Ternary(keep, "keep", "refresh"), func(t *testing.T) {
+					ctx := t.Context()
+					s := newTestMultipartStorage(t, kind)
+					rel := newTestLifecycleRelease(t, multipart)
+					require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+
+					h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+					require.NoError(t, err)
+
+					target, err := multipartTestAccessor(t, rel).Copy()
+					require.NoError(t, err)
+					target.SetStatus(helmreleasecommon.StatusSuperseded)
+
+					started := time.Now()
+					err = h.UpdateReleaseState(ctx, NewLazyRelease(target), UpdateReleaseStateOptions{KeepDeployedTimestamps: keep})
+					finished := time.Now()
+
+					require.NoError(t, err)
+
+					data, err := h.LoadRevision(ctx, revisionFromRelease(rel), LoadRevisionOptions{})
+					require.NoError(t, err)
+
+					want := revisionStateFromInfo(rel.Info)
+
+					want.Status = helmreleasecommon.StatusSuperseded
+					if !keep {
+						assert.WithinRange(t, data.FirstDeployed, started, finished)
+						want.FirstDeployed, want.LastDeployed = data.FirstDeployed, data.FirstDeployed
+					}
+
+					assertRevisionDataState(t, want, data)
+				})
+			}
+		}
+	}
+}
+
+func TestOrdinaryHistoryStatusUpdateTakesStatusFromAccessor(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			rel := newTestLifecycleRelease(t, false)
+			full := multipartTestAccessor(t, rel)
+			h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+			require.NoError(t, err)
+			require.NoError(t, h.CreateRelease(ctx, NewLazyRelease(full)))
+			require.Nil(t, h.snapshot.entry(rel.Version).helmHead.Body)
+
+			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
+			require.NoError(t, err)
+
+			before := storedTestReleaseInfo(t, head, false)
+			target, err := full.Copy()
+			require.NoError(t, err)
+			target.SetStatus(helmreleasecommon.StatusFailed)
+
+			s.client.ClearActions()
+
+			started := time.Now()
+
+			require.NoError(t, h.UpdateReleaseState(ctx, NewLazyRelease(target), UpdateReleaseStateOptions{}))
+
+			finished := time.Now()
+
+			assert.Zero(t, countActions(s.client.Actions(), "get"), "the created release is reused")
+
+			updated, err := s.backend.get(ctx, testNamespace, head.Key)
+			require.NoError(t, err)
+
+			got := storedTestReleaseInfo(t, updated, false)
+			assert.Equal(t, helmreleasecommon.StatusFailed.String(), updated.Labels[storageLabelStatus])
+			assert.Equal(t, helmreleasecommon.StatusFailed, got.Status)
+			assert.WithinRange(t, got.FirstDeployed, started, finished)
+			assert.Equal(t, got.FirstDeployed, got.LastDeployed)
+			assert.True(t, target.DeployedAt().Before(started), "the supplied release is not changed")
+			assert.Equal(t, before.Description, got.Description)
+			assert.Equal(t, before.Deleted, got.Deleted)
+
+			s.client.ClearActions()
+			target.SetStatus(helmreleasecommon.StatusDeployed)
+			require.NoError(t, h.UpdateReleaseState(ctx, NewLazyRelease(target), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+			assert.Zero(t, countActions(s.client.Actions(), "get"), "the matching accessor is enough for the next update")
+			require.Nil(t, h.snapshot.entry(rel.Version).helmHead.Body)
+		})
+	}
+}

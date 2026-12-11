@@ -17,14 +17,12 @@ import (
 )
 
 func TestBuildFailurePlan(t *testing.T) {
-	failedRelease := &release.VersionedRelease{
-		Accessor: lo.Must(helmrel.NewAccessor(&helmrelease.Release{
-			Name:      "test-release",
-			Namespace: "test-namespace",
-			Version:   1,
-			Info:      &helmrelease.Info{Status: helmreleasestatus.StatusPendingInstall},
-		})),
-	}
+	failedRelease := release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+		Name:      "test-release",
+		Namespace: "test-namespace",
+		Version:   1,
+		Info:      &helmrelease.Info{Status: helmreleasestatus.StatusPendingInstall},
+	})))
 	failedReleaseID := releaseID("test-namespace", "test-release", 1)
 
 	for _, tt := range []struct {
@@ -154,7 +152,50 @@ func TestBuildFailurePlanAfterPlanWithoutFinalTracking(t *testing.T) {
 	assert.Empty(t, meaningfulOperationIDs(failurePlan))
 }
 
-func createReleaseTestOp(rel *release.VersionedRelease, status OperationStatus) *Operation {
+func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
+	revision := release.Revision{Name: "app", Namespace: "test-ns", Version: 2, Status: helmreleasestatus.StatusDeployed.String()}
+	loader := &resourcesOnlyLoader{}
+	stored := release.NewLazyReleaseFromRevision(revision, loader)
+	_, err := stored.Data(context.Background(), release.LoadRevisionOptions{Resources: true})
+	require.NoError(t, err)
+
+	infos, err := BuildUninstallReleaseInfos(context.Background(), []release.Revision{revision}, stored)
+	require.NoError(t, err)
+	uninstall, err := BuildPlan(context.Background(), nil, nil, infos, revision.Namespace, BuildPlanOptions{})
+	require.NoError(t, err)
+
+	relID := releaseID(revision.Namespace, revision.Name, revision.Version)
+	updateOpID := OperationID(OperationTypeUpdateRelease, OperationVersionUpdateRelease, 0, relID)
+	deleteOpID := OperationID(OperationTypeDeleteRelease, OperationVersionDeleteRelease, 0, relID)
+
+	predMap, err := uninstall.Graph.PredecessorMap()
+	require.NoError(t, err)
+	assert.Equal(t, []string{stageOperationID(common.StageInit, common.StageStartSuffix)}, lo.Keys(predMap[updateOpID]))
+	assert.Equal(t, []string{stageOperationID(common.StageFinal, common.StageStartSuffix)}, lo.Keys(predMap[deleteOpID]), "the revision is deleted only after every resource stage completed")
+
+	updateOp, found := uninstall.Operation(updateOpID)
+	require.True(t, found)
+
+	uninstallingConfig := updateOp.Config.(*OperationConfigUpdateRelease)
+	assert.Equal(t, helmreleasestatus.StatusUninstalling, uninstallingConfig.Release.Status())
+	assert.Equal(t, helmreleasestatus.StatusDeployed, infos[0].Release.Status())
+
+	updateOp.Status = OperationStatusCompleted
+
+	failure, err := BuildFailurePlan(uninstall, nil, infos, BuildFailurePlanOptions{})
+	require.NoError(t, err)
+	require.Equal(t, []string{updateOpID}, meaningfulOperationIDs(failure))
+
+	failedOp, found := failure.Operation(updateOpID)
+	require.True(t, found)
+
+	failedConfig := failedOp.Config.(*OperationConfigUpdateRelease)
+	assert.Equal(t, helmreleasestatus.StatusFailed, failedConfig.Release.Status())
+	assert.Equal(t, revision.Version, failedConfig.Release.Version())
+	assert.Zero(t, loader.archiveReads)
+}
+
+func createReleaseTestOp(rel *release.LazyRelease, status OperationStatus) *Operation {
 	return &Operation{
 		Type:     OperationTypeCreateRelease,
 		Version:  OperationVersionCreateRelease,
@@ -194,7 +235,7 @@ func trackReadinessTestOp(name string, status OperationStatus) *Operation {
 	}
 }
 
-func updateReleaseTestOp(rel *release.VersionedRelease, status OperationStatus) *Operation {
+func updateReleaseTestOp(rel *release.LazyRelease, status OperationStatus) *Operation {
 	return &Operation{
 		Type:     OperationTypeUpdateRelease,
 		Version:  OperationVersionUpdateRelease,
