@@ -48,6 +48,7 @@ import (
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
+	"github.com/werf/nelm/v2/pkg/log"
 )
 
 const testNamespace = "test-ns"
@@ -358,6 +359,12 @@ func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Re
 	}
 
 	return obj, state, nil
+}
+
+// TestMain silences logging: tests pass contexts without a bound logger, on which logging panics.
+func TestMain(m *testing.M) {
+	log.Default.SetLevel(context.Background(), log.SilentLevel)
+	os.Exit(m.Run())
 }
 
 func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespace string) {

@@ -17,6 +17,7 @@ import (
 
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
+	"github.com/werf/nelm/v2/pkg/log"
 )
 
 const multipartCleanupObjectLimit = 2 * kubeStoragePageSize
@@ -93,10 +94,15 @@ func (b *kubeStorageBackend) deleteOrdinaryRevision(ctx context.Context, head *s
 		}
 	}
 
-	for _, part := range leftoverParts(parts) {
+	leftovers := leftoverParts(parts)
+	for _, part := range leftovers {
 		if err := b.deleteMultipartObject(ctx, part); err != nil {
 			return fmt.Errorf("delete leftover part %q: %w", part.Key, err)
 		}
+	}
+
+	if len(leftovers) > 0 {
+		log.Default.Debug(ctx, "Removed %d leftover parts of revision %d of release %q", len(leftovers), version, name)
 	}
 
 	return nil
@@ -185,6 +191,12 @@ func (b *kubeStorageBackend) deleteRevisionHead(ctx context.Context, head *store
 		}
 	}
 
+	if len(groups) == 0 {
+		log.Default.Debug(ctx, "Removed %d leftover parts of revision %d of release %q", len(own), version, name)
+	} else {
+		log.Default.Debug(ctx, "Deleted multipart revision %d of release %q with %d parts", version, name, len(own))
+	}
+
 	return nil
 }
 
@@ -259,6 +271,8 @@ func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, h
 	if err := metadata.recordRevision(next, decoded); err != nil {
 		return fmt.Errorf("record updated multipart revision: %w", err)
 	}
+
+	log.Default.Debug(ctx, "Set status %q on multipart revision %d of release %q", status, stored.Revision, stored.Name)
 
 	return nil
 }

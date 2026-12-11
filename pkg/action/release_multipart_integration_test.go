@@ -452,6 +452,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			}
 
 			t.Run("distinct predecessors", func(t *testing.T) {
+				ctx := logboek.NewContext(ctx, logboek.NewLogger(io.Discard, io.Discard))
 				kc, err := kube.NewKubeConfig(ctx, kube.KubeConfigOptions{KubeConnectionOptions: connection, KubeContextNamespace: namespace.Name})
 				require.NoError(t, err)
 				factory, err := kube.NewClientFactory(ctx, kc)

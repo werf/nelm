@@ -11,12 +11,15 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dustin/go-humanize"
+	"github.com/samber/lo"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
+	"github.com/werf/nelm/v2/pkg/log"
 )
 
 type multipartWrite struct {
@@ -219,6 +222,17 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 	}
 
 	write.state = observed
+
+	var size uint64
+	for _, part := range write.parts {
+		size += uint64(len(part.Body))
+	}
+
+	groupParts := lo.Map(multipartGroups, func(name string, _ int) string {
+		return fmt.Sprintf("%s: %d", name, observed.Groups[name].PartCount)
+	})
+
+	log.Default.Info(ctx, "Stored revision %d of release %q in multipart format: %s in %d parts (%s)", state.Revision, state.Name, humanize.IBytes(size), len(write.parts), strings.Join(groupParts, ", "))
 
 	return &next, nil
 }
