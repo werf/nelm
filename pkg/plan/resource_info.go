@@ -182,20 +182,21 @@ func ResourceInstallTypeSortHandler(type1, type2 ResourceInstallType) bool {
 }
 
 func buildInstallableResourceInfo(ctx context.Context, localRes *resource.InstallableResource, deployType common.DeployType, releaseNamespace string, prevRelFailed, noRemoveManualChanges bool, clientFactory kube.ClientFactorier, opts BuildResourceInfosOptions, diffPatches []*spec.CompiledPatch) ([]*InstallableResourceInfo, error) {
-	var stages []common.Stage
+	var on common.On
 	switch deployType {
 	case common.DeployTypeInitial, common.DeployTypeInstall:
-		stages = localRes.DeployConditions[common.InstallOnInstall]
+		on = common.InstallOnInstall
 	case common.DeployTypeUpgrade:
-		stages = localRes.DeployConditions[common.InstallOnUpgrade]
+		on = common.InstallOnUpgrade
 	case common.DeployTypeRollback:
-		stages = localRes.DeployConditions[common.InstallOnRollback]
+		on = common.InstallOnRollback
 	case common.DeployTypeUninstall:
-		stages = localRes.DeployConditions[common.InstallOnDelete]
+		on = common.InstallOnDelete
 	default:
 		panic("unexpected deploy type")
 	}
 
+	stages := localRes.DeployConditions[on]
 	if len(stages) == 0 {
 		return nil, nil
 	}
@@ -244,6 +245,12 @@ func buildInstallableResourceInfo(ctx context.Context, localRes *resource.Instal
 	}
 
 	mustDeleteOnSuccess := mustDeleteOnSuccessfulDeploy(localRes, getMeta, installType, releaseNamespace, skippedByPolicy)
+	if mustDeleteOnSuccess && spec.IsCRD(localRes.GroupVersionKind.GroupKind()) {
+		log.Default.Warn(ctx, "Ignoring \"succeeded\" delete policy for resource %q: deleting a CRD deletes all resources of its kind.", localRes.IDHuman())
+
+		mustDeleteOnSuccess = false
+	}
+
 	trackReadiness := mustTrackReadiness(localRes, installType, getObj != nil, prevRelFailed, mustDeleteOnSuccess, skippedByPolicy)
 
 	return lo.Map(stages, func(stg common.Stage, _ int) *InstallableResourceInfo {
@@ -259,7 +266,7 @@ func buildInstallableResourceInfo(ctx context.Context, localRes *resource.Instal
 			MustInstall:                    installType,
 			MustTrackReadiness:             trackReadiness,
 			Stage:                          stg,
-			StageDeleteOnSuccessfulInstall: stageDeleteOnSuccessfulInstall(mustDeleteOnSuccess, stg),
+			StageDeleteOnSuccessfulInstall: stageDeleteOnSuccessfulInstall(mustDeleteOnSuccess, stg, localRes.RequestedDeployConditions[on]),
 		}
 	}), nil
 }
@@ -992,9 +999,15 @@ func resourceInstallType(ctx context.Context, localRes *resource.InstallableReso
 	return ResourceInstallTypeNone, false, nil
 }
 
-func stageDeleteOnSuccessfulInstall(shouldDelete bool, installStg common.Stage) common.Stage {
+func stageDeleteOnSuccessfulInstall(shouldDelete bool, installStg common.Stage, requestedStages []common.Stage) common.Stage {
 	if !shouldDelete {
 		return ""
+	}
+
+	// A Namespace is created in the pre-pre-install stage, but deleted after the last stage it
+	// would be deployed in otherwise, so that the resources deployed in it can use it till then.
+	if installStg == common.StagePrePreInstall {
+		installStg = lo.LastOrEmpty(requestedStages)
 	}
 
 	switch installStg {

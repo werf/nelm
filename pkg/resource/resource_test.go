@@ -922,6 +922,9 @@ func (s *InstallableResourceSuite) TestNewInstallableResourceForHooksAndDeployCo
 				res.DeployConditions = map[common.On][]common.Stage{
 					common.InstallOnInstall: {common.StagePrePreInstall},
 				}
+				res.RequestedDeployConditions = map[common.On][]common.Stage{
+					common.InstallOnInstall: {common.StagePreInstall, common.StagePostInstall},
+				}
 
 				return res
 			},
@@ -1571,6 +1574,11 @@ func defaultCRDInstallableResource(resSpec *spec.ResourceSpec) *resource.Install
 		common.InstallOnUpgrade:  {common.StagePrePreInstall},
 		common.InstallOnRollback: {common.StagePrePreInstall},
 	}
+	res.RequestedDeployConditions = map[common.On][]common.Stage{
+		common.InstallOnInstall:  {common.StageInstall},
+		common.InstallOnUpgrade:  {common.StageInstall},
+		common.InstallOnRollback: {common.StageInstall},
+	}
 
 	return res
 }
@@ -1631,6 +1639,11 @@ func defaultReleaseNamespaceInstallableResource(resSpec *spec.ResourceSpec) *res
 		common.InstallOnInstall:  {common.StagePrePreInstall},
 		common.InstallOnUpgrade:  {common.StagePrePreInstall},
 		common.InstallOnRollback: {common.StagePrePreInstall},
+	}
+	res.RequestedDeployConditions = map[common.On][]common.Stage{
+		common.InstallOnInstall:  {common.StageInstall},
+		common.InstallOnUpgrade:  {common.StageInstall},
+		common.InstallOnRollback: {common.StageInstall},
 	}
 
 	return res
