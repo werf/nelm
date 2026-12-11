@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.5.0](https://github.com/werf/nelm/compare/v2.4.0...v2.5.0) (2026-12-11)
+
+
+### Features
+
+* attach signed binaries to GitHub releases ([#852](https://github.com/werf/nelm/issues/852)) ([d6408a2](https://github.com/werf/nelm/commit/d6408a2e5cfa1b58069e457248fa8330a54bc9bc))
+* list resources without a significant diff together in plan output ([#771](https://github.com/werf/nelm/issues/771)) ([72ba7bc](https://github.com/werf/nelm/commit/72ba7bcb8d5823b8584637a0511c58ad6a19b169))
+* option to also merge extra values into values.yaml of a packed chart ([#854](https://github.com/werf/nelm/issues/854)) ([9d9e28c](https://github.com/werf/nelm/commit/9d9e28ce1f510018cb87f7d8a9b5dec0031fd3bb))
+* support releases larger than 1 MiB in Kubernetes storage ([#857](https://github.com/werf/nelm/issues/857)) ([b804383](https://github.com/werf/nelm/commit/b804383417aa24cc93355f71dc1e41757bdcef89))
+
+
+### Bug Fixes
+
+* don't fail on missing apply managed fields entry in dry-run result ([#837](https://github.com/werf/nelm/issues/837)) ([4ce8d1a](https://github.com/werf/nelm/commit/4ce8d1a0e54aebbda42256886255324868c1d188))
+* panic on failed install with hook-failed delete policy and final tracking disabled ([#848](https://github.com/werf/nelm/issues/848)) ([53eee97](https://github.com/werf/nelm/commit/53eee978b00576bf80ba9c50d0cae17c5ecacf6f))
+* values schema validation with extra values misses violations and reports wrong ones ([#850](https://github.com/werf/nelm/issues/850)) ([e1d6eed](https://github.com/werf/nelm/commit/e1d6eed3c514f1a9de71c2c3348d0472362c9fe4))
+
 ## [2.4.0](https://github.com/werf/nelm/compare/v2.3.0...v2.4.0) (2026-11-27)
 
 
