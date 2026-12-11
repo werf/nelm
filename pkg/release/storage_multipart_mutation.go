@@ -406,7 +406,13 @@ func revisionHeadWithStatus(head *storedObject, status string) *storedObject {
 // revision describes from any other object.
 func splitMultipartParts(objects []*storedObject, namespace, name string, version int, groups map[string]multipartGroup) (own, foreign []*storedObject) {
 	identity := &multipartState{Name: name, Revision: version}
+	revisionPrefix := fmt.Sprintf("nelm.release.v1.%s.v%d.", name, version)
+
 	for _, obj := range objects {
+		if _, marked := obj.Labels[multipartRoleLabel]; !marked && !strings.HasPrefix(obj.Key, revisionPrefix) {
+			continue
+		}
+
 		group := obj.Labels[multipartGroupLabel]
 		descriptor, found := groups[group]
 

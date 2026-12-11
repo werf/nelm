@@ -290,6 +290,28 @@ func TestMultipartPreparingPromotionKeepsPredecessorMetadata(t *testing.T) {
 	assert.Equal(t, "deployed", previous.Status())
 }
 
+func TestMultipartPromotionAndDeletionPreserveUnrelatedObject(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			s := newTestMultipartStorage(t, kind)
+			predecessor, write := prepareTestMultipartPromotion(ctx, t, s)
+			app := &storedObject{
+				Namespace: testNamespace,
+				Key:       "app-settings",
+				Labels:    map[string]string{storageLabelOwner: multipartOwner, storageLabelName: write.state.Name, storageLabelVersion: "1"},
+			}
+			require.NoError(t, s.backend.create(ctx, app))
+
+			_, err := s.backend.publishMultipart(ctx, write, predecessor)
+			require.NoError(t, err)
+			require.NoError(t, deleteTestRevision(ctx, t, s.storage, write.state.Name, 1))
+			_, err = s.backend.get(ctx, testNamespace, app.Key)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestMultipartPromotionBlocksOnForeignExtraPart(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		t.Run(string(kind), func(t *testing.T) {
