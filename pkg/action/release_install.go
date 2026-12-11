@@ -172,8 +172,6 @@ type runRollbackPlanOptions struct {
 	LegacyPatches      spec.Patches
 	NetworkParallelism int
 	RollbackGraphPath  string
-
-	preloaded []*release.LazyRelease
 }
 
 type runRollbackPlanResult struct {
@@ -789,7 +787,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 	if opts.AutoRollback && prevDeployedRelease != nil {
 		// The history limit may delete the revision once the new one is created, so auto-rollback
 		// must have read it before.
-		if _, err := prevDeployedRelease.Data(ctx, release.LoadRevisionOptions{Archive: true, Resources: true}); err != nil {
+		if err := prevDeployedRelease.Load(ctx, release.LoadRevisionOptions{Archive: true, Resources: true}); err != nil {
 			return nil, fmt.Errorf("load last deployed release for auto-rollback: %w", err)
 		}
 	}
@@ -886,25 +884,12 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		}
 
 		if opts.AutoRollback && prevDeployedRelease != nil {
-			preloaded := []*release.LazyRelease{prevDeployedRelease, prevRelease}
-			if !usePlan {
-				previous := lo.FilterMap(relInfos, func(info *plan.ReleaseInfo, _ int) (*release.LazyRelease, bool) {
-					if info.Release == nil {
-						return nil, false
-					}
-
-					return info.Release, info.Release.Version() != newRevision
-				})
-				preloaded = append(preloaded, previous...)
-			}
-
 			runRollbackPlanResult, nonCritErrs, critErrs := runRollbackPlan(failureCtx, releaseName, releaseNamespace, newLazyRelease, prevDeployedRelease, taskStore, logStore, informerFactory, history, clientFactory, runRollbackPlanOptions{
 				ReleaseInstallRuntimeOptions: rollbackRuntimeOptions,
 				TrackingOptions:              opts.TrackingOptions,
 				LegacyPatches:                opts.LegacyPatches,
 				NetworkParallelism:           opts.NetworkParallelism,
 				RollbackGraphPath:            opts.RollbackGraphPath,
-				preloaded:                    preloaded,
 			})
 
 			criticalErrs.Add(critErrs)
@@ -1258,7 +1243,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, opts.preloaded, previousReleaseOptions{skipPruned: true})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.LazyRelease{lastDeployedRelease}, previousReleaseOptions{skipPruned: true})
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("load deployed and pending releases: %w", err))
 	}

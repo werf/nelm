@@ -354,20 +354,14 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 
 	rels := make([]*release.LazyRelease, 0, len(revisions))
 	for _, revision := range revisions {
-		if rel, found := lo.Find(preloaded, func(r *release.LazyRelease) bool {
+		rel, found := lo.Find(preloaded, func(r *release.LazyRelease) bool {
 			return r != nil && r.Version() == revision.Version
-		}); found {
-			if opts.skipPruned && rel.Status().String() != revision.Status {
-				rel = rel.WithStatus(helmreleasestatus.Status(revision.Status))
-			}
-
-			rels = append(rels, rel)
-
-			continue
+		})
+		if !found {
+			rel = release.NewLazyReleaseFromRevision(revision, history)
 		}
 
-		rel := release.NewLazyReleaseFromRevision(revision, history)
-		if _, err := rel.Data(ctx, release.LoadRevisionOptions{}); err != nil {
+		if err := rel.Load(ctx, release.LoadRevisionOptions{}); err != nil {
 			if opts.skipPruned && stderrors.Is(err, release.ErrReleaseNotFound) {
 				continue
 			}
@@ -379,6 +373,10 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 			}
 
 			return nil, fmt.Errorf("get release revision %d: %w", revision.Version, err)
+		}
+
+		if opts.skipPruned && rel.Status().String() != revision.Status {
+			rel = rel.WithStatus(helmreleasestatus.Status(revision.Status))
 		}
 
 		rels = append(rels, rel)

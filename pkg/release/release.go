@@ -72,14 +72,9 @@ func IsReleaseUpToDate(ctx context.Context, prevRel *LazyRelease, newRel helmrel
 		return IsReleaseUpToDateResult{Reason: ReleaseOutdatedReasonReleaseStatusNotDeployed}, nil
 	}
 
-	prevData, err := prevRel.Data(ctx, LoadRevisionOptions{Resources: true})
+	oldRel, err := prevRel.resourcesRelease(ctx)
 	if err != nil {
-		return IsReleaseUpToDateResult{}, fmt.Errorf("load previous release resources: %w", err)
-	}
-
-	oldRel, err := helmrel.NewAccessor(revisionDataRelease(prevData))
-	if err != nil {
-		return IsReleaseUpToDateResult{}, fmt.Errorf("wrap previous release: %w", err)
+		return IsReleaseUpToDateResult{}, fmt.Errorf("get previous release resources: %w", err)
 	}
 
 	if oldRel.Notes() != newRel.Notes() {

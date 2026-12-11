@@ -484,7 +484,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		// The artifact stores whole releases. Each release of the plan shares its body with one of
 		// the release infos, so a revision is read once.
 		for _, info := range relInfos {
-			if _, err := info.Release.Release(ctx); err != nil {
+			if err := info.Release.Load(ctx, release.LoadRevisionOptions{Archive: true, Resources: true}); err != nil {
 				return nil, fmt.Errorf("load release revision %d for plan artifact: %w", info.Release.Version(), err)
 			}
 		}

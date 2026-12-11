@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 
 	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
@@ -53,8 +54,9 @@ func NewLazyReleaseFromRevision(revision Revision, loader RevisionLoader) *LazyR
 	}
 }
 
-// Data reads the requested groups that were not read yet. The returned projection is shared by
-// all values of the release and has the stored status.
+// Data reads the requested groups that were not read yet. The returned projection has the stored
+// status, and the groups it points to are shared by all values of the release and must not be
+// modified.
 func (r *LazyRelease) Data(ctx context.Context, opts LoadRevisionOptions) (*RevisionData, error) {
 	data, err := r.data(ctx, opts, r.loadRevision)
 	if err != nil {
@@ -64,6 +66,20 @@ func (r *LazyRelease) Data(ctx context.Context, opts LoadRevisionOptions) (*Revi
 	projection := *data
 
 	return &projection, nil
+}
+
+// Load reads the requested groups that were not read yet. A release held in memory is already
+// whole.
+func (r *LazyRelease) Load(ctx context.Context, opts LoadRevisionOptions) error {
+	if r.body.loader == nil {
+		return nil
+	}
+
+	if _, err := r.data(ctx, opts, r.loadRevision); err != nil {
+		return fmt.Errorf("load revision groups: %w", err)
+	}
+
+	return nil
 }
 
 func (r *LazyRelease) MarshalJSON() ([]byte, error) {
@@ -127,6 +143,8 @@ func (r *LazyRelease) Revision() Revision {
 		revision = r.body.data.Revision
 		if revision.Annotations[storageAnnotationReleaseVersion] != storageAnnotationReleaseVersionV1 {
 			revision.Annotations = nil
+		} else {
+			revision.Annotations = maps.Clone(revision.Annotations)
 		}
 	}
 
@@ -308,6 +326,26 @@ func (r *LazyRelease) release(ctx context.Context, load loadRevisionFunc) (helmr
 
 	if status := r.Status(); status != "" {
 		rel.SetStatus(status)
+	}
+
+	return rel, nil
+}
+
+// resourcesRelease returns the release with at least its resources group, reading it if needed.
+// A release held in memory is returned as is and must not be modified.
+func (r *LazyRelease) resourcesRelease(ctx context.Context) (helmrel.Accessor, error) {
+	if r.body.loader == nil {
+		return r.body.full, nil
+	}
+
+	data, err := r.data(ctx, LoadRevisionOptions{Resources: true}, r.loadRevision)
+	if err != nil {
+		return nil, fmt.Errorf("load resources group: %w", err)
+	}
+
+	rel, err := helmrel.NewAccessor(revisionDataRelease(data))
+	if err != nil {
+		return nil, fmt.Errorf("wrap release resources: %w", err)
 	}
 
 	return rel, nil

@@ -18,6 +18,19 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
+func TestLazyRelease_InMemoryLoadAndResourceSpecsDoNotConvertTheRelease(t *testing.T) {
+	acc, err := helmrel.NewAccessor(newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed))
+	require.NoError(t, err)
+
+	rel := NewLazyRelease(acc)
+	require.NoError(t, rel.Load(t.Context(), LoadRevisionOptions{Archive: true, Resources: true}))
+
+	_, err = LazyReleaseToResourceSpecs(t.Context(), rel, testNamespace)
+	require.NoError(t, err)
+
+	assert.Nil(t, rel.body.data, "a release held in memory is used as is")
+}
+
 func TestLazyRelease_LatestSelectorReadsGroupsOfOneRevision(t *testing.T) {
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("app", 1)}}
 	rel := NewLazyReleaseFromRevision(Revision{Name: "app", Namespace: testNamespace}, loader)
@@ -86,6 +99,20 @@ func TestLazyRelease_ReturnedDataCannotMarkGroupsLoaded(t *testing.T) {
 
 	_, err = json.Marshal(rel)
 	require.ErrorContains(t, err, "not loaded as a whole")
+}
+
+func TestLazyRelease_RevisionAnnotationsAreNotShared(t *testing.T) {
+	data := testFakeRevisionData("app", 1)
+	data.Revision.Annotations = map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}
+	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: data}}
+	rel := NewLazyReleaseFromRevision(Revision{Name: "app", Namespace: testNamespace, Version: 1}, loader)
+
+	_, err := rel.Data(t.Context(), LoadRevisionOptions{})
+	require.NoError(t, err)
+
+	rel.Revision().Annotations["user"] = "changed"
+
+	assert.NotContains(t, rel.Revision().Annotations, "user")
 }
 
 func TestLazyRelease_RoundTripV1PreservesNativeType(t *testing.T) {

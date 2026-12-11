@@ -90,6 +90,21 @@ func TestLoadDeployedAndPendingReleases_ReusesPreloadedBodyInsteadOfFetching(t *
 	assert.Empty(t, storage.gets, "no revision should be fetched when its body is preloaded")
 }
 
+func TestLoadDeployedAndPendingReleases_SkipsUnreadablePreloadedStuckRevision(t *testing.T) {
+	revisions := []release.Revision{
+		newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusDeployed),
+		newTestDeployedRevision("myrelease", 2, helmreleasestatus.StatusPendingUpgrade),
+	}
+
+	storage := &fakeRevisionLoader{revisions: revisions, undecodableSet: map[int]bool{2: true}}
+	stuck := release.NewLazyReleaseFromRevision(revisions[1], storage)
+
+	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []*release.LazyRelease{stuck}, previousReleaseOptions{})
+	require.NoError(t, err)
+
+	assert.Equal(t, []int{1}, lo.Map(rels, func(r *release.LazyRelease, _ int) int { return r.Version() }), "a preloaded stuck revision that cannot be read is skipped like any other")
+}
+
 func loadDeployedAndPendingReleasesTestCases() map[string][]release.Revision {
 	return map[string][]release.Revision{
 		"steady state upgrade": {
