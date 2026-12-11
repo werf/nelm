@@ -320,7 +320,7 @@ func TestMultipartMetadataUpdateRejectsChangedHead(t *testing.T) {
 	changed, err := s.backend.getObjectMetadata(ctx, testNamespace, storageKey(rls.Name, 1))
 	require.NoError(t, err)
 
-	err = history.UpdateReleaseState(ctx, newTestReleaseAccessor(t, rls.Name, 1, helmreleasecommon.StatusFailed), UpdateReleaseStateOptions{})
+	err = history.UpdateReleaseState(ctx, NewLazyRelease(newTestReleaseAccessor(t, rls.Name, 1, helmreleasecommon.StatusFailed)), UpdateReleaseStateOptions{})
 	require.Error(t, err)
 
 	observed, err := s.backend.getObjectMetadata(ctx, testNamespace, changed.Key)
@@ -840,7 +840,7 @@ func TestStateUpdateReportsUnreadableAdmittedRevision(t *testing.T) {
 					return false, nil, nil
 				})
 
-				err = history.UpdateReleaseState(ctx, newTestReleaseAccessor(t, rel.Name, 1, helmreleasecommon.StatusFailed), UpdateReleaseStateOptions{})
+				err = history.UpdateReleaseState(ctx, NewLazyRelease(newTestReleaseAccessor(t, rel.Name, 1, helmreleasecommon.StatusFailed)), UpdateReleaseStateOptions{})
 
 				require.ErrorContains(t, err, "does not match updated revision")
 

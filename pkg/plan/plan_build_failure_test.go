@@ -17,14 +17,12 @@ import (
 )
 
 func TestBuildFailurePlan(t *testing.T) {
-	failedRelease := &release.VersionedRelease{
-		Accessor: lo.Must(helmrel.NewAccessor(&helmrelease.Release{
-			Name:      "test-release",
-			Namespace: "test-namespace",
-			Version:   1,
-			Info:      &helmrelease.Info{Status: helmreleasestatus.StatusPendingInstall},
-		})),
-	}
+	failedRelease := release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+		Name:      "test-release",
+		Namespace: "test-namespace",
+		Version:   1,
+		Info:      &helmrelease.Info{Status: helmreleasestatus.StatusPendingInstall},
+	})))
 	failedReleaseID := releaseID("test-namespace", "test-release", 1)
 
 	for _, tt := range []struct {
@@ -156,8 +154,12 @@ func TestBuildFailurePlanAfterPlanWithoutFinalTracking(t *testing.T) {
 
 func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
 	revision := release.Revision{Name: "app", Namespace: "test-ns", Version: 2, Status: helmreleasestatus.StatusDeployed.String()}
-	data := &release.RevisionData{Revision: revision}
-	infos, err := BuildUninstallReleaseInfos(context.Background(), []release.Revision{revision}, data)
+	loader := &resourcesOnlyLoader{}
+	stored := release.NewLazyReleaseFromRevision(revision, loader)
+	_, err := stored.Data(context.Background(), release.LoadRevisionOptions{Resources: true})
+	require.NoError(t, err)
+
+	infos, err := BuildUninstallReleaseInfos(context.Background(), []release.Revision{revision}, stored)
 	require.NoError(t, err)
 	uninstall, err := BuildPlan(context.Background(), nil, nil, infos, revision.Namespace, BuildPlanOptions{})
 	require.NoError(t, err)
@@ -175,8 +177,8 @@ func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
 	require.True(t, found)
 
 	uninstallingConfig := updateOp.Config.(*OperationConfigUpdateRelease)
-	assert.Equal(t, helmreleasestatus.StatusUninstalling.String(), uninstallingConfig.Release.Accessor.Status())
-	assert.Equal(t, helmreleasestatus.StatusDeployed.String(), infos[0].Release.Accessor.Status())
+	assert.Equal(t, helmreleasestatus.StatusUninstalling.String(), uninstallingConfig.Release.Status())
+	assert.Equal(t, helmreleasestatus.StatusDeployed.String(), infos[0].Release.Status())
 
 	updateOp.Status = OperationStatusCompleted
 
@@ -188,11 +190,12 @@ func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
 	require.True(t, found)
 
 	failedConfig := failedOp.Config.(*OperationConfigUpdateRelease)
-	assert.Equal(t, helmreleasestatus.StatusFailed.String(), failedConfig.Release.Accessor.Status())
-	assert.Equal(t, revision.Version, failedConfig.Release.Accessor.Version())
+	assert.Equal(t, helmreleasestatus.StatusFailed.String(), failedConfig.Release.Status())
+	assert.Equal(t, revision.Version, failedConfig.Release.Version())
+	assert.Zero(t, loader.archiveReads)
 }
 
-func createReleaseTestOp(rel *release.VersionedRelease, status OperationStatus) *Operation {
+func createReleaseTestOp(rel *release.LazyRelease, status OperationStatus) *Operation {
 	return &Operation{
 		Type:     OperationTypeCreateRelease,
 		Version:  OperationVersionCreateRelease,
@@ -232,7 +235,7 @@ func trackReadinessTestOp(name string, status OperationStatus) *Operation {
 	}
 }
 
-func updateReleaseTestOp(rel *release.VersionedRelease, status OperationStatus) *Operation {
+func updateReleaseTestOp(rel *release.LazyRelease, status OperationStatus) *Operation {
 	return &Operation{
 		Type:     OperationTypeUpdateRelease,
 		Version:  OperationVersionUpdateRelease,

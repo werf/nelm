@@ -13,7 +13,6 @@ import (
 
 	"github.com/werf/nelm/v2/pkg/chart"
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -253,7 +252,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("build release history: %w", err)
 	}
 
-	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{buildPlan: true})
+	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history)
 	if err != nil {
 		return fmt.Errorf("load release predecessors: %w", err)
 	}
@@ -347,7 +346,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	var prevRelResSpecs []*spec.ResourceSpec
 	if prevRelease != nil {
-		prevRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, prevRelease, opts.ReleaseNamespace)
+		prevRelResSpecs, err = lazyReleaseResourceSpecs(ctx, prevRelease, opts.ReleaseNamespace)
 		if err != nil {
 			return fmt.Errorf("convert previous release to resource specs: %w", err)
 		}
@@ -396,7 +395,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 	if lastDeployedOrLastRelease != nil {
-		lastDeployedOrLastRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, opts.ReleaseNamespace)
+		lastDeployedOrLastRelResSpecs, err = lazyReleaseResourceSpecs(ctx, lastDeployedOrLastRelease, opts.ReleaseNamespace)
 		if err != nil {
 			return fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 		}
@@ -422,12 +421,12 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.LazyRelease{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
 	if err != nil {
 		return fmt.Errorf("load deployed and pending releases: %w", err)
 	}
 
-	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newRelease)
+	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, release.NewLazyRelease(newRelease))
 	if err != nil {
 		return fmt.Errorf("build release infos: %w", err)
 	}

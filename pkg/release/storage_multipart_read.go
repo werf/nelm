@@ -14,6 +14,7 @@ import (
 	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
+	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
 type multipartManifestMarker bool
@@ -303,6 +304,29 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 		delete(rls.Labels, multipartRoleLabel)
 	}
 
+	return revisionDataFromRelease(rls), nil
+}
+
+// RevisionDataToResourceSpecs converts the resources group of a revision to resource specs.
+func RevisionDataToResourceSpecs(ctx context.Context, data *RevisionData, releaseNamespace string) ([]*spec.ResourceSpec, error) {
+	if !data.Loaded.Resources || data.Resources == nil {
+		return nil, errors.New("resources group is required")
+	}
+
+	acc, err := helmrel.NewAccessor(revisionDataRelease(data))
+	if err != nil {
+		return nil, fmt.Errorf("wrap release resources: %w", err)
+	}
+
+	specs, err := ReleaseToResourceSpecs(ctx, acc, releaseNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("convert release resources: %w", err)
+	}
+
+	return specs, nil
+}
+
+func revisionDataFromRelease(rls *helmrelease.Release) *RevisionData {
 	data := &RevisionData{
 		Revision:      revisionFromRelease(rls),
 		ApplyMethod:   rls.ApplyMethod,
@@ -328,18 +352,7 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 		}
 	}
 
-	return data, nil
-}
-
-// RevisionAccessor assembles a Helm release from the loaded groups of a revision. Groups that
-// were not loaded stay empty.
-func RevisionAccessor(ctx context.Context, data *RevisionData) (helmrel.Accessor, error) {
-	acc, err := helmrel.NewAccessor(revisionDataRelease(data))
-	if err != nil {
-		return nil, fmt.Errorf("wrap release: %w", err)
-	}
-
-	return acc, nil
+	return data
 }
 
 // Helm can copy a guard without preserving its outer markers. Only in that case

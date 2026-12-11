@@ -693,7 +693,7 @@ func TestMultipartRevisionKeepsPartsAcrossStateUpdates(t *testing.T) {
 
 			promoted.Info.Description = payload[900000:1150000]
 
-			require.NoError(t, history.UpdateReleaseState(ctx, full, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+			require.NoError(t, history.UpdateReleaseState(ctx, NewLazyRelease(full), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 
 			for _, rls := range []*helmrelease.Release{created, promoted} {
 				written := multipartTestPartIdentities(ctx, t, s.backend, rls.Name, rls.Version)

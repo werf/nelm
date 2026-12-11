@@ -110,9 +110,9 @@ func TestInvalidSavedUpdateReleasePlan(t *testing.T) {
 	}{
 		{name: "no release", config: `{}`, wantDecodeErr: "release is required"},
 		{name: "only state", config: `{"releaseName":"app","releaseNamespace":"ns","releaseRevision":1,"state":{"status":"failed"}}`, wantDecodeErr: "release is required"},
-		{name: "no release info", config: `{"ignoreNotFound":true,"release":{"version":"v1","release":{"name":"app","namespace":"ns","version":1}}}`},
-		{name: "no v2 release info", config: `{"ignoreNotFound":true,"release":{"version":"v2","release":{"name":"app","namespace":"ns","version":1}}}`},
-		{name: "no release info of missing revision", config: `{"release":{"version":"v1","release":{"name":"app","namespace":"ns","version":2}}}`},
+		{name: "no release info", config: `{"ignoreNotFound":true,"release":{"version":"v1","release":{"name":"app","namespace":"ns","version":1}}}`, wantDecodeErr: "info with a status is required"},
+		{name: "no v2 release info", config: `{"ignoreNotFound":true,"release":{"version":"v2","release":{"name":"app","namespace":"ns","version":1}}}`, wantDecodeErr: "info with a status is required"},
+		{name: "no release info of missing revision", config: `{"release":{"version":"v1","release":{"name":"app","namespace":"ns","version":2}}}`, wantDecodeErr: "info with a status is required"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -175,7 +175,7 @@ func TestUpdateReleaseRejectsUnserializableV2Release(t *testing.T) {
 	acc, err := helmrel.NewAccessor(planned)
 	require.NoError(t, err)
 
-	op := &Operation{Config: &OperationConfigUpdateRelease{Release: &release.VersionedRelease{Accessor: acc}, KeepDeployedTimestamps: true}}
+	op := &Operation{Config: &OperationConfigUpdateRelease{Release: release.NewLazyRelease(acc), KeepDeployedTimestamps: true}}
 	require.ErrorContains(t, execOpUpdateRelease(ctx, op, history), "unsupported type")
 
 	got, err := history.Release(ctx, 1)

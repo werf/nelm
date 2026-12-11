@@ -57,9 +57,10 @@ type IsReleaseUpToDateResult struct {
 
 // Check if the new Release is up-to-date compared to the old Release. It doesn't check any
 // resources of the release in the cluster, just compares Release objects. Manifests of resources
-// that don't trigger releases are not compared.
-func IsReleaseUpToDate(oldRel, newRel helmrel.Accessor) (IsReleaseUpToDateResult, error) {
-	if oldRel == nil {
+// that don't trigger releases are not compared. The resources group of a deployed previous
+// release is read if it was not read yet.
+func IsReleaseUpToDate(ctx context.Context, prevRel *LazyRelease, newRel helmrel.Accessor) (IsReleaseUpToDateResult, error) {
+	if prevRel == nil {
 		return IsReleaseUpToDateResult{Reason: ReleaseOutdatedReasonNoPreviousRelease}, nil
 	}
 
@@ -67,8 +68,18 @@ func IsReleaseUpToDate(oldRel, newRel helmrel.Accessor) (IsReleaseUpToDateResult
 		cmpopts.EquateEmpty(),
 	}
 
-	if oldRel.Status() != helmreleasecommon.StatusDeployed.String() {
+	if prevRel.Status() != helmreleasecommon.StatusDeployed.String() {
 		return IsReleaseUpToDateResult{Reason: ReleaseOutdatedReasonReleaseStatusNotDeployed}, nil
+	}
+
+	prevData, err := prevRel.Data(ctx, LoadRevisionOptions{Resources: true})
+	if err != nil {
+		return IsReleaseUpToDateResult{}, fmt.Errorf("load previous release resources: %w", err)
+	}
+
+	oldRel, err := helmrel.NewAccessor(revisionDataRelease(prevData))
+	if err != nil {
+		return IsReleaseUpToDateResult{}, fmt.Errorf("wrap previous release: %w", err)
 	}
 
 	if oldRel.Notes() != newRel.Notes() {
@@ -310,23 +321,6 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 	}
 
 	return acc, nil
-}
-
-func ReleaseStatus(ctx context.Context, rel helmrel.Accessor) (helmreleasecommon.Status, error) {
-	if rel != nil {
-		switch r := rel.Releaser().(type) {
-		case *helmrelease.Release:
-			if r != nil && r.Info != nil && r.Info.Status != "" {
-				return r.Info.Status, nil
-			}
-		case *v2release.Release:
-			if r != nil && r.Info != nil && r.Info.Status != "" {
-				return r.Info.Status, nil
-			}
-		}
-	}
-
-	return "", fmt.Errorf("release info is required and must include a target status")
 }
 
 // Constructs ResourceSpecs from a Release object.

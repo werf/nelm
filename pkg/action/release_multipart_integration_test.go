@@ -36,7 +36,6 @@ import (
 
 	"github.com/werf/logboek"
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/release"
@@ -406,7 +405,9 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 						for _, info := range saved.Data.ReleaseInfos {
 							require.NotNil(t, info.Release)
-							full, err := release.ReleaserToV1Release(info.Release.Accessor.Releaser())
+							infoRelease, err := info.Release.Release(actionCtx)
+							require.NoError(t, err)
+							full, err := release.ReleaserToV1Release(infoRelease.Releaser())
 							require.NoError(t, err)
 							require.NotNil(t, full.Chart)
 
@@ -479,11 +480,22 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 					history, err := release.BuildHistory(ctx, "probe", store, release.BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 					require.NoError(t, err)
-					last, deployed, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{buildPlan: !autoRollback, autoRollback: autoRollback})
+					last, deployed, err := loadInstallPredecessors(ctx, history)
 					require.NoError(t, err)
 					require.Equal(t, 4, last.Version())
 					require.Equal(t, 3, deployed.Version())
-					rels, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{last, deployed}, previousReleaseOptions{})
+
+					if autoRollback {
+						_, err = deployed.Data(ctx, release.LoadRevisionOptions{Resources: true, Archive: true})
+						require.NoError(t, err)
+					} else {
+						_, err = last.Data(ctx, release.LoadRevisionOptions{Resources: true})
+						require.NoError(t, err)
+						_, err = deployed.Data(ctx, release.LoadRevisionOptions{Resources: true})
+						require.NoError(t, err)
+					}
+
+					rels, err := loadDeployedAndPendingReleases(ctx, history, []*release.LazyRelease{last, deployed}, previousReleaseOptions{})
 					require.NoError(t, err)
 					require.Len(t, rels, 3)
 
@@ -508,16 +520,23 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					}
 
 					expected := []string{"nelm.release.v1.probe.v3.resources", "nelm.release.v1.probe.v4.resources"}
+
+					expectedHeads := []string{"sh.helm.release.v1.probe.v1", "sh.helm.release.v1.probe.v2", "sh.helm.release.v1.probe.v3", "sh.helm.release.v1.probe.v4"}
 					if autoRollback {
 						expected = append(expected[:1], "nelm.release.v1.probe.v3.archive", "nelm.release.v1.probe.v3.archive")
-						full, err := release.ReleaserToV1Release(deployed.Releaser())
+
+						// Nothing of the failed latest revision is needed to execute a plan.
+						expectedHeads = expectedHeads[:3]
+						deployedRelease, err := deployed.Release(ctx)
+						require.NoError(t, err)
+						full, err := release.ReleaserToV1Release(deployedRelease.Releaser())
 						require.NoError(t, err)
 						require.NotNil(t, full.Chart)
 						assert.NotEmpty(t, full.Chart.Files)
 					}
 
 					assert.ElementsMatch(t, expected, parts)
-					assert.ElementsMatch(t, []string{"sh.helm.release.v1.probe.v1", "sh.helm.release.v1.probe.v2", "sh.helm.release.v1.probe.v3", "sh.helm.release.v1.probe.v4"}, heads, "each selected head is read once")
+					assert.ElementsMatch(t, expectedHeads, heads, "each needed head is read once")
 					t.Logf("distinct predecessors, autoRollback=%t: %v, head reads %v", autoRollback, parts, heads)
 				}
 

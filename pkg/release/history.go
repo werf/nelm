@@ -16,7 +16,7 @@ var _ Historier = (*History)(nil)
 
 type Historier interface {
 	CreateRelease(ctx context.Context, rel helmrel.Accessor) error
-	UpdateReleaseState(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseStateOptions) error
+	UpdateReleaseState(ctx context.Context, rel *LazyRelease, opts UpdateReleaseStateOptions) error
 	DeleteRelease(ctx context.Context, name string, revision int) error
 }
 
@@ -81,9 +81,9 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	return nil
 }
 
-// LoadLastRevision loads the latest revision. A latest revision that cannot be read is an error, so
-// that an older revision is never used in its place.
-func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions) (*RevisionData, bool, error) {
+// LoadLastRevision loads the requested groups of the latest revision. A latest revision that cannot
+// be read is an error, so that an older revision is never used in its place.
+func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions) (*LazyRelease, bool, error) {
 	revisions, err := h.Revisions(ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("get release revisions: %w", err)
@@ -98,12 +98,12 @@ func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions
 		return nil, false, deletingRevisionError(revision)
 	}
 
-	data, err := h.LoadRevision(ctx, revision, opts)
-	if err != nil {
+	rel := NewLazyReleaseFromRevision(revision, h)
+	if _, err := rel.Data(ctx, opts); err != nil {
 		return nil, false, fmt.Errorf("load latest revision of release %q: %w", h.releaseName, err)
 	}
 
-	return data, true, nil
+	return rel, true, nil
 }
 
 func (h *History) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
@@ -137,12 +137,12 @@ func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, e
 		return nil, ErrReleaseNotFound
 	}
 
-	data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Archive: true})
+	rel, err := NewLazyReleaseFromRevision(revision, h).Release(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("load revision %d of release %q: %w", version, h.releaseName, err)
 	}
 
-	return RevisionAccessor(ctx, data)
+	return rel, nil
 }
 
 func (h *History) Revisions(ctx context.Context) ([]Revision, error) {
@@ -190,12 +190,12 @@ func (h *History) RollbackRevision(ctx context.Context, version int) (Revision, 
 	return Revision{}, fmt.Errorf("%w: no previous successfully deployed revision for release %q", ErrReleaseNotFound, h.releaseName)
 }
 
-func (h *History) UpdateReleaseState(ctx context.Context, rel helmrel.Accessor, opts UpdateReleaseStateOptions) error {
+func (h *History) UpdateReleaseState(ctx context.Context, rel *LazyRelease, opts UpdateReleaseStateOptions) error {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
-	if _, err := ReleaseStatus(ctx, rel); err != nil {
-		return fmt.Errorf("get target release status: %w", err)
+	if rel.Status() == "" {
+		return errors.New("target release status is required")
 	}
 
 	if h.releaseName != rel.Name() {
@@ -216,13 +216,12 @@ func (h *History) UpdateReleaseState(ctx context.Context, rel helmrel.Accessor, 
 		return fmt.Errorf("release namespace %q differs from storage namespace %q", rel.Namespace(), h.storage.namespace)
 	}
 
+	var deployedAt time.Time
 	if !opts.KeepDeployedTimestamps {
-		now := time.Now()
-		rel.SetFirstDeployed(now)
-		rel.SetLastDeployed(now)
+		deployedAt = time.Now()
 	}
 
-	if err := h.storage.updateRevisionHeadState(writeCtx, entry, rel, &h.snapshot, opts); err != nil {
+	if err := h.storage.updateRevisionHeadState(writeCtx, entry, rel, deployedAt, &h.snapshot); err != nil {
 		h.snapshot.stale = true
 
 		return fmt.Errorf("update state of revision %d: %w", rel.Version(), err)

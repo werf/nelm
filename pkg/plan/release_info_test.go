@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/release"
 )
@@ -42,11 +41,11 @@ func TestBuildPlan_DeleteReleaseUsesRevisionWithoutReleaseBody(t *testing.T) {
 }
 
 func TestBuildPlan_FailsStuckPendingRevisionOnlyInFinalStage(t *testing.T) {
-	newRel := newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade)
+	newRel := newTestReleaseForPlan(t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade)
 
-	infos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []helmrel.Accessor{
-		newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusDeployed),
-		newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusPendingUpgrade),
+	infos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []*release.LazyRelease{
+		newTestReleaseForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusDeployed),
+		newTestReleaseForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusPendingUpgrade),
 	}, newRel)
 	require.NoError(t, err)
 
@@ -59,8 +58,8 @@ func TestBuildPlan_FailsStuckPendingRevisionOnlyInFinalStage(t *testing.T) {
 
 	cfg, ok := failOp.Config.(*OperationConfigUpdateRelease)
 	require.True(t, ok)
-	assert.Equal(t, helmreleasecommon.StatusFailed.String(), cfg.Release.Accessor.Status())
-	assert.Equal(t, 2, cfg.Release.Accessor.Version())
+	assert.Equal(t, helmreleasecommon.StatusFailed.String(), cfg.Release.Status())
+	assert.Equal(t, 2, cfg.Release.Version())
 	assert.True(t, cfg.IgnoreNotFound, "the history limit may prune the stuck revision when the new one is created")
 	assert.True(t, cfg.KeepDeployedTimestamps, "the stuck revision was never deployed by this deploy")
 
@@ -76,10 +75,10 @@ func TestBuildPlan_FailsStuckPendingRevisionOnlyInFinalStage(t *testing.T) {
 }
 
 func TestBuildPlan_SupersedeIgnoresRevisionPrunedByHistoryLimit(t *testing.T) {
-	infos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []helmrel.Accessor{
-		newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusDeployed),
-		newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusDeployed),
-	}, newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade))
+	infos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []*release.LazyRelease{
+		newTestReleaseForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusDeployed),
+		newTestReleaseForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusDeployed),
+	}, newTestReleaseForPlan(t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade))
 	require.NoError(t, err)
 
 	builtPlan, err := BuildPlan(context.Background(), nil, nil, infos, "test-ns", BuildPlanOptions{})
@@ -91,7 +90,7 @@ func TestBuildPlan_SupersedeIgnoresRevisionPrunedByHistoryLimit(t *testing.T) {
 
 		cfg, ok := supersedeOp.Config.(*OperationConfigUpdateRelease)
 		require.True(t, ok)
-		assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), cfg.Release.Accessor.Status())
+		assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), cfg.Release.Status())
 		assert.True(t, cfg.IgnoreNotFound, "the history limit may prune the revision when the new one is created")
 	}
 }
@@ -106,16 +105,16 @@ func TestBuildReleaseInfos_FailsStuckPendingRevisions(t *testing.T) {
 		{deployType: common.DeployTypeRollback, newMust: ReleaseTypeRollback},
 	} {
 		t.Run(string(tt.deployType), func(t *testing.T) {
-			prevReleases := []helmrel.Accessor{
-				newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusSuperseded),
-				newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusPendingInstall),
-				newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 3, helmreleasecommon.StatusFailed),
-				newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 4, helmreleasecommon.StatusDeployed),
-				newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 5, helmreleasecommon.StatusPendingUpgrade),
-				newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 6, helmreleasecommon.StatusUninstalled),
-				newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 7, helmreleasecommon.StatusPendingRollback),
+			prevReleases := []*release.LazyRelease{
+				newTestReleaseForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusSuperseded),
+				newTestReleaseForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusPendingInstall),
+				newTestReleaseForPlan(t, "myrelease", "test-ns", 3, helmreleasecommon.StatusFailed),
+				newTestReleaseForPlan(t, "myrelease", "test-ns", 4, helmreleasecommon.StatusDeployed),
+				newTestReleaseForPlan(t, "myrelease", "test-ns", 5, helmreleasecommon.StatusPendingUpgrade),
+				newTestReleaseForPlan(t, "myrelease", "test-ns", 6, helmreleasecommon.StatusUninstalled),
+				newTestReleaseForPlan(t, "myrelease", "test-ns", 7, helmreleasecommon.StatusPendingRollback),
 			}
-			newRel := newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 8, helmreleasecommon.StatusPendingUpgrade)
+			newRel := newTestReleaseForPlan(t, "myrelease", "test-ns", 8, helmreleasecommon.StatusPendingUpgrade)
 
 			infos, err := BuildReleaseInfos(context.Background(), tt.deployType, prevReleases, newRel)
 			require.NoError(t, err)
@@ -143,11 +142,11 @@ func TestBuildReleaseInfos_FailsStuckPendingRevisions(t *testing.T) {
 }
 
 func TestBuildReleaseInfos_FillsRevisionAndKeepsDeployedOnlySupersedes(t *testing.T) {
-	prevReleases := []helmrel.Accessor{
-		newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusSuperseded),
-		newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusDeployed),
+	prevReleases := []*release.LazyRelease{
+		newTestReleaseForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusSuperseded),
+		newTestReleaseForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusDeployed),
 	}
-	newRel := newTestReleaseAccessorForPlan(t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade)
+	newRel := newTestReleaseForPlan(t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade)
 
 	infos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, prevReleases, newRel)
 	require.NoError(t, err)
@@ -179,18 +178,18 @@ func TestBuildUninstallReleaseInfos_RejectsMissingOrMismatchedData(t *testing.T)
 
 	mismatch := revisions[1]
 	mismatch.Namespace = "other"
-	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Revision: mismatch})
+	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, newTestReleaseForPlan(t, mismatch.Name, mismatch.Namespace, mismatch.Version, helmreleasecommon.StatusDeployed))
 	require.ErrorContains(t, err, "identity does not match history")
 
-	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, &release.RevisionData{Revision: revisions[0]})
+	_, err = BuildUninstallReleaseInfos(context.Background(), revisions, newTestReleaseForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusDeployed))
 	require.ErrorContains(t, err, "revision 1 does not match the last revision 2")
 }
 
 func TestBuildUninstallReleaseInfos_UsesProjectedReleaseForLastRevision(t *testing.T) {
 	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}, {Name: "myrelease", Namespace: "test-ns", Version: 3}}
 	revisions[2].Status = helmreleasecommon.StatusDeployed.String()
-	data := &release.RevisionData{Revision: revisions[2]}
-	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, data)
+	loader := &resourcesOnlyLoader{}
+	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, release.NewLazyReleaseFromRevision(revisions[2], loader))
 	require.NoError(t, err)
 	require.Len(t, infos, 3)
 
@@ -203,6 +202,7 @@ func TestBuildUninstallReleaseInfos_UsesProjectedReleaseForLastRevision(t *testi
 	assert.True(t, infos[2].MustFailOnFailedDeploy)
 	assert.Equal(t, revisions[2], infos[2].Revision)
 	require.NotNil(t, infos[2].Release)
-	assert.Equal(t, revisions[2].Version, infos[2].Release.Accessor.Version())
-	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), infos[2].Release.Accessor.Status())
+	assert.Equal(t, revisions[2].Version, infos[2].Release.Version())
+	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), infos[2].Release.Status())
+	assert.Zero(t, loader.archiveReads)
 }

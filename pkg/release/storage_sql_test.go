@@ -111,7 +111,7 @@ func TestSQLHistoryStatusWritesSuppliedReleaseAndLabels(t *testing.T) {
 		WithArgs(obj.Key, testNamespace, pq.Array([]string{"werf.io/release-version"}), pq.Array([]string{"v1"})).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
-	require.NoError(t, history.UpdateReleaseState(ctx, multipartTestAccessor(t, rls), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+	require.NoError(t, history.UpdateReleaseState(ctx, NewLazyRelease(multipartTestAccessor(t, rls)), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 }
 
 func TestSQLLabelRequirementUnsupportedOperator(t *testing.T) {

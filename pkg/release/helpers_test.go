@@ -314,6 +314,38 @@ type multipartMeasurement struct {
 	Burst               int           `json:"burst"`
 }
 
+type fakeRevisionLoader struct {
+	data  map[int]*RevisionData
+	loads []LoadRevisionOptions
+}
+
+func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+	l.loads = append(l.loads, opts)
+
+	version := revision.Version
+	if version == 0 {
+		version = len(l.data)
+	}
+
+	data, found := l.data[version]
+	if !found {
+		return nil, ErrReleaseNotFound
+	}
+
+	projection := *data
+	projection.Loaded = opts
+
+	if !opts.Archive {
+		projection.Archive = nil
+	}
+
+	if !opts.Resources {
+		projection.Resources, projection.Config = nil, nil
+	}
+
+	return &projection, nil
+}
+
 func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Revision) (*storedObject, *multipartState, error) {
 	obj, err := b.get(ctx, revision.Namespace, storageKey(revision.Name, revision.Version))
 	if err != nil {
@@ -596,6 +628,15 @@ func coldHistoryRevisions(t *testing.T, storage *ReleaseStorage, name string) []
 	return historyRevisions(t, history)
 }
 
+func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, version int) (helmrel.Accessor, error) {
+	data, err := storage.LoadRevision(ctx, Revision{Name: name, Namespace: storage.namespace, Version: version}, LoadRevisionOptions{Resources: true, Archive: true})
+	if err != nil {
+		return nil, fmt.Errorf("load test release %q revision %d: %w", name, version, err)
+	}
+
+	return testRevisionAccessor(data)
+}
+
 func multipartTestReleaseFile(t *testing.T, body map[string]any) map[string]any {
 	t.Helper()
 
@@ -860,15 +901,6 @@ func encodeHelmRelease(t *testing.T, rls *helmrelease.Release) []byte {
 	return []byte(base64.StdEncoding.EncodeToString(buf.Bytes()))
 }
 
-func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, version int) (helmrel.Accessor, error) {
-	data, err := storage.LoadRevision(ctx, Revision{Name: name, Namespace: storage.namespace, Version: version}, LoadRevisionOptions{Resources: true, Archive: true})
-	if err != nil {
-		return nil, fmt.Errorf("load test release %q revision %d: %w", name, version, err)
-	}
-
-	return RevisionAccessor(ctx, data)
-}
-
 func historyRevisions(t *testing.T, history *History) []Revision {
 	t.Helper()
 
@@ -879,7 +911,7 @@ func historyRevisions(t *testing.T, history *History) []Revision {
 }
 
 func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, bool, error) {
-	data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Archive: true})
+	last, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Archive: true})
 	if err != nil {
 		return nil, false, fmt.Errorf("load latest test revision: %w", err)
 	}
@@ -888,9 +920,9 @@ func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, b
 		return nil, false, nil
 	}
 
-	rel, err := RevisionAccessor(ctx, data)
+	rel, err := last.Release(ctx)
 	if err != nil {
-		return rel, false, fmt.Errorf("assemble latest test release: %w", err)
+		return nil, false, fmt.Errorf("assemble latest test release: %w", err)
 	}
 
 	return rel, true, nil
@@ -1315,13 +1347,22 @@ func testLatestBodySelectors(t *testing.T, create func(*storedObject), list func
 	})
 }
 
+func testRevisionAccessor(data *RevisionData) (helmrel.Accessor, error) {
+	acc, err := helmrel.NewAccessor(revisionDataRelease(data))
+	if err != nil {
+		return nil, fmt.Errorf("wrap test revision: %w", err)
+	}
+
+	return acc, nil
+}
+
 func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage *ReleaseStorage, rel helmrel.Accessor) error {
 	t.Helper()
 
 	history, err := BuildHistory(ctx, rel.Name(), storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
-	return history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true})
+	return history.UpdateReleaseState(ctx, NewLazyRelease(rel), UpdateReleaseStateOptions{KeepDeployedTimestamps: true})
 }
 
 func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state revisionState) error {
@@ -1330,15 +1371,7 @@ func updateTestRevisionState(ctx context.Context, t *testing.T, storage *Release
 	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
-	data, err := history.LoadRevision(ctx, revision, LoadRevisionOptions{})
-	if err != nil {
-		return fmt.Errorf("load test revision: %w", err)
-	}
-
-	rel, err := RevisionAccessor(ctx, data)
-	require.NoError(t, err)
-	rel.SetStatus(state.Status)
-
+	rel := NewLazyReleaseFromRevision(revision, history).WithStatus(state.Status)
 	if err := history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}); err != nil {
 		return fmt.Errorf("update test revision: %w", err)
 	}

@@ -375,7 +375,12 @@ data:
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := release.IsReleaseUpToDate(accessor(t, tt.oldRel), accessor(t, tt.newRel))
+			var oldRel *release.LazyRelease
+			if tt.oldRel != nil {
+				oldRel = release.NewLazyRelease(accessor(t, tt.oldRel))
+			}
+
+			result, err := release.IsReleaseUpToDate(t.Context(), oldRel, accessor(t, tt.newRel))
 			require.NoError(t, err)
 			assert.Equal(t, tt.expectedUpToDate, result.UpToDate)
 			assert.Equal(t, tt.expectedReason, result.Reason)
@@ -434,19 +439,21 @@ func TestNewRelease_PreservesInfoAnnotations(t *testing.T) {
 					require.NoError(t, err)
 					require.NotNil(t, storageRelease.Info)
 
-					data, err := json.Marshal(&release.VersionedRelease{Accessor: original})
+					data, err := json.Marshal(release.NewLazyRelease(original))
 					require.NoError(t, err)
 
-					var restored release.VersionedRelease
-					require.NoError(t, json.Unmarshal(data, &restored))
-					require.NotNil(t, restored.Accessor)
+					var restoredLazy release.LazyRelease
+					require.NoError(t, json.Unmarshal(data, &restoredLazy))
+
+					restored, err := restoredLazy.Release(t.Context())
+					require.NoError(t, err)
 
 					if len(tt.values) == 0 {
 						assert.NotContains(t, string(data), `"annotations"`)
-						assert.Nil(t, restored.Accessor.Annotations())
+						assert.Nil(t, restored.Annotations())
 						assert.Empty(t, storageRelease.Info.Annotations)
 					} else {
-						assert.Equal(t, tt.values, restored.Accessor.Annotations())
+						assert.Equal(t, tt.values, restored.Annotations())
 						assert.Equal(t, tt.values, storageRelease.Info.Annotations)
 					}
 				})
@@ -536,11 +543,11 @@ data:
 			require.NoError(t, err)
 			rollbackRel.SetStatus(helmreleasecommon.StatusDeployed)
 
-			result, err := release.IsReleaseUpToDate(deployedRel, rollbackRel)
+			result, err := release.IsReleaseUpToDate(ctx, release.NewLazyRelease(deployedRel), rollbackRel)
 			require.NoError(t, err)
 			assert.True(t, result.UpToDate, result.Reason)
 
-			result, err = release.IsReleaseUpToDate(rollbackRel, deployedRel)
+			result, err = release.IsReleaseUpToDate(ctx, release.NewLazyRelease(rollbackRel), deployedRel)
 			require.NoError(t, err)
 			assert.True(t, result.UpToDate, result.Reason)
 		})

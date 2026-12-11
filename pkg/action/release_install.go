@@ -173,7 +173,7 @@ type runRollbackPlanOptions struct {
 	NetworkParallelism int
 	RollbackGraphPath  string
 
-	preloaded []helmrel.Accessor
+	preloaded []*release.LazyRelease
 }
 
 type runRollbackPlanResult struct {
@@ -404,7 +404,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		return nil, fmt.Errorf("build release history: %w", err)
 	}
 
-	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{autoRollback: opts.AutoRollback, buildPlan: !usePlan})
+	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history)
 	if err != nil {
 		return nil, fmt.Errorf("load release predecessors: %w", err)
 	}
@@ -438,11 +438,14 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		installPlan = planArtifact.Data.Plan
 
-		if planArtifact.Data.Release == nil || planArtifact.Data.Release.Accessor == nil {
+		if planArtifact.Data.Release == nil {
 			return nil, fmt.Errorf("plan artifact has no release")
 		}
 
-		newRelease = planArtifact.Data.Release.Accessor
+		newRelease, err = planArtifact.Data.Release.Release(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("get plan artifact release: %w", err)
+		}
 
 		instResInfos = planArtifact.Data.InstallableResourceInfos
 		relInfos = planArtifact.Data.ReleaseInfos
@@ -620,7 +623,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		var prevRelResSpecs []*spec.ResourceSpec
 		if prevRelease != nil {
-			prevRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
+			prevRelResSpecs, err = lazyReleaseResourceSpecs(ctx, prevRelease, releaseNamespace)
 			if err != nil {
 				return nil, fmt.Errorf("convert previous release to resource specs: %w", err)
 			}
@@ -668,7 +671,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 		if lastDeployedOrLastRelease != nil {
-			lastDeployedOrLastRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
+			lastDeployedOrLastRelResSpecs, err = lazyReleaseResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
 			if err != nil {
 				return nil, fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 			}
@@ -708,12 +711,12 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		log.Default.Debug(ctx, "Build release infos")
 
-		prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
+		prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.LazyRelease{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
 		if err != nil {
 			return nil, fmt.Errorf("load deployed and pending releases: %w", err)
 		}
 
-		relInfos, err = plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newRelease)
+		relInfos, err = plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, release.NewLazyRelease(newRelease))
 		if err != nil {
 			return nil, fmt.Errorf("build release infos: %w", err)
 		}
@@ -736,7 +739,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		}
 	}
 
-	result, err := release.IsReleaseUpToDate(prevRelease, newRelease)
+	result, err := release.IsReleaseUpToDate(ctx, prevRelease, newRelease)
 	if err != nil {
 		return nil, fmt.Errorf("check if release is up to date: %w", err)
 	}
@@ -776,6 +779,14 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped release %q (namespace: %q): cluster resources already as desired", releaseName, releaseNamespace)))
 
 		return newReleaseInstallResult(releaseName, releaseNamespace, prevRelease.Version(), helmreleasestatus.Status("skipped"), instResInfos), nil
+	}
+
+	if opts.AutoRollback && prevDeployedRelease != nil {
+		// The history limit may delete the revision once the new one is created, so auto-rollback
+		// must have read it before.
+		if _, err := prevDeployedRelease.Data(ctx, release.LoadRevisionOptions{Archive: true, Resources: true}); err != nil {
+			return nil, fmt.Errorf("load last deployed release for auto-rollback: %w", err)
+		}
 	}
 
 	taskStore := kdutil.NewConcurrent(statestore.NewTaskStore())
@@ -870,14 +881,14 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		}
 
 		if opts.AutoRollback && prevDeployedRelease != nil {
-			preloaded := []helmrel.Accessor{prevDeployedRelease, prevRelease}
+			preloaded := []*release.LazyRelease{prevDeployedRelease, prevRelease}
 			if !usePlan {
-				previous := lo.FilterMap(relInfos, func(info *plan.ReleaseInfo, _ int) (helmrel.Accessor, bool) {
+				previous := lo.FilterMap(relInfos, func(info *plan.ReleaseInfo, _ int) (*release.LazyRelease, bool) {
 					if info.Release == nil {
 						return nil, false
 					}
 
-					return info.Release.Accessor, info.Release.Accessor.Version() != newRevision
+					return info.Release, info.Release.Version() != newRevision
 				})
 				preloaded = append(preloaded, previous...)
 			}
@@ -1122,9 +1133,14 @@ func newReleaseInstallResult(releaseName, releaseNamespace string, revision int,
 	}
 }
 
-func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, failedRelease, prevDeployedRelease helmrel.Accessor, taskStore *kdutil.Concurrent[*statestore.TaskStore], logStore *kdutil.Concurrent[*logstore.LogStore], informerFactory *kdutil.Concurrent[*informer.InformerFactory], history *release.History, clientFactory *kube.ClientFactory, opts runRollbackPlanOptions) (result *runRollbackPlanResult, nonCritErrs, critErrs *util.MultiError) {
+func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, failedRelease helmrel.Accessor, lastDeployedRelease *release.LazyRelease, taskStore *kdutil.Concurrent[*statestore.TaskStore], logStore *kdutil.Concurrent[*logstore.LogStore], informerFactory *kdutil.Concurrent[*informer.InformerFactory], history *release.History, clientFactory *kube.ClientFactory, opts runRollbackPlanOptions) (result *runRollbackPlanResult, nonCritErrs, critErrs *util.MultiError) {
 	critErrs = &util.MultiError{}
 	nonCritErrs = &util.MultiError{}
+
+	prevDeployedRelease, err := lastDeployedRelease.Release(ctx)
+	if err != nil {
+		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("get previous deployed release: %w", err))
+	}
 
 	log.Default.Debug(ctx, "Convert prev deployed release to resource specs")
 
@@ -1242,7 +1258,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("load deployed and pending releases: %w", err))
 	}
 
-	relInfos, err := plan.BuildReleaseInfos(ctx, common.DeployTypeRollback, prevDeployedReleases, newRelease)
+	relInfos, err := plan.BuildReleaseInfos(ctx, common.DeployTypeRollback, prevDeployedReleases, release.NewLazyRelease(newRelease))
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("build release infos: %w", err))
 	}
@@ -1262,7 +1278,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 		}
 	}
 
-	releaseUpToDateResult, err := release.IsReleaseUpToDate(failedRelease, newRelease)
+	releaseUpToDateResult, err := release.IsReleaseUpToDate(ctx, release.NewLazyRelease(failedRelease), newRelease)
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("check if release is up to date: %w", err))
 	}

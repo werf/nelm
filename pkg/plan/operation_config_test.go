@@ -16,10 +16,10 @@ import (
 
 func TestUpdateReleaseConfigRoundTripAndFailurePlan(t *testing.T) {
 	revision := release.Revision{Name: "app", Namespace: "test-namespace", Version: 7}
-	config := &OperationConfigUpdateRelease{Release: &release.VersionedRelease{Accessor: lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+	config := &OperationConfigUpdateRelease{Release: release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
 		Name: revision.Name, Namespace: revision.Namespace, Version: revision.Version,
 		Info: &helmrelease.Info{Status: helmreleasecommon.StatusPendingInstall},
-	}))}}
+	})))}
 
 	data, err := json.Marshal(config)
 	require.NoError(t, err)
@@ -54,8 +54,8 @@ func TestUpdateReleaseConfigRoundTripAndFailurePlan(t *testing.T) {
 			require.True(t, found)
 
 			failedConfig := failedOp.Config.(*OperationConfigUpdateRelease)
-			assert.Equal(t, string(helmreleasecommon.StatusFailed), failedConfig.Release.Accessor.Status())
-			assert.Equal(t, string(helmreleasecommon.StatusPendingInstall), config.Release.Accessor.Status())
+			assert.Equal(t, string(helmreleasecommon.StatusFailed), failedConfig.Release.Status())
+			assert.Equal(t, string(helmreleasecommon.StatusPendingInstall), config.Release.Status())
 		})
 	}
 }

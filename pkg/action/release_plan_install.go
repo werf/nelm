@@ -16,7 +16,6 @@ import (
 
 	"github.com/werf/nelm/v2/pkg/chart"
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -252,7 +251,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	needArtifact := !opts.SkipPlanArtifact || opts.PlanArtifactPath != ""
 
-	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history, installPredecessorOptions{artifact: needArtifact, buildPlan: true})
+	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history)
 	if err != nil {
 		return nil, fmt.Errorf("load release predecessors: %w", err)
 	}
@@ -347,7 +346,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	var prevRelResSpecs []*spec.ResourceSpec
 	if prevRelease != nil {
-		prevRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
+		prevRelResSpecs, err = lazyReleaseResourceSpecs(ctx, prevRelease, releaseNamespace)
 		if err != nil {
 			return nil, fmt.Errorf("convert previous release to resource specs: %w", err)
 		}
@@ -392,7 +391,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 	if lastDeployedOrLastRelease != nil {
-		lastDeployedOrLastRelResSpecs, err = release.ReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
+		lastDeployedOrLastRelResSpecs, err = lazyReleaseResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
 		if err != nil {
 			return nil, fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 		}
@@ -418,12 +417,14 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []helmrel.Accessor{prevRelease, prevDeployedRelease}, previousReleaseOptions{artifact: needArtifact})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.LazyRelease{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("load deployed and pending releases: %w", err)
 	}
 
-	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newRelease)
+	newLazyRelease := release.NewLazyRelease(newRelease)
+
+	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newLazyRelease)
 	if err != nil {
 		return nil, fmt.Errorf("build release infos: %w", err)
 	}
@@ -445,7 +446,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		}
 	}
 
-	result, err := release.IsReleaseUpToDate(prevRelease, newRelease)
+	result, err := release.IsReleaseUpToDate(ctx, prevRelease, newRelease)
 	if err != nil {
 		return nil, fmt.Errorf("check if release is up to date: %w", err)
 	}
@@ -479,12 +480,22 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		log.Default.Info(ctx, color.Style{color.Bold, color.Yellow}.Render(releaseMustInstallMessage(releaseName, releaseNamespace, result.Reason)))
 	}
 
+	if needArtifact {
+		// The artifact stores whole releases. Each release of the plan shares its body with one of
+		// the release infos, so a revision is read once.
+		for _, info := range relInfos {
+			if _, err := info.Release.Release(ctx); err != nil {
+				return nil, fmt.Errorf("load release revision %d for plan artifact: %w", info.Release.Version(), err)
+			}
+		}
+	}
+
 	planArtifact := &PlanArtifact{
 		APIVersion: PlanArtifactSchemeVersion,
 		Data: &PlanArtifactData{
 			Options:                  opts.ReleaseInstallRuntimeOptions,
 			RollbackOptions:          &rollbackRuntimeOptions,
-			Release:                  &release.VersionedRelease{Accessor: newRelease},
+			Release:                  newLazyRelease,
 			Plan:                     installPlan,
 			Changes:                  changes,
 			InstallableResourceInfos: instResInfos,

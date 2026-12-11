@@ -15,7 +15,6 @@ import (
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/labels"
 
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
@@ -230,15 +229,15 @@ func (b *kubeStorageBackend) snapshotCleanup(ctx context.Context, namespace, nam
 	return inventory, nil
 }
 
-func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, head *storedObject, stored *multipartState, rel helmrel.Accessor, keepDeployedTimestamps bool, metadata *historyMetadata) error {
+func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, head *storedObject, stored *multipartState, status string, deployedAt time.Time, metadata *historyMetadata) error {
 	nextState := *stored
 
-	nextState.Info.Status = helmreleasecommon.Status(rel.Status())
-	if !keepDeployedTimestamps {
-		nextState.Info.FirstDeployed, nextState.Info.LastDeployed = rel.DeployedAt(), rel.DeployedAt()
+	nextState.Info.Status = helmreleasecommon.Status(status)
+	if !deployedAt.IsZero() {
+		nextState.Info.FirstDeployed, nextState.Info.LastDeployed = deployedAt, deployedAt
 	}
 
-	next, err := newMultipartStub(&nextState, revisionHeadWithStatus(head, rel.Status()), "")
+	next, err := newMultipartStub(&nextState, revisionHeadWithStatus(head, status), "")
 	if err != nil {
 		return fmt.Errorf("build updated multipart head: %w", err)
 	}
@@ -264,7 +263,8 @@ func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, h
 	return nil
 }
 
-func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *historyEntry, rel helmrel.Accessor, metadata *historyMetadata, opts UpdateReleaseStateOptions) error {
+// updateRevisionHeadState sets deployment times to deployedAt unless it is zero.
+func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *historyEntry, rel *LazyRelease, deployedAt time.Time, metadata *historyMetadata) error {
 	if entry.revision.Deleting {
 		return deletingRevisionError(entry.revision)
 	}
@@ -277,13 +277,26 @@ func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *his
 		}
 
 		if state != nil {
-			return backend.updateMultipartRevisionState(ctx, current, state, rel, opts.KeepDeployedTimestamps, metadata)
+			return backend.updateMultipartRevisionState(ctx, current, state, rel.Status(), deployedAt, metadata)
 		}
 
 		head = current
 	}
 
-	return s.updateOrdinaryRevisionState(ctx, head, rel, metadata)
+	// The history lock is held, so the body is read through the snapshot directly.
+	full, err := rel.release(ctx, func(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+		return s.loadRevision(ctx, revision, metadata, opts)
+	})
+	if err != nil {
+		return fmt.Errorf("get ordinary revision body: %w", err)
+	}
+
+	if !deployedAt.IsZero() {
+		full.SetFirstDeployed(deployedAt)
+		full.SetLastDeployed(deployedAt)
+	}
+
+	return s.updateOrdinaryRevisionState(ctx, head, full, metadata)
 }
 
 // deletableRevisionGroups returns the group index of a multipart head or placeholder, or an empty

@@ -2,6 +2,7 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"sort"
@@ -104,6 +105,22 @@ type analysisLifecycleKubeClient struct {
 
 func (c *analysisLifecycleKubeClient) Get(ctx context.Context, meta *spec.ResourceMeta, opts kube.KubeClientGetOptions) (*unstructured.Unstructured, error) {
 	return c.get(ctx, meta, opts)
+}
+
+// resourcesOnlyLoader serves a stored revision without its archive, as a partially read multipart
+// revision would be.
+type resourcesOnlyLoader struct {
+	archiveReads int
+}
+
+func (l *resourcesOnlyLoader) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
+	if opts.Archive {
+		l.archiveReads++
+
+		return nil, errors.New("archive must not be read")
+	}
+
+	return &release.RevisionData{Revision: revision, Loaded: opts, Resources: &release.RevisionResources{}}, nil
 }
 
 func installableInfoToDeleteOnAnyOutcome(name string) *InstallableResourceInfo {
@@ -303,7 +320,7 @@ func newFrozenUpdateReleaseHistory(t *testing.T) *release.History {
 	return history
 }
 
-func newTestReleaseAccessorForPlan(t *testing.T, name, namespace string, version int, status helmreleasecommon.Status) helmrel.Accessor {
+func newTestReleaseForPlan(t *testing.T, name, namespace string, version int, status helmreleasecommon.Status) *release.LazyRelease {
 	t.Helper()
 
 	acc, err := helmrel.NewAccessor(&helmrelease.Release{
@@ -314,7 +331,7 @@ func newTestReleaseAccessorForPlan(t *testing.T, name, namespace string, version
 	})
 	require.NoError(t, err)
 
-	return acc
+	return release.NewLazyRelease(acc)
 }
 
 func operationIDs(ops []progrep.Operation) []string {

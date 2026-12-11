@@ -28,7 +28,6 @@ import (
 	"github.com/werf/nelm/v2/pkg/common"
 	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/lock"
@@ -94,7 +93,8 @@ var (
 )
 
 type revisionLoader interface {
-	LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error)
+	release.RevisionLoader
+
 	Revisions(ctx context.Context) ([]release.Revision, error)
 }
 
@@ -123,7 +123,6 @@ type runFailurePlanResult struct {
 }
 
 type previousReleaseOptions struct {
-	artifact   bool
 	skipPruned bool
 }
 
@@ -259,12 +258,12 @@ func subchartContexts(chart helmchart.Accessor, values interface{}) (map[string]
 // The deletions planned by a pending or failed revision after the last deployed one might never
 // have run, so the resources of the last deployed revision that the last revision does not have
 // must be deleted too.
-func buildLastDeployedOnlyResSpecs(ctx context.Context, lastRelease helmrel.Accessor, lastRelResSpecs []*spec.ResourceSpec, lastDeployedRelease helmrel.Accessor, releaseNamespace string) ([]*spec.ResourceSpec, error) {
+func buildLastDeployedOnlyResSpecs(ctx context.Context, lastRelease *release.LazyRelease, lastRelResSpecs []*spec.ResourceSpec, lastDeployedRelease *release.LazyRelease, releaseNamespace string) ([]*spec.ResourceSpec, error) {
 	if lastDeployedRelease == nil || lastDeployedRelease.Version() == lastRelease.Version() {
 		return nil, nil
 	}
 
-	lastDeployedResSpecs, err := release.ReleaseToResourceSpecs(ctx, lastDeployedRelease, releaseNamespace)
+	lastDeployedResSpecs, err := lazyReleaseResourceSpecs(ctx, lastDeployedRelease, releaseNamespace)
 	if err != nil {
 		return nil, fmt.Errorf("convert last deployed release to resource specs: %w", err)
 	}
@@ -341,7 +340,7 @@ func collectPatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles 
 	return patches, nil
 }
 
-func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader, preloaded []helmrel.Accessor, opts previousReleaseOptions) ([]helmrel.Accessor, error) {
+func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader, preloaded []*release.LazyRelease, opts previousReleaseOptions) ([]*release.LazyRelease, error) {
 	revisions, err := history.Revisions(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get release revisions: %w", err)
@@ -353,20 +352,13 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 		return !r.Deleting && (status == helmreleasestatus.StatusDeployed || status.IsPending())
 	})
 
-	rels := make([]helmrel.Accessor, 0, len(revisions))
+	rels := make([]*release.LazyRelease, 0, len(revisions))
 	for _, revision := range revisions {
-		if rel, found := lo.Find(preloaded, func(r helmrel.Accessor) bool {
+		if rel, found := lo.Find(preloaded, func(r *release.LazyRelease) bool {
 			return r != nil && r.Version() == revision.Version
 		}); found {
 			if opts.skipPruned && rel.Status() != revision.Status {
-				var err error
-
-				rel, err = rel.Copy()
-				if err != nil {
-					return nil, fmt.Errorf("reuse revision %d with current status: %w", revision.Version, err)
-				}
-
-				rel.SetStatus(helmreleasestatus.Status(revision.Status))
+				rel = rel.WithStatus(helmreleasestatus.Status(revision.Status))
 			}
 
 			rels = append(rels, rel)
@@ -374,14 +366,8 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 			continue
 		}
 
-		var rel helmrel.Accessor
-
-		data, err := history.LoadRevision(ctx, revision, release.LoadRevisionOptions{Archive: opts.artifact, Resources: opts.artifact})
-		if err == nil {
-			rel, err = release.RevisionAccessor(ctx, data)
-		}
-
-		if err != nil {
+		rel := release.NewLazyReleaseFromRevision(revision, history)
+		if _, err := rel.Data(ctx, release.LoadRevisionOptions{}); err != nil {
 			if opts.skipPruned && stderrors.Is(err, release.ErrReleaseNotFound) {
 				continue
 			}

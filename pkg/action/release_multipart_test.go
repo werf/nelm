@@ -35,6 +35,7 @@ import (
 	status "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/kube"
+	"github.com/werf/nelm/v2/pkg/plan"
 	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
@@ -272,6 +273,87 @@ func TestMultipartOrphanPartsAreReclaimedOnCreate(t *testing.T) {
 
 	for _, key := range multipartTestParts(before, 2) {
 		assert.NotEqual(t, before[key], after[key], "orphan part %s must be replaced", key)
+	}
+}
+
+func TestMultipartPlanReadsPredecessorArchiveOnlyForArtifact(t *testing.T) {
+	const name = "progress-release"
+
+	for _, saveArtifact := range []bool{false, true} {
+		t.Run("artifact "+strconv.FormatBool(saveArtifact), func(t *testing.T) {
+			api := newProgressPhasesAPI(t)
+			manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
+			ctx, history := newMultipartTestHistory(t, api)
+			require.NoError(t, history.CreateRelease(ctx, newMultipartTestRelease(t, 1, status.StatusDeployed, manifest)))
+
+			opts := ReleasePlanInstallOptions{
+				KubeConnectionOptions:        api.kubeOpts,
+				Chart:                        newMultipartTestChart(t, strings.Replace(manifest, `"key":"value"`, `"key":"changed"`, 1), false),
+				ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{ReleaseStorageDriver: "configmap"},
+				SkipPlanArtifact:             !saveArtifact,
+				TempDirPath:                  t.TempDir(),
+			}
+			if saveArtifact {
+				opts.PlanArtifactPath = filepath.Join(t.TempDir(), "plan.gz")
+			}
+
+			requests := recordMultipartTestRequests(api)
+
+			_, err := ReleasePlanInstall(ctx, name, "progress-ns", opts)
+			require.NoError(t, err)
+
+			reads := map[string]int{}
+			groups := map[string]bool{}
+
+			for _, request := range requests() {
+				part, found := strings.CutPrefix(request.path, "/api/v1/namespaces/progress-ns/configmaps/nelm.release.v1."+name+".v1.")
+				if !found || request.method != http.MethodGet || strings.Contains(request.accept, "PartialObjectMetadata") {
+					continue
+				}
+
+				reads[part]++
+				group, _, _ := strings.Cut(part, ".")
+				groups[group] = true
+			}
+
+			for part, count := range reads {
+				assert.Equal(t, 1, count, part)
+			}
+
+			if !saveArtifact {
+				assert.ElementsMatch(t, []string{"resources"}, slices.Collect(maps.Keys(groups)))
+
+				return
+			}
+
+			assert.ElementsMatch(t, []string{"resources", "archive"}, slices.Collect(maps.Keys(groups)))
+
+			saved, err := ReadPlanArtifact(ctx, opts.PlanArtifactPath, "", t.TempDir())
+			require.NoError(t, err)
+
+			info, found := lo.Find(saved.Data.ReleaseInfos, func(info *plan.ReleaseInfo) bool { return info.Revision.Version == 1 })
+			require.True(t, found)
+
+			op, found := lo.Find(saved.Data.Plan.Operations(), func(op *plan.Operation) bool {
+				config, ok := op.Config.(*plan.OperationConfigUpdateRelease)
+
+				return ok && config.Release.Version() == 1
+			})
+			require.True(t, found)
+
+			for want, rel := range map[status.Status]*release.LazyRelease{
+				status.StatusDeployed:   info.Release,
+				status.StatusSuperseded: op.Config.(*plan.OperationConfigUpdateRelease).Release,
+			} {
+				full, err := rel.Release(ctx)
+				require.NoError(t, err)
+				assert.Equal(t, want.String(), full.Status())
+
+				chrt, ok := full.Chart().(*chartv2.Chart)
+				require.True(t, ok)
+				assert.True(t, lo.ContainsBy(chrt.Files, func(file *chartcommon.File) bool { return file.Name == "archive.bin" }), "the saved revision %s keeps its chart", want)
+			}
+		})
 	}
 }
 

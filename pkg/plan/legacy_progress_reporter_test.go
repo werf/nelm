@@ -752,14 +752,12 @@ func TestStartPlan_OperationNamespaceResolution(t *testing.T) {
 }
 
 func TestStartPlan_OperationTypesAndCategories(t *testing.T) {
-	rel := &release.VersionedRelease{
-		Accessor: lo.Must(helmrel.NewAccessor(&helmrelease.Release{
-			Name:      "rel",
-			Namespace: "default",
-			Version:   1,
-			Info:      &helmrelease.Info{},
-		})),
-	}
+	rel := release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+		Name:      "rel",
+		Namespace: "default",
+		Version:   1,
+		Info:      &helmrelease.Info{},
+	})))
 
 	tests := []struct {
 		name         string
@@ -908,14 +906,12 @@ func TestStartPlan_RealPlansFormSingleChainedGraph(t *testing.T) {
 	infos := []*InstallableResourceInfo{preInstall, install, untouched}
 
 	relInfos := []*ReleaseInfo{{
-		Release: &release.VersionedRelease{
-			Accessor: lo.Must(helmrel.NewAccessor(&helmrelease.Release{
-				Name:      "rel",
-				Namespace: "default",
-				Version:   1,
-				Info:      &helmrelease.Info{},
-			})),
-		},
+		Release: release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+			Name:      "rel",
+			Namespace: "default",
+			Version:   1,
+			Info:      &helmrelease.Info{},
+		}))),
 		Must:                   ReleaseTypeInstall,
 		MustFailOnFailedDeploy: true,
 	}}

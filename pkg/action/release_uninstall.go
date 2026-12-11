@@ -256,7 +256,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return fmt.Errorf("build release history: %w", err)
 		}
 
-		projection, found, err := history.LoadLastRevision(ctx, release.LoadRevisionOptions{Resources: true})
+		lastRelease, found, err := history.LoadLastRevision(ctx, release.LoadRevisionOptions{Resources: true})
 		if err != nil {
 			if stderrors.Is(err, release.ErrReleaseUndecodable) {
 				return fmt.Errorf("get last release: %w; its resources cannot be determined; check the stored revision before retrying", err)
@@ -280,6 +280,11 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return fmt.Errorf("get release revisions: %w", err)
 		}
 
+		projection, err := lastRelease.Data(ctx, release.LoadRevisionOptions{Resources: true})
+		if err != nil {
+			return fmt.Errorf("get last release resources: %w", err)
+		}
+
 		previousRevision := projection.Revision
 
 		var lastDeployedData *release.RevisionData
@@ -295,7 +300,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Convert previous release to resource specs")
 
-		prevRelResSpecs, err := revisionDataResourceSpecs(ctx, projection, releaseNamespace)
+		prevRelResSpecs, err := release.RevisionDataToResourceSpecs(ctx, projection, releaseNamespace)
 		if err != nil {
 			return fmt.Errorf("convert previous resources: %w", err)
 		}
@@ -304,7 +309,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		var lastDeployedOnlyResSpecs []*spec.ResourceSpec
 		if lastDeployedData != nil {
-			specs, err := revisionDataResourceSpecs(ctx, lastDeployedData, releaseNamespace)
+			specs, err := release.RevisionDataToResourceSpecs(ctx, lastDeployedData, releaseNamespace)
 			if err != nil {
 				return fmt.Errorf("convert last deployed resources: %w", err)
 			}
@@ -365,7 +370,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build release infos")
 
-		relInfos, err := plan.BuildUninstallReleaseInfos(ctx, revisions, projection)
+		relInfos, err := plan.BuildUninstallReleaseInfos(ctx, revisions, lastRelease)
 		if err != nil {
 			return fmt.Errorf("build release infos: %w", err)
 		}

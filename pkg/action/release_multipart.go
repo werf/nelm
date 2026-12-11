@@ -2,24 +2,31 @@ package action
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/samber/lo"
 
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
-	helmstatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
-type installPredecessorOptions struct {
-	artifact     bool
-	autoRollback bool
-	buildPlan    bool
+func lazyReleaseResourceSpecs(ctx context.Context, rel *release.LazyRelease, namespace string) ([]*spec.ResourceSpec, error) {
+	data, err := rel.Data(ctx, release.LoadRevisionOptions{Resources: true})
+	if err != nil {
+		return nil, fmt.Errorf("load resources of revision %d: %w", rel.Version(), err)
+	}
+
+	specs, err := release.RevisionDataToResourceSpecs(ctx, data, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("convert resources of revision %d: %w", rel.Version(), err)
+	}
+
+	return specs, nil
 }
 
-func loadInstallPredecessors(ctx context.Context, history *release.History, opts installPredecessorOptions) (helmrel.Accessor, helmrel.Accessor, error) {
+// loadInstallPredecessors selects the latest and the latest deployed revisions without reading their
+// bodies. When they are the same revision, both are the same value, so a group is read only once.
+func loadInstallPredecessors(ctx context.Context, history *release.History) (*release.LazyRelease, *release.LazyRelease, error) {
 	revisions, err := history.Revisions(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get release revisions: %w", err)
@@ -30,26 +37,10 @@ func loadInstallPredecessors(ctx context.Context, history *release.History, opts
 		return nil, nil, nil
 	}
 
-	deployedRevision, hasDeployed := lo.Last(release.DeployedRevisions(revisions))
-	needArchive := func(revision release.Revision) bool {
-		status := helmstatus.Status(revision.Status)
+	last := release.NewLazyReleaseFromRevision(lastRevision, history)
 
-		return opts.artifact && (status == helmstatus.StatusDeployed || status.IsPending()) ||
-			opts.autoRollback && hasDeployed && revision.Version == deployedRevision.Version
-	}
-
-	// A deployed last revision is compared with the new one, which needs its resources and values.
-	lastIsDeployed := lastRevision.Status == helmstatus.StatusDeployed.String()
-
-	last, err := loadInstallPredecessor(ctx, history, lastRevision, release.LoadRevisionOptions{
-		Resources: opts.buildPlan || lastIsDeployed || needArchive(lastRevision),
-		Archive:   needArchive(lastRevision),
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("load latest release: %w", err)
-	}
-
-	if !hasDeployed || !opts.buildPlan && !opts.autoRollback {
+	deployedRevision, found := lo.Last(release.DeployedRevisions(revisions))
+	if !found {
 		return last, nil, nil
 	}
 
@@ -57,29 +48,7 @@ func loadInstallPredecessors(ctx context.Context, history *release.History, opts
 		return last, last, nil
 	}
 
-	deployed, err := loadInstallPredecessor(ctx, history, deployedRevision, release.LoadRevisionOptions{
-		Resources: true,
-		Archive:   needArchive(deployedRevision),
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("load last deployed release: %w", err)
-	}
-
-	return last, deployed, nil
-}
-
-func loadInstallPredecessor(ctx context.Context, history *release.History, revision release.Revision, opts release.LoadRevisionOptions) (helmrel.Accessor, error) {
-	data, err := history.LoadRevision(ctx, revision, opts)
-	if err != nil {
-		return nil, fmt.Errorf("load revision %d: %w", revision.Version, err)
-	}
-
-	accessor, err := release.RevisionAccessor(ctx, data)
-	if err != nil {
-		return nil, fmt.Errorf("assemble revision %d: %w", revision.Version, err)
-	}
-
-	return accessor, nil
+	return last, release.NewLazyReleaseFromRevision(deployedRevision, history), nil
 }
 
 func resolveSavedDiffPatches(ctx context.Context, data *release.RevisionData, defaultDisable bool, files []string, legacy spec.Patches) (spec.CompiledPatches, error) {
@@ -112,22 +81,4 @@ func resolveSavedDiffPatches(ctx context.Context, data *release.RevisionData, de
 	}
 
 	return spec.CompiledPatches{Diff: compiled}, nil
-}
-
-func revisionDataResourceSpecs(ctx context.Context, data *release.RevisionData, namespace string) ([]*spec.ResourceSpec, error) {
-	if !data.Loaded.Resources || data.Resources == nil {
-		return nil, errors.New("resources group is required")
-	}
-
-	accessor, err := release.RevisionAccessor(ctx, data)
-	if err != nil {
-		return nil, fmt.Errorf("assemble resource projection: %w", err)
-	}
-
-	specs, err := release.ReleaseToResourceSpecs(ctx, accessor, namespace)
-	if err != nil {
-		return nil, fmt.Errorf("convert resource projection: %w", err)
-	}
-
-	return specs, nil
 }

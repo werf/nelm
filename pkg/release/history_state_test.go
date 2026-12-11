@@ -8,10 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
-	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 )
 
 func TestHistoryStatusUpdateChangesOnlyTargetStatus(t *testing.T) {
@@ -37,11 +34,7 @@ func TestHistoryStatusUpdateChangesOnlyTargetStatus(t *testing.T) {
 				s.client.ClearActions()
 				s.metadataClient.ClearActions()
 
-				data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{})
-				require.NoError(t, err)
-				target, err := RevisionAccessor(ctx, data)
-				require.NoError(t, err)
-				target.SetStatus(helmreleasecommon.StatusSuperseded)
+				target := NewLazyReleaseFromRevision(revision, h).WithStatus(helmreleasecommon.StatusSuperseded)
 				require.NoError(t, h.UpdateReleaseState(ctx, target, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 
 				assert.Equal(t, []string{head.Key}, testGetNames(s.client.Actions()), "one read of the head and none of the parts")
@@ -61,7 +54,7 @@ func TestHistoryStatusUpdateChangesOnlyTargetStatus(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, summary.Annotations, updatedSummary.Annotations)
 
-				data, err = h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Archive: true})
+				data, err := h.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true, Archive: true})
 				require.NoError(t, err)
 				assert.Equal(t, rel.Manifest, data.Resources.Manifest)
 				assert.Equal(t, rel.Config, data.Config)
@@ -89,7 +82,7 @@ func TestHistoryStatusUpdateDeployedTimestamps(t *testing.T) {
 					target.SetStatus(helmreleasecommon.StatusSuperseded)
 
 					started := time.Now()
-					err = h.UpdateReleaseState(ctx, target, UpdateReleaseStateOptions{KeepDeployedTimestamps: keep})
+					err = h.UpdateReleaseState(ctx, NewLazyRelease(target), UpdateReleaseStateOptions{KeepDeployedTimestamps: keep})
 					finished := time.Now()
 
 					require.NoError(t, err)
@@ -109,36 +102,6 @@ func TestHistoryStatusUpdateDeployedTimestamps(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-func TestHistoryStatusUpdateRejectsInvalidAccessor(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		releaser helmrel.Releaser
-	}{
-		{name: "v1 without info", releaser: &helmrelease.Release{Name: "app", Namespace: testNamespace, Version: 1}},
-		{name: "v2 without info", releaser: &v2release.Release{Name: "app", Namespace: testNamespace, Version: 1}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			s := newTestMultipartStorage(t, kubeStorageKindSecret)
-			require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, "app", 1, helmreleasecommon.StatusDeployed)))
-
-			h, err := BuildHistory(ctx, "app", s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
-			require.NoError(t, err)
-
-			rel, err := helmrel.NewAccessor(tc.releaser)
-			require.NoError(t, err)
-			s.client.ClearActions()
-
-			require.NotPanics(t, func() {
-				err = h.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{})
-			})
-			require.Error(t, err)
-			assert.Zero(t, countActions(s.client.Actions(), "update"))
-			assert.Equal(t, helmreleasecommon.StatusDeployed.String(), historyRevisions(t, h)[0].Status)
-		})
 	}
 }
 
@@ -166,7 +129,7 @@ func TestOrdinaryHistoryStatusUpdateTakesStatusFromAccessor(t *testing.T) {
 
 			started := time.Now()
 
-			require.NoError(t, h.UpdateReleaseState(ctx, target, UpdateReleaseStateOptions{}))
+			require.NoError(t, h.UpdateReleaseState(ctx, NewLazyRelease(target), UpdateReleaseStateOptions{}))
 
 			finished := time.Now()
 
@@ -179,14 +142,14 @@ func TestOrdinaryHistoryStatusUpdateTakesStatusFromAccessor(t *testing.T) {
 			assert.Equal(t, helmreleasecommon.StatusFailed.String(), updated.Labels[storageLabelStatus])
 			assert.Equal(t, helmreleasecommon.StatusFailed, got.Status)
 			assert.WithinRange(t, got.FirstDeployed, started, finished)
-			assert.True(t, got.LastDeployed.Equal(target.DeployedAt()))
 			assert.Equal(t, got.FirstDeployed, got.LastDeployed)
+			assert.True(t, target.DeployedAt().Before(started), "the supplied release is not changed")
 			assert.Equal(t, before.Description, got.Description)
 			assert.Equal(t, before.Deleted, got.Deleted)
 
 			s.client.ClearActions()
 			target.SetStatus(helmreleasecommon.StatusDeployed)
-			require.NoError(t, h.UpdateReleaseState(ctx, target, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+			require.NoError(t, h.UpdateReleaseState(ctx, NewLazyRelease(target), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 			assert.Zero(t, countActions(s.client.Actions(), "get"), "the matching accessor is enough for the next update")
 			require.Nil(t, h.snapshot.entry(rel.Version).helmHead.Body)
 		})

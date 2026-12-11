@@ -612,7 +612,7 @@ func TestUnfinishedPromotionKeepsOrdinaryReadAfterInterruptedDelete(t *testing.T
 			data, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 			require.True(t, found)
-			assert.Equal(t, 1, data.Revision.Version)
+			assert.Equal(t, 1, data.Version())
 		})
 	}
 }
