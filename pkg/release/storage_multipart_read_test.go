@@ -350,6 +350,7 @@ func TestMultipartReadObservesHeadChange(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
+			rel.ApplyMethod = string(helmrelease.ApplyMethodServerSideApply)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
 			revisions, err := s.storage.Revisions(ctx, rel.Name)
@@ -370,6 +371,7 @@ func TestMultipartReadObservesHeadChange(t *testing.T) {
 				got, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
 				require.NoError(t, err)
 				assert.Equal(t, state.Info.Description, got.Description)
+				assert.Equal(t, rel.ApplyMethod, revisionDataRelease(got).ApplyMethod)
 			}
 
 			headReads := 0

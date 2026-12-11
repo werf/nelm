@@ -104,6 +104,7 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 			Status:      state.Info.Status.String(),
 			Annotations: maps.Clone(obj.Annotations),
 		},
+		ApplyMethod:   state.ApplyMethod,
 		FirstDeployed: state.Info.FirstDeployed,
 		LastDeployed:  state.Info.LastDeployed,
 		Deleted:       state.Info.Deleted,
@@ -304,6 +305,7 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 
 	data := &RevisionData{
 		Revision:      revisionFromRelease(rls),
+		ApplyMethod:   rls.ApplyMethod,
 		FirstDeployed: rls.Info.FirstDeployed,
 		LastDeployed:  rls.Info.LastDeployed,
 		Deleted:       rls.Info.Deleted,
@@ -400,18 +402,18 @@ func revisionDataRelease(data *RevisionData) *helmrelease.Release {
 	}
 
 	rls := &helmrelease.Release{
-		Name:      data.Revision.Name,
-		Namespace: data.Revision.Namespace,
-		Version:   data.Revision.Version,
-		Info:      info,
-		Labels:    maps.Clone(data.Labels),
-		Config:    data.Config,
+		ApplyMethod: data.ApplyMethod,
+		Name:        data.Revision.Name,
+		Namespace:   data.Revision.Namespace,
+		Version:     data.Revision.Version,
+		Info:        info,
+		Labels:      maps.Clone(data.Labels),
+		Config:      data.Config,
 	}
 	if data.Resources != nil {
 		rls.Manifest = data.Resources.Manifest
 		rls.Hooks = data.Resources.Hooks
 		rls.UnstoredManifest = data.Resources.UnstoredManifest
-		rls.ApplyMethod = data.Resources.ApplyMethod
 		info.Notes = data.Resources.Notes
 	}
 

@@ -52,6 +52,7 @@ type LoadRevisionOptions struct {
 // RevisionData is a read projection of a revision. Loaded tells groups that were not read from
 // empty ones. An ordinary revision is a single object and always comes whole.
 type RevisionData struct {
+	ApplyMethod   string
 	Archive       *chartv2.Chart
 	Chart         *ReleaseSummaryChart
 	Config        map[string]any
@@ -72,13 +73,13 @@ type RevisionResources struct {
 	Hooks            []*helmrelease.Hook `json:"hooks"`
 	UnstoredManifest string              `json:"unstored_manifest"`
 	Notes            string              `json:"notes"`
-	ApplyMethod      string              `json:"apply_method"`
 	// Patches is the patches.yaml of the root chart. Subcharts are not stored in a release.
 	Patches []byte `json:"patches"`
 }
 
 // multipartState is the release metadata and group index parsed from a published Helm head.
 type multipartState struct {
+	ApplyMethod  string
 	ChartSummary *ReleaseSummaryChart
 	Groups       map[string]multipartGroup
 	Info         revisionState
@@ -89,10 +90,11 @@ type multipartState struct {
 
 func newMultipartState(rls *helmrelease.Release) *multipartState {
 	state := &multipartState{
-		Info:      revisionStateFromInfo(rls.Info),
-		Name:      rls.Name,
-		Namespace: rls.Namespace,
-		Revision:  rls.Version,
+		ApplyMethod: rls.ApplyMethod,
+		Info:        revisionStateFromInfo(rls.Info),
+		Name:        rls.Name,
+		Namespace:   rls.Namespace,
+		Revision:    rls.Version,
 	}
 	if rls.Chart != nil && rls.Chart.Metadata != nil {
 		state.ChartSummary = &ReleaseSummaryChart{
@@ -157,11 +159,12 @@ func multipartStateFromRelease(obj *storedObject, rls *helmrelease.Release) (*mu
 	info.Description = file.Description
 
 	state := &multipartState{
-		Groups:    file.Groups,
-		Info:      info,
-		Name:      rls.Name,
-		Namespace: rls.Namespace,
-		Revision:  rls.Version,
+		ApplyMethod: rls.ApplyMethod,
+		Groups:      file.Groups,
+		Info:        info,
+		Name:        rls.Name,
+		Namespace:   rls.Namespace,
+		Revision:    rls.Version,
 	}
 	if meta.Name != "" || meta.Version != "" || meta.AppVersion != "" {
 		state.ChartSummary = &ReleaseSummaryChart{Name: meta.Name, Version: meta.Version, AppVersion: meta.AppVersion}
@@ -209,9 +212,10 @@ func newMultipartStub(state *multipartState, obj *storedObject, attempt string) 
 			Metadata: meta,
 			Files:    []*chartcommon.File{{Name: multipartReleaseFileName, Data: data}},
 		},
-		Config:   map[string]any{"__nelm": multipartMessage},
-		Manifest: multipartManifest,
-		Labels:   multipartUserLabels(obj.Labels),
+		ApplyMethod: state.ApplyMethod,
+		Config:      map[string]any{"__nelm": multipartMessage},
+		Manifest:    multipartManifest,
+		Labels:      multipartUserLabels(obj.Labels),
 	}
 
 	stub, err := newStoredObject(obj.Namespace, rls, storageLabelModifiedAt)
@@ -409,7 +413,6 @@ func releaseFromRevisionState(state revisionState) *helmrelease.Info {
 
 func revisionResourcesFromRelease(rls *helmrelease.Release) *RevisionResources {
 	resources := &RevisionResources{
-		ApplyMethod:      rls.ApplyMethod,
 		Hooks:            rls.Hooks,
 		Manifest:         rls.Manifest,
 		Notes:            rls.Info.Notes,
