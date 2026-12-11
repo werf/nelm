@@ -80,8 +80,7 @@ func TestExecuteFrozenUpdateReleasePlan(t *testing.T) {
 
 			require.NoError(t, ExecutePlan(ctx, "ns", p, nil, nil, nil, history, nil, ExecutePlanOptions{}))
 
-			got, err := history.Release(ctx, 1)
-			require.NoError(t, err)
+			got := storedTestRelease(ctx, t, history, 1)
 
 			rel := got.Releaser().(*v1release.Release)
 			assert.Equal(t, "planned manifest", rel.Manifest)
@@ -131,8 +130,7 @@ func TestInvalidSavedUpdateReleasePlan(t *testing.T) {
 				require.Error(t, ExecutePlan(ctx, "ns", p, nil, nil, nil, history, nil, ExecutePlanOptions{}))
 			})
 
-			got, err := history.Release(ctx, 1)
-			require.NoError(t, err)
+			got := storedTestRelease(ctx, t, history, 1)
 			assert.Equal(t, string(status.StatusPendingUpgrade), got.Status())
 		})
 	}
@@ -178,8 +176,7 @@ func TestUpdateReleaseRejectsUnserializableV2Release(t *testing.T) {
 	op := &Operation{Config: &OperationConfigUpdateRelease{Release: release.NewLazyRelease(acc), KeepDeployedTimestamps: true}}
 	require.ErrorContains(t, execOpUpdateRelease(ctx, op, history), "unsupported type")
 
-	got, err := history.Release(ctx, 1)
-	require.NoError(t, err)
+	got := storedTestRelease(ctx, t, history, 1)
 	assert.Equal(t, status.StatusPendingUpgrade.String(), got.Status())
 	assert.Equal(t, "persisted manifest", got.Manifest())
 }

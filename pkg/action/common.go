@@ -263,7 +263,7 @@ func buildLastDeployedOnlyResSpecs(ctx context.Context, lastRelease *release.Laz
 		return nil, nil
 	}
 
-	lastDeployedResSpecs, err := lazyReleaseResourceSpecs(ctx, lastDeployedRelease, releaseNamespace)
+	lastDeployedResSpecs, err := release.LazyReleaseToResourceSpecs(ctx, lastDeployedRelease, releaseNamespace)
 	if err != nil {
 		return nil, fmt.Errorf("convert last deployed release to resource specs: %w", err)
 	}
@@ -357,7 +357,7 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 		if rel, found := lo.Find(preloaded, func(r *release.LazyRelease) bool {
 			return r != nil && r.Version() == revision.Version
 		}); found {
-			if opts.skipPruned && rel.Status() != revision.Status {
+			if opts.skipPruned && rel.Status().String() != revision.Status {
 				rel = rel.WithStatus(helmreleasestatus.Status(revision.Status))
 			}
 
@@ -565,6 +565,33 @@ func saveReport(reportPath string, report *ReleaseReportV3) error {
 	}
 
 	return nil
+}
+
+// selectLastReleases selects the latest and the latest deployed revisions without reading their
+// bodies. When they are the same revision, both are the same value, so a group is read only once.
+func selectLastReleases(ctx context.Context, history *release.History) (*release.LazyRelease, *release.LazyRelease, error) {
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get release revisions: %w", err)
+	}
+
+	lastRevision, found := lo.Last(revisions)
+	if !found {
+		return nil, nil, nil
+	}
+
+	last := release.NewLazyReleaseFromRevision(lastRevision, history)
+
+	deployedRevision, found := lo.Last(release.DeployedRevisions(revisions))
+	if !found {
+		return last, nil, nil
+	}
+
+	if deployedRevision.Version == lastRevision.Version {
+		return last, last, nil
+	}
+
+	return last, release.NewLazyReleaseFromRevision(deployedRevision, history), nil
 }
 
 func setEnvUntilRestore(name, value string) func() {

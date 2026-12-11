@@ -316,12 +316,7 @@ func execOpCreate(ctx context.Context, op *Operation, releaseNamespace string, c
 func execOpCreateRelease(ctx context.Context, op *Operation, history release.Historier) error {
 	opConfig := op.Config.(*OperationConfigCreateRelease)
 
-	rel, err := opConfig.Release.Release(ctx)
-	if err != nil {
-		return fmt.Errorf("get release to create: %w", err)
-	}
-
-	if err := history.CreateRelease(ctx, rel); err != nil {
+	if err := history.CreateRelease(ctx, opConfig.Release); err != nil {
 		return fmt.Errorf("create release: %w", err)
 	}
 
@@ -380,7 +375,7 @@ func execOpUpdateRelease(ctx context.Context, op *Operation, history release.His
 			}
 
 			// Plans saved before supersede operations got IgnoreNotFound still rely on it.
-			if opConfig.Release.Status() == helmreleasecommon.StatusSuperseded.String() {
+			if opConfig.Release.Status() == helmreleasecommon.StatusSuperseded {
 				return nil
 			}
 		}

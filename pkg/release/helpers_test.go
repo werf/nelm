@@ -637,6 +637,24 @@ func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, v
 	return testRevisionAccessor(data)
 }
 
+func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, bool, error) {
+	last, found, err := loadLastTestRevision(ctx, history, LoadRevisionOptions{Resources: true, Archive: true})
+	if err != nil {
+		return nil, false, fmt.Errorf("load latest test revision: %w", err)
+	}
+
+	if !found {
+		return nil, false, nil
+	}
+
+	rel, err := last.Release(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("assemble latest test release: %w", err)
+	}
+
+	return rel, true, nil
+}
+
 func multipartTestReleaseFile(t *testing.T, body map[string]any) map[string]any {
 	t.Helper()
 
@@ -910,22 +928,27 @@ func historyRevisions(t *testing.T, history *History) []Revision {
 	return revisions
 }
 
-func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, bool, error) {
-	last, found, err := history.LoadLastRevision(ctx, LoadRevisionOptions{Resources: true, Archive: true})
+func historyTestRelease(ctx context.Context, history *History, version int) (helmrel.Accessor, error) {
+	revisions, err := history.Revisions(ctx)
 	if err != nil {
-		return nil, false, fmt.Errorf("load latest test revision: %w", err)
+		return nil, fmt.Errorf("get test revisions: %w", err)
 	}
 
+	if version == 0 && len(revisions) > 0 {
+		version = revisions[len(revisions)-1].Version
+	}
+
+	revision, found := lo.Find(revisions, func(r Revision) bool { return r.Version == version })
 	if !found {
-		return nil, false, nil
+		return nil, ErrReleaseNotFound
 	}
 
-	rel, err := last.Release(ctx)
+	rel, err := NewLazyReleaseFromRevision(revision, history).Release(ctx)
 	if err != nil {
-		return nil, false, fmt.Errorf("assemble latest test release: %w", err)
+		return nil, fmt.Errorf("load test revision %d: %w", version, err)
 	}
 
-	return rel, true, nil
+	return rel, nil
 }
 
 func listTestKubeSecrets(t *testing.T, s *testKubeStorage, namespace string) []corev1.Secret {
@@ -954,6 +977,25 @@ func listTestMultipartMetadata(t *testing.T, s *testKubeStorage, name string) []
 	require.NoError(t, err)
 
 	return objects
+}
+
+func loadLastTestRevision(ctx context.Context, history *History, opts LoadRevisionOptions) (*LazyRelease, bool, error) {
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("get test revisions: %w", err)
+	}
+
+	revision, found := lo.Last(revisions)
+	if !found {
+		return nil, false, nil
+	}
+
+	rel := NewLazyReleaseFromRevision(revision, history)
+	if _, err := rel.Data(ctx, opts); err != nil {
+		return nil, false, fmt.Errorf("load latest test revision: %w", err)
+	}
+
+	return rel, true, nil
 }
 
 func multipartActionObject(t *testing.T, kind kubeStorageKind, action k8stesting.Action) *storedObject {

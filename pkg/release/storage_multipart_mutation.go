@@ -229,15 +229,15 @@ func (b *kubeStorageBackend) snapshotCleanup(ctx context.Context, namespace, nam
 	return inventory, nil
 }
 
-func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, head *storedObject, stored *multipartState, status string, deployedAt time.Time, metadata *historyMetadata) error {
+func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, head *storedObject, stored *multipartState, status helmreleasecommon.Status, deployedAt time.Time, metadata *historyMetadata) error {
 	nextState := *stored
 
-	nextState.Info.Status = helmreleasecommon.Status(status)
+	nextState.Info.Status = status
 	if !deployedAt.IsZero() {
 		nextState.Info.FirstDeployed, nextState.Info.LastDeployed = deployedAt, deployedAt
 	}
 
-	next, err := newMultipartStub(&nextState, revisionHeadWithStatus(head, status), "")
+	next, err := newMultipartStub(&nextState, revisionHeadWithStatus(head, status.String()), "")
 	if err != nil {
 		return fmt.Errorf("build updated multipart head: %w", err)
 	}

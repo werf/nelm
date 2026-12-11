@@ -50,8 +50,8 @@ func TestMultipartCopiedHelmHeadFailsClosed(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
 	ctx, history := newMultipartTestHistory(t, api)
-	require.NoError(t, history.CreateRelease(ctx, newMultipartTestRelease(t, 1, status.StatusSuperseded, manifest)))
-	require.NoError(t, history.CreateRelease(ctx, newMultipartTestRelease(t, 2, status.StatusDeployed, manifest)))
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(newMultipartTestRelease(t, 1, status.StatusSuperseded, manifest))))
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(newMultipartTestRelease(t, 2, status.StatusDeployed, manifest))))
 
 	// helm rollback 1 supersedes v2 and publishes v3 as a copy of the v1 head, labels included.
 	api.state.RWTransaction(func(s *progressPhasesAPIState) {
@@ -116,7 +116,7 @@ func TestMultipartHelmUninstallingHeadFailsBeforeWrites(t *testing.T) {
 			api := newProgressPhasesAPI(t)
 			manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
 			ctx, history := newMultipartTestHistory(t, api)
-			require.NoError(t, history.CreateRelease(ctx, newMultipartTestRelease(t, 1, status.StatusDeployed, manifest)))
+			require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(newMultipartTestRelease(t, 1, status.StatusDeployed, manifest))))
 
 			// An interrupted helm uninstall rewrites the head status and keeps the user labels.
 			api.state.RWTransaction(func(s *progressPhasesAPIState) {
@@ -147,7 +147,7 @@ func TestMultipartInheritedHeadLabelOnOrdinaryRevision(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
 	ctx, history := newMultipartTestHistory(t, api)
-	require.NoError(t, history.CreateRelease(ctx, newMultipartTestRelease(t, 1, status.StatusSuperseded, manifest)))
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(newMultipartTestRelease(t, 1, status.StatusSuperseded, manifest))))
 
 	// helm upgrade writes an ordinary v2 that inherits the user labels of v1.
 	addProgressPhaseRevisionWithStatus(t, api, 2, manifest, status.StatusDeployed)
@@ -181,7 +181,7 @@ func TestMultipartInstallReadsPredecessorGroupsDirectly(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
 	ctx, history := newMultipartTestHistory(t, api)
-	require.NoError(t, history.CreateRelease(ctx, newMultipartTestRelease(t, 1, status.StatusDeployed, manifest)))
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(newMultipartTestRelease(t, 1, status.StatusDeployed, manifest))))
 
 	opts := newStuckRevisionInstallOptions(t, api)
 	opts.Chart = newMultipartTestChart(t, strings.Replace(manifest, `"key":"value"`, `"key":"changed"`, 1), false)
@@ -235,8 +235,8 @@ func TestMultipartOrphanPartsAreReclaimedOnCreate(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
 	ctx, history := newMultipartTestHistory(t, api)
-	require.NoError(t, history.CreateRelease(ctx, newMultipartTestRelease(t, 1, status.StatusSuperseded, manifest)))
-	require.NoError(t, history.CreateRelease(ctx, newMultipartTestRelease(t, 2, status.StatusDeployed, manifest)))
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(newMultipartTestRelease(t, 1, status.StatusSuperseded, manifest))))
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(newMultipartTestRelease(t, 2, status.StatusDeployed, manifest))))
 
 	// Helm can remove a history record without knowing about its parts.
 	api.state.RWTransaction(func(s *progressPhasesAPIState) {
@@ -284,7 +284,7 @@ func TestMultipartPlanReadsPredecessorArchiveOnlyForArtifact(t *testing.T) {
 			api := newProgressPhasesAPI(t)
 			manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
 			ctx, history := newMultipartTestHistory(t, api)
-			require.NoError(t, history.CreateRelease(ctx, newMultipartTestRelease(t, 1, status.StatusDeployed, manifest)))
+			require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(newMultipartTestRelease(t, 1, status.StatusDeployed, manifest))))
 
 			opts := ReleasePlanInstallOptions{
 				KubeConnectionOptions:        api.kubeOpts,
@@ -363,7 +363,7 @@ func TestMultipartRevisionStoresOnlyHelmHeadAndParts(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
 	ctx, history := newMultipartTestHistory(t, api)
-	require.NoError(t, history.CreateRelease(ctx, newMultipartTestRelease(t, 1, status.StatusDeployed, manifest)))
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(newMultipartTestRelease(t, 1, status.StatusDeployed, manifest))))
 
 	api.state.RTransaction(func(s *progressPhasesAPIState) {
 		assert.NotContains(t, s.configMaps, "nelm.release.v1."+name+".v1", "the format has no separate state object")
@@ -458,7 +458,7 @@ func TestMultipartRollbackAfterOrdinaryHelmRevisionsReadsSourceGroupsOnce(t *tes
 
 			history, err := release.BuildHistory(ctx, name, store, release.BuildHistoryOptions{})
 			require.NoError(t, err)
-			require.NoError(t, history.CreateRelease(ctx, acc))
+			require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(acc)))
 
 			api.state.RWTransaction(func(s *progressPhasesAPIState) {
 				s.allowApply = true
@@ -529,7 +529,7 @@ func TestReleaseInstall_AutoRollbackRestoresPrunedMultipartRevision(t *testing.T
 	require.NoError(t, err)
 	history, err := release.BuildHistory(ctx, name, store, release.BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
-	require.NoError(t, history.CreateRelease(ctx, predecessor))
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(predecessor)))
 	revisions, err := history.Revisions(ctx)
 	require.NoError(t, err)
 	require.Len(t, revisions, 1)
@@ -600,12 +600,12 @@ func TestRollbackWithUnavailablePredecessorArchive(t *testing.T) {
 
 	history, err := release.BuildHistory(ctx, name, store, release.BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
-	require.NoError(t, history.CreateRelease(ctx, acc))
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(acc)))
 
 	rel.Version = 3
 	rel.Info.Status = status.StatusFailed
 
-	require.NoError(t, history.CreateRelease(ctx, acc))
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(acc)))
 	api.state.RWTransaction(func(s *progressPhasesAPIState) {
 		s.allowApply = true
 		for k := range s.configMaps {
@@ -661,6 +661,34 @@ func TestSavedPatchesPreserveScopeOrderAndDisable(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSelectLastReleases(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
+	ctx, history := newMultipartTestHistory(t, api)
+
+	last, deployed, err := selectLastReleases(ctx, history)
+	require.NoError(t, err)
+	assert.Nil(t, last)
+	assert.Nil(t, deployed)
+
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(newMultipartTestRelease(t, 1, status.StatusDeployed, manifest))))
+
+	last, deployed, err = selectLastReleases(ctx, history)
+	require.NoError(t, err)
+	require.NotNil(t, last)
+	assert.Equal(t, 1, last.Version())
+	assert.Same(t, last, deployed, "the same revision is one value, so its groups are read once")
+
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(newMultipartTestRelease(t, 2, status.StatusFailed, manifest))))
+
+	last, deployed, err = selectLastReleases(ctx, history)
+	require.NoError(t, err)
+	assert.Equal(t, 2, last.Version())
+	assert.Equal(t, status.StatusFailed, last.Status())
+	require.NotNil(t, deployed)
+	assert.Equal(t, 1, deployed.Version())
 }
 
 func TestUninstallReportIncludesFinalCleanup(t *testing.T) {

@@ -75,7 +75,7 @@ func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevRe
 
 	for _, rel := range prevReleases {
 		var must ReleaseType
-		switch status := helmreleasecommon.Status(rel.Status()); {
+		switch status := rel.Status(); {
 		case status == helmreleasecommon.StatusDeployed:
 			must = ReleaseTypeSupersede
 		case status.IsPending():

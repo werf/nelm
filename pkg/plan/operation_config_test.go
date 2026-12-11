@@ -54,8 +54,8 @@ func TestUpdateReleaseConfigRoundTripAndFailurePlan(t *testing.T) {
 			require.True(t, found)
 
 			failedConfig := failedOp.Config.(*OperationConfigUpdateRelease)
-			assert.Equal(t, string(helmreleasecommon.StatusFailed), failedConfig.Release.Status())
-			assert.Equal(t, string(helmreleasecommon.StatusPendingInstall), config.Release.Status())
+			assert.Equal(t, helmreleasecommon.StatusFailed, failedConfig.Release.Status())
+			assert.Equal(t, helmreleasecommon.StatusPendingInstall, config.Release.Status())
 		})
 	}
 }

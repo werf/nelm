@@ -177,8 +177,8 @@ func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
 	require.True(t, found)
 
 	uninstallingConfig := updateOp.Config.(*OperationConfigUpdateRelease)
-	assert.Equal(t, helmreleasestatus.StatusUninstalling.String(), uninstallingConfig.Release.Status())
-	assert.Equal(t, helmreleasestatus.StatusDeployed.String(), infos[0].Release.Status())
+	assert.Equal(t, helmreleasestatus.StatusUninstalling, uninstallingConfig.Release.Status())
+	assert.Equal(t, helmreleasestatus.StatusDeployed, infos[0].Release.Status())
 
 	updateOp.Status = OperationStatusCompleted
 
@@ -190,7 +190,7 @@ func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
 	require.True(t, found)
 
 	failedConfig := failedOp.Config.(*OperationConfigUpdateRelease)
-	assert.Equal(t, helmreleasestatus.StatusFailed.String(), failedConfig.Release.Status())
+	assert.Equal(t, helmreleasestatus.StatusFailed, failedConfig.Release.Status())
 	assert.Equal(t, revision.Version, failedConfig.Release.Version())
 	assert.Zero(t, loader.archiveReads)
 }

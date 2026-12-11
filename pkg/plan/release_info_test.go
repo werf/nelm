@@ -58,7 +58,7 @@ func TestBuildPlan_FailsStuckPendingRevisionOnlyInFinalStage(t *testing.T) {
 
 	cfg, ok := failOp.Config.(*OperationConfigUpdateRelease)
 	require.True(t, ok)
-	assert.Equal(t, helmreleasecommon.StatusFailed.String(), cfg.Release.Status())
+	assert.Equal(t, helmreleasecommon.StatusFailed, cfg.Release.Status())
 	assert.Equal(t, 2, cfg.Release.Version())
 	assert.True(t, cfg.IgnoreNotFound, "the history limit may prune the stuck revision when the new one is created")
 	assert.True(t, cfg.KeepDeployedTimestamps, "the stuck revision was never deployed by this deploy")
@@ -90,7 +90,7 @@ func TestBuildPlan_SupersedeIgnoresRevisionPrunedByHistoryLimit(t *testing.T) {
 
 		cfg, ok := supersedeOp.Config.(*OperationConfigUpdateRelease)
 		require.True(t, ok)
-		assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), cfg.Release.Status())
+		assert.Equal(t, helmreleasecommon.StatusSuperseded, cfg.Release.Status())
 		assert.True(t, cfg.IgnoreNotFound, "the history limit may prune the revision when the new one is created")
 	}
 }
@@ -203,6 +203,6 @@ func TestBuildUninstallReleaseInfos_UsesProjectedReleaseForLastRevision(t *testi
 	assert.Equal(t, revisions[2], infos[2].Revision)
 	require.NotNil(t, infos[2].Release)
 	assert.Equal(t, revisions[2].Version, infos[2].Release.Version())
-	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), infos[2].Release.Status())
+	assert.Equal(t, helmreleasecommon.StatusDeployed, infos[2].Release.Status())
 	assert.Zero(t, loader.archiveReads)
 }

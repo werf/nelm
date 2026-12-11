@@ -307,6 +307,22 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, sn
 	return revisionDataFromRelease(rls), nil
 }
 
+// LazyReleaseToResourceSpecs reads the resources group of a release if it was not read yet and
+// converts it to resource specs.
+func LazyReleaseToResourceSpecs(ctx context.Context, rel *LazyRelease, releaseNamespace string) ([]*spec.ResourceSpec, error) {
+	data, err := rel.Data(ctx, LoadRevisionOptions{Resources: true})
+	if err != nil {
+		return nil, fmt.Errorf("load resources of revision %d: %w", rel.Version(), err)
+	}
+
+	specs, err := RevisionDataToResourceSpecs(ctx, data, releaseNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("convert resources of revision %d: %w", rel.Version(), err)
+	}
+
+	return specs, nil
+}
+
 // RevisionDataToResourceSpecs converts the resources group of a revision to resource specs.
 func RevisionDataToResourceSpecs(ctx context.Context, data *RevisionData, releaseNamespace string) ([]*spec.ResourceSpec, error) {
 	if !data.Loaded.Resources || data.Resources == nil {

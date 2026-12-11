@@ -56,7 +56,7 @@ func TestSQLHistoryRefreshesAfterUnconfirmedCommit(t *testing.T) {
 	mock.ExpectExec(`INSERT INTO nelm_release_annotations_v1 (releaseKey,releaseNamespace,key,value,releaseModifiedAt) SELECT r.key,r.namespace,a.key,a.value,COALESCE(r.modifiedAt, 0) FROM releases_v1 r CROSS JOIN unnest($3::text[], $4::text[]) AS a(key,value) WHERE r.key = $1 AND r.namespace = $2`).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit().WillReturnError(assert.AnError)
 
-	err = history.CreateRelease(ctx, newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusPendingInstall))
+	err = history.CreateRelease(ctx, NewLazyRelease(newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusPendingInstall)))
 	require.ErrorIs(t, err, assert.AnError)
 
 	listErr := errors.New("list unavailable")

@@ -107,7 +107,7 @@ func TestHistoryChecksHelmOperationsOnRefreshAfterFailedMutation(t *testing.T) {
 			s.client.PrependReactor("create", s.backend.gvr().Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
 				return true, nil, createErr
 			})
-			require.ErrorIs(t, h.CreateRelease(ctx, multipartTestAccessor(t, multipartTestRelease(t, 2))), createErr)
+			require.ErrorIs(t, h.CreateRelease(ctx, NewLazyRelease(multipartTestAccessor(t, multipartTestRelease(t, 2)))), createErr)
 
 			_, err = h.Revisions(ctx)
 			if !test.skip {

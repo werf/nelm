@@ -243,7 +243,7 @@ func TestLazyRelease_WithStatusKeepsSharedBodyStatus(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"status":"superseded"`)
 
-	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), deployed.Status())
+	assert.Equal(t, helmreleasecommon.StatusDeployed, deployed.Status())
 	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), acc.Status(), "the wrapped release is not changed")
 
 	got, err = deployed.Release(t.Context())

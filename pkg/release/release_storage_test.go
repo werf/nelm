@@ -118,7 +118,7 @@ func TestCreateReclaimsHeadlessParts(t *testing.T) {
 				require.NoError(t, err)
 				s.metadataClient.ClearActions()
 
-				require.NoError(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingUpgrade)))
+				require.NoError(t, history.CreateRelease(ctx, NewLazyRelease(newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingUpgrade))))
 				assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "list"), "one metadata list finds the leftover parts")
 				assert.Empty(t, multipartTestPartIdentities(ctx, t, s.backend, name, 3))
 
@@ -142,7 +142,7 @@ func TestCreateRejectsNonPositiveRevisionOnEveryDriver(t *testing.T) {
 	history, err := BuildHistory(ctx, "app", storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
-	require.ErrorContains(t, history.CreateRelease(ctx, newTestReleaseAccessor(t, "app", 0, helmreleasecommon.StatusPendingInstall)), "positive revision is required")
+	require.ErrorContains(t, history.CreateRelease(ctx, NewLazyRelease(newTestReleaseAccessor(t, "app", 0, helmreleasecommon.StatusPendingInstall))), "positive revision is required")
 
 	revisions, err := storage.Revisions(ctx, "app")
 	require.NoError(t, err)
@@ -229,7 +229,7 @@ func TestMultipartCreateRejectsGuardBeforeCleanup(t *testing.T) {
 			s.storage.historyLimit = 1
 			s.client.ClearActions()
 			s.metadataClient.ClearActions()
-			require.ErrorContains(t, history.CreateRelease(ctx, multipartTestAccessor(t, guard)), "diagnostic multipart stub")
+			require.ErrorContains(t, history.CreateRelease(ctx, NewLazyRelease(multipartTestAccessor(t, guard))), "diagnostic multipart stub")
 			assert.Empty(t, s.client.Actions())
 			assert.Empty(t, s.metadataClient.Actions())
 		})
@@ -804,7 +804,7 @@ func TestReleaseStorage_PruneDeletesOrdinaryHeadWithoutReadingIt(t *testing.T) {
 	history, err := BuildHistory(t.Context(), "myrel", s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	s.client.ClearActions()
-	require.NoError(t, history.CreateRelease(t.Context(), newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade)))
+	require.NoError(t, history.CreateRelease(t.Context(), NewLazyRelease(newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade))))
 	assert.Zero(t, countActions(s.client.Actions(), "get"), "pruning an ordinary head must not read its body")
 
 	names := lo.Map(listTestKubeSecrets(t, s, testNamespace), func(secret corev1.Secret, _ int) string {

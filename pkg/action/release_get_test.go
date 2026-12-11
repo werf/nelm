@@ -22,6 +22,7 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmreleasev1 "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
+	"github.com/werf/nelm/v2/pkg/release"
 )
 
 func TestBuildReleaseGetResult(t *testing.T) {
@@ -203,7 +204,7 @@ func TestReleaseGetNumericValues(t *testing.T) {
 
 		chart.Values = map[string]any{"number": 3, "string": "3"}
 		acc.Config()["nested"] = []any{json.Number("1.25"), json.Number("9007199254740993"), json.Number("1e3"), json.Number("2E-3")}
-		require.NoError(t, history.CreateRelease(ctx, acc))
+		require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(acc)))
 	}
 
 	colorEnabled := color.Enable

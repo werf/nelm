@@ -28,7 +28,7 @@ type RevisionLoader interface {
 // for concurrent use.
 type LazyRelease struct {
 	body   *lazyReleaseBody
-	status string
+	status helmreleasecommon.Status
 }
 
 // NewLazyRelease wraps a whole release held in memory.
@@ -38,7 +38,7 @@ func NewLazyRelease(rel helmrel.Accessor) *LazyRelease {
 			full:     rel,
 			revision: NewRevisionFromAccessor(rel),
 		},
-		status: rel.Status(),
+		status: helmreleasecommon.Status(rel.Status()),
 	}
 }
 
@@ -49,7 +49,7 @@ func NewLazyReleaseFromRevision(revision Revision, loader RevisionLoader) *LazyR
 			loader:   loader,
 			revision: revision,
 		},
-		status: revision.Status,
+		status: helmreleasecommon.Status(revision.Status),
 	}
 }
 
@@ -86,7 +86,7 @@ func (r *LazyRelease) MarshalJSON() ([]byte, error) {
 	}
 
 	if status := r.Status(); status != "" {
-		rel.SetStatus(helmreleasecommon.Status(status))
+		rel.SetStatus(status)
 	}
 
 	releaser := rel.Releaser()
@@ -130,15 +130,15 @@ func (r *LazyRelease) Revision() Revision {
 		}
 	}
 
-	revision.Status = r.Status()
+	revision.Status = r.Status().String()
 
 	return revision
 }
 
 // Status is the status of this value or, until one is known, the stored one.
-func (r *LazyRelease) Status() string {
+func (r *LazyRelease) Status() helmreleasecommon.Status {
 	if r.status == "" && r.body.data != nil {
-		return r.body.data.Revision.Status
+		return helmreleasecommon.Status(r.body.data.Revision.Status)
 	}
 
 	return r.status
@@ -195,7 +195,7 @@ func (r *LazyRelease) Version() int {
 func (r *LazyRelease) WithStatus(status helmreleasecommon.Status) *LazyRelease {
 	return &LazyRelease{
 		body:   r.body,
-		status: status.String(),
+		status: status,
 	}
 }
 
@@ -307,7 +307,7 @@ func (r *LazyRelease) release(ctx context.Context, load loadRevisionFunc) (helmr
 	}
 
 	if status := r.Status(); status != "" {
-		rel.SetStatus(helmreleasecommon.Status(status))
+		rel.SetStatus(status)
 	}
 
 	return rel, nil

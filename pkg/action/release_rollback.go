@@ -202,12 +202,12 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("build release history: %w", err)
 	}
 
-	revisions, err := history.Revisions(ctx)
+	prevRelease, prevDeployedRelease, err := selectLastReleases(ctx, history)
 	if err != nil {
-		return fmt.Errorf("get release revisions: %w", err)
+		return fmt.Errorf("select last releases: %w", err)
 	}
 
-	if len(revisions) == 0 {
+	if prevRelease == nil {
 		return fmt.Errorf("not found release %q (namespace: %q)", releaseName, releaseNamespace)
 	}
 
@@ -216,18 +216,10 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("select rollback revision: %w", err)
 	}
 
-	lastRevision, _ := lo.Last(revisions)
-
-	prevRelease := release.NewLazyReleaseFromRevision(lastRevision, history)
-	if _, err := prevRelease.Data(ctx, release.LoadRevisionOptions{Resources: true, Archive: lastRevision.Version == target.Version}); err != nil {
-		return fmt.Errorf("get previous release: %w", err)
-	}
-
-	deployedRevisions := release.DeployedRevisions(revisions)
-	lastDeployedRevision, lastDeployedFound := lo.Last(deployedRevisions)
-
-	rollbackLazyRelease := prevRelease
-	if target.Version != lastRevision.Version {
+	rollbackLazyRelease, found := lo.Find([]*release.LazyRelease{prevRelease, prevDeployedRelease}, func(rel *release.LazyRelease) bool {
+		return rel != nil && rel.Version() == target.Version
+	})
+	if !found {
 		rollbackLazyRelease = release.NewLazyReleaseFromRevision(target, history)
 	}
 
@@ -236,23 +228,8 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("get release revision to rollback to: %w", err)
 	}
 
-	var prevDeployedRelease *release.LazyRelease
-	if lastDeployedFound {
-		switch lastDeployedRevision.Version {
-		case lastRevision.Version:
-			prevDeployedRelease = prevRelease
-		case target.Version:
-			prevDeployedRelease = rollbackLazyRelease
-		default:
-			prevDeployedRelease = release.NewLazyReleaseFromRevision(lastDeployedRevision, history)
-			if _, err := prevDeployedRelease.Data(ctx, release.LoadRevisionOptions{Resources: true}); err != nil {
-				return fmt.Errorf("get previous deployed release: %w", err)
-			}
-		}
-	}
-
-	newRevision := lastRevision.Version + 1
-	prevReleaseFailed := prevRelease.Status() == helmreleasestatus.StatusFailed.String()
+	newRevision := prevRelease.Version() + 1
+	prevReleaseFailed := prevRelease.Status() == helmreleasestatus.StatusFailed
 
 	deployType := common.DeployTypeRollback
 
@@ -303,7 +280,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Convert previous release to resource specs")
 
-	prevRelResSpecs, err := lazyReleaseResourceSpecs(ctx, prevRelease, releaseNamespace)
+	prevRelResSpecs, err := release.LazyReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
 	if err != nil {
 		return fmt.Errorf("convert previous release to resource specs: %w", err)
 	}
@@ -348,7 +325,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 	if lastDeployedOrLastRelease != nil {
-		lastDeployedOrLastRelResSpecs, err = lazyReleaseResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
+		lastDeployedOrLastRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
 		if err != nil {
 			return fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 		}

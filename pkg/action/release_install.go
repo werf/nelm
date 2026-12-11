@@ -404,9 +404,9 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		return nil, fmt.Errorf("build release history: %w", err)
 	}
 
-	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history)
+	prevRelease, prevDeployedRelease, err := selectLastReleases(ctx, history)
 	if err != nil {
-		return nil, fmt.Errorf("load release predecessors: %w", err)
+		return nil, fmt.Errorf("select last releases: %w", err)
 	}
 
 	revisions, err := history.Revisions(ctx)
@@ -424,10 +424,11 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 	}
 
 	var (
-		installPlan  *plan.Plan
-		newRelease   helmrel.Accessor
-		instResInfos []*plan.InstallableResourceInfo
-		relInfos     []*plan.ReleaseInfo
+		installPlan    *plan.Plan
+		newRelease     helmrel.Accessor
+		newLazyRelease *release.LazyRelease
+		instResInfos   []*plan.InstallableResourceInfo
+		relInfos       []*plan.ReleaseInfo
 	)
 
 	if usePlan {
@@ -442,7 +443,9 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 			return nil, fmt.Errorf("plan artifact has no release")
 		}
 
-		newRelease, err = planArtifact.Data.Release.Release(ctx)
+		newLazyRelease = planArtifact.Data.Release
+
+		newRelease, err = newLazyRelease.Release(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("get plan artifact release: %w", err)
 		}
@@ -450,7 +453,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		instResInfos = planArtifact.Data.InstallableResourceInfos
 		relInfos = planArtifact.Data.ReleaseInfos
 	} else {
-		prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
+		prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed
 
 		var (
 			releasableResSpecs []*spec.ResourceSpec
@@ -623,7 +626,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		var prevRelResSpecs []*spec.ResourceSpec
 		if prevRelease != nil {
-			prevRelResSpecs, err = lazyReleaseResourceSpecs(ctx, prevRelease, releaseNamespace)
+			prevRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
 			if err != nil {
 				return nil, fmt.Errorf("convert previous release to resource specs: %w", err)
 			}
@@ -671,7 +674,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 		if lastDeployedOrLastRelease != nil {
-			lastDeployedOrLastRelResSpecs, err = lazyReleaseResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
+			lastDeployedOrLastRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
 			if err != nil {
 				return nil, fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 			}
@@ -716,7 +719,9 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 			return nil, fmt.Errorf("load deployed and pending releases: %w", err)
 		}
 
-		relInfos, err = plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, release.NewLazyRelease(newRelease))
+		newLazyRelease = release.NewLazyRelease(newRelease)
+
+		relInfos, err = plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newLazyRelease)
 		if err != nil {
 			return nil, fmt.Errorf("build release infos: %w", err)
 		}
@@ -893,7 +898,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 				preloaded = append(preloaded, previous...)
 			}
 
-			runRollbackPlanResult, nonCritErrs, critErrs := runRollbackPlan(failureCtx, releaseName, releaseNamespace, newRelease, prevDeployedRelease, taskStore, logStore, informerFactory, history, clientFactory, runRollbackPlanOptions{
+			runRollbackPlanResult, nonCritErrs, critErrs := runRollbackPlan(failureCtx, releaseName, releaseNamespace, newLazyRelease, prevDeployedRelease, taskStore, logStore, informerFactory, history, clientFactory, runRollbackPlanOptions{
 				ReleaseInstallRuntimeOptions: rollbackRuntimeOptions,
 				TrackingOptions:              opts.TrackingOptions,
 				LegacyPatches:                opts.LegacyPatches,
@@ -1133,7 +1138,7 @@ func newReleaseInstallResult(releaseName, releaseNamespace string, revision int,
 	}
 }
 
-func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, failedRelease helmrel.Accessor, lastDeployedRelease *release.LazyRelease, taskStore *kdutil.Concurrent[*statestore.TaskStore], logStore *kdutil.Concurrent[*logstore.LogStore], informerFactory *kdutil.Concurrent[*informer.InformerFactory], history *release.History, clientFactory *kube.ClientFactory, opts runRollbackPlanOptions) (result *runRollbackPlanResult, nonCritErrs, critErrs *util.MultiError) {
+func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, failedRelease, lastDeployedRelease *release.LazyRelease, taskStore *kdutil.Concurrent[*statestore.TaskStore], logStore *kdutil.Concurrent[*logstore.LogStore], informerFactory *kdutil.Concurrent[*informer.InformerFactory], history *release.History, clientFactory *kube.ClientFactory, opts runRollbackPlanOptions) (result *runRollbackPlanResult, nonCritErrs, critErrs *util.MultiError) {
 	critErrs = &util.MultiError{}
 	nonCritErrs = &util.MultiError{}
 
@@ -1190,7 +1195,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 
 	log.Default.Debug(ctx, "Convert failed release to resource specs")
 
-	failedRelResSpecs, err := release.ReleaseToResourceSpecs(ctx, failedRelease, releaseNamespace)
+	failedRelResSpecs, err := release.LazyReleaseToResourceSpecs(ctx, failedRelease, releaseNamespace)
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("convert previous release to resource specs: %w", err))
 	}
@@ -1278,7 +1283,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 		}
 	}
 
-	releaseUpToDateResult, err := release.IsReleaseUpToDate(ctx, release.NewLazyRelease(failedRelease), newRelease)
+	releaseUpToDateResult, err := release.IsReleaseUpToDate(ctx, failedRelease, newRelease)
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("check if release is up to date: %w", err))
 	}

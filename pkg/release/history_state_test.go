@@ -114,7 +114,7 @@ func TestOrdinaryHistoryStatusUpdateTakesStatusFromAccessor(t *testing.T) {
 			full := multipartTestAccessor(t, rel)
 			h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
-			require.NoError(t, h.CreateRelease(ctx, full))
+			require.NoError(t, h.CreateRelease(ctx, NewLazyRelease(full)))
 			require.Nil(t, h.snapshot.entry(rel.Version).helmHead.Body)
 
 			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))

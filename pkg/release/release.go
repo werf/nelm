@@ -68,7 +68,7 @@ func IsReleaseUpToDate(ctx context.Context, prevRel *LazyRelease, newRel helmrel
 		cmpopts.EquateEmpty(),
 	}
 
-	if prevRel.Status() != helmreleasecommon.StatusDeployed.String() {
+	if prevRel.Status() != helmreleasecommon.StatusDeployed {
 		return IsReleaseUpToDateResult{Reason: ReleaseOutdatedReasonReleaseStatusNotDeployed}, nil
 	}
 

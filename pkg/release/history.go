@@ -8,14 +8,12 @@ import (
 	"time"
 
 	"github.com/samber/lo"
-
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 )
 
 var _ Historier = (*History)(nil)
 
 type Historier interface {
-	CreateRelease(ctx context.Context, rel helmrel.Accessor) error
+	CreateRelease(ctx context.Context, rel *LazyRelease) error
 	UpdateReleaseState(ctx context.Context, rel *LazyRelease, opts UpdateReleaseStateOptions) error
 	DeleteRelease(ctx context.Context, name string, revision int) error
 }
@@ -33,18 +31,26 @@ type History struct {
 	updateLock          sync.Mutex
 }
 
-func (h *History) CreateRelease(ctx context.Context, rel helmrel.Accessor) error {
-	h.updateLock.Lock()
-	defer h.updateLock.Unlock()
-
-	if h.releaseName != rel.Name() {
+func (h *History) CreateRelease(ctx context.Context, lazyRel *LazyRelease) error {
+	if h.releaseName != lazyRel.Name() {
 		return errors.New("release name differs from history")
 	}
+
+	h.updateLock.Lock()
+	defer h.updateLock.Unlock()
 
 	// A failed plan cancels ctx but must still record the revision.
 	writeCtx := context.WithoutCancel(ctx)
 	if err := h.loadSnapshot(writeCtx); err != nil {
 		return fmt.Errorf("load history before creating revision: %w", err)
+	}
+
+	// The lock is held, so a body that was not read yet is read through the snapshot directly.
+	rel, err := lazyRel.release(writeCtx, func(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+		return h.storage.loadRevision(ctx, revision, &h.snapshot, opts)
+	})
+	if err != nil {
+		return fmt.Errorf("get release to create: %w", err)
 	}
 
 	now := time.Now()
@@ -81,31 +87,6 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	return nil
 }
 
-// LoadLastRevision loads the requested groups of the latest revision. A latest revision that cannot
-// be read is an error, so that an older revision is never used in its place.
-func (h *History) LoadLastRevision(ctx context.Context, opts LoadRevisionOptions) (*LazyRelease, bool, error) {
-	revisions, err := h.Revisions(ctx)
-	if err != nil {
-		return nil, false, fmt.Errorf("get release revisions: %w", err)
-	}
-
-	revision, found := lo.Last(revisions)
-	if !found {
-		return nil, false, nil
-	}
-
-	if revision.Deleting {
-		return nil, false, deletingRevisionError(revision)
-	}
-
-	rel := NewLazyReleaseFromRevision(revision, h)
-	if _, err := rel.Data(ctx, opts); err != nil {
-		return nil, false, fmt.Errorf("load latest revision of release %q: %w", h.releaseName, err)
-	}
-
-	return rel, true, nil
-}
-
 func (h *History) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
@@ -120,29 +101,6 @@ func (h *History) LoadRevision(ctx context.Context, revision Revision, opts Load
 	}
 
 	return data, nil
-}
-
-func (h *History) Release(ctx context.Context, version int) (helmrel.Accessor, error) {
-	revisions, err := h.Revisions(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("get release revisions: %w", err)
-	}
-
-	if version == 0 && len(revisions) > 0 {
-		version = revisions[len(revisions)-1].Version
-	}
-
-	revision, found := lo.Find(revisions, func(r Revision) bool { return r.Version == version })
-	if !found {
-		return nil, ErrReleaseNotFound
-	}
-
-	rel, err := NewLazyReleaseFromRevision(revision, h).Release(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("load revision %d of release %q: %w", version, h.releaseName, err)
-	}
-
-	return rel, nil
 }
 
 func (h *History) Revisions(ctx context.Context) ([]Revision, error) {
@@ -227,7 +185,7 @@ func (h *History) UpdateReleaseState(ctx context.Context, rel *LazyRelease, opts
 		return fmt.Errorf("update state of revision %d: %w", rel.Version(), err)
 	}
 
-	if !entry.visible || entry.revision.Deleting || entry.revision.Status != rel.Status() {
+	if !entry.visible || entry.revision.Deleting || entry.revision.Status != rel.Status().String() {
 		h.snapshot.stale = true
 
 		return fmt.Errorf("updated revision %d of release %q was not stored as a readable %s revision", rel.Version(), rel.Name(), rel.Status())

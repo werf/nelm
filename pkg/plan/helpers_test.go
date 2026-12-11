@@ -315,7 +315,7 @@ func newFrozenUpdateReleaseHistory(t *testing.T) *release.History {
 	}}
 	acc, err := helmrel.NewAccessor(persisted)
 	require.NoError(t, err)
-	require.NoError(t, history.CreateRelease(ctx, acc))
+	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(acc)))
 
 	return history
 }
@@ -425,6 +425,21 @@ func stageMetaOp(opID string) *Operation {
 
 func startTestPlan(reporter *LegacyProgressReporter, p *Plan, untouched []*InstallableResourceInfo, opts StartPlanOptions) {
 	reporter.StartPlan(p, "default", untouched, newFakeRESTMapper(), opts)
+}
+
+func storedTestRelease(ctx context.Context, t *testing.T, history *release.History, version int) helmrel.Accessor {
+	t.Helper()
+
+	revisions, err := history.Revisions(ctx)
+	require.NoError(t, err)
+
+	revision, found := lo.Find(revisions, func(r release.Revision) bool { return r.Version == version })
+	require.True(t, found)
+
+	rel, err := release.NewLazyReleaseFromRevision(revision, history).Release(ctx)
+	require.NoError(t, err)
+
+	return rel
 }
 
 func trackingTestOperations(categories []OperationCategory) []*Operation {

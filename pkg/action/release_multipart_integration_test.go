@@ -470,7 +470,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					prev.Version = i + 2
 					prev.Info.Status = status
 
-					require.NoError(t, history.CreateRelease(ctx, original))
+					require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(original)))
 				}
 
 				for _, autoRollback := range []bool{false, true} {
@@ -480,7 +480,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 					history, err := release.BuildHistory(ctx, "probe", store, release.BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 					require.NoError(t, err)
-					last, deployed, err := loadInstallPredecessors(ctx, history)
+					last, deployed, err := selectLastReleases(ctx, history)
 					require.NoError(t, err)
 					require.Equal(t, 4, last.Version())
 					require.Equal(t, 3, deployed.Version())

@@ -256,16 +256,12 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return fmt.Errorf("build release history: %w", err)
 		}
 
-		lastRelease, found, err := history.LoadLastRevision(ctx, release.LoadRevisionOptions{Resources: true})
+		lastRelease, lastDeployedRelease, err := selectLastReleases(ctx, history)
 		if err != nil {
-			if stderrors.Is(err, release.ErrReleaseUndecodable) {
-				return fmt.Errorf("get last release: %w; its resources cannot be determined; check the stored revision before retrying", err)
-			}
-
-			return fmt.Errorf("get last release: %w", err)
+			return fmt.Errorf("select last releases: %w", err)
 		}
 
-		if !found {
+		if lastRelease == nil {
 			if err := releaseStorage.FinalizeUninstall(ctx, releaseName); err != nil {
 				return fmt.Errorf("clean up release storage: %w", err)
 			}
@@ -275,27 +271,21 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return nil
 		}
 
+		projection, err := lastRelease.Data(ctx, release.LoadRevisionOptions{Resources: true})
+		if err != nil {
+			if stderrors.Is(err, release.ErrReleaseUndecodable) {
+				return fmt.Errorf("get last release: %w; its resources cannot be determined; check the stored revision before retrying", err)
+			}
+
+			return fmt.Errorf("get last release: %w", err)
+		}
+
 		revisions, err := history.Revisions(ctx)
 		if err != nil {
 			return fmt.Errorf("get release revisions: %w", err)
 		}
 
-		projection, err := lastRelease.Data(ctx, release.LoadRevisionOptions{Resources: true})
-		if err != nil {
-			return fmt.Errorf("get last release resources: %w", err)
-		}
-
-		previousRevision := projection.Revision
-
-		var lastDeployedData *release.RevisionData
-		if revision, found := lo.Last(release.DeployedRevisions(revisions)); found && revision.Version != previousRevision.Version {
-			lastDeployedData, err = history.LoadRevision(ctx, revision, release.LoadRevisionOptions{Resources: true})
-			if err != nil {
-				return fmt.Errorf("load last deployed resources: %w", err)
-			}
-		}
-
-		prevReleaseFailed := previousRevision.Status == helmreleasestatus.StatusFailed.String()
+		prevReleaseFailed := lastRelease.Status() == helmreleasestatus.StatusFailed
 		deployType := common.DeployTypeUninstall
 
 		log.Default.Debug(ctx, "Convert previous release to resource specs")
@@ -307,15 +297,9 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build last deployed only resource specs")
 
-		var lastDeployedOnlyResSpecs []*spec.ResourceSpec
-		if lastDeployedData != nil {
-			specs, err := release.RevisionDataToResourceSpecs(ctx, lastDeployedData, releaseNamespace)
-			if err != nil {
-				return fmt.Errorf("convert last deployed resources: %w", err)
-			}
-
-			seen := lo.SliceToMap(prevRelResSpecs, func(s *spec.ResourceSpec) (string, bool) { return s.ID(), true })
-			lastDeployedOnlyResSpecs = lo.Filter(specs, func(s *spec.ResourceSpec, _ int) bool { return !seen[s.ID()] })
+		lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, lastRelease, prevRelResSpecs, lastDeployedRelease, releaseNamespace)
+		if err != nil {
+			return fmt.Errorf("build last deployed only resource specs: %w", err)
 		}
 
 		patchers := []spec.ResourcePatcher{
@@ -501,7 +485,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			APIVersion:          "v3",
 			Release:             releaseName,
 			Namespace:           releaseNamespace,
-			Revision:            previousRevision.Version,
+			Revision:            lastRelease.Version(),
 			Status:              lo.Ternary(criticalErrs.HasErrors(), helmreleasestatus.StatusFailed, helmreleasestatus.StatusUninstalled),
 			CompletedOperations: reportCompletedOps,
 			CanceledOperations:  reportCanceledOps,

@@ -251,9 +251,9 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	needArtifact := !opts.SkipPlanArtifact || opts.PlanArtifactPath != ""
 
-	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history)
+	prevRelease, prevDeployedRelease, err := selectLastReleases(ctx, history)
 	if err != nil {
-		return nil, fmt.Errorf("load release predecessors: %w", err)
+		return nil, fmt.Errorf("select last releases: %w", err)
 	}
 
 	revisions, err := history.Revisions(ctx)
@@ -262,7 +262,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 	}
 
 	newRevision, deployType := resolveDeployState(revisions)
-	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
+	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed
 
 	log.Default.Debug(ctx, "Render chart")
 
@@ -346,7 +346,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	var prevRelResSpecs []*spec.ResourceSpec
 	if prevRelease != nil {
-		prevRelResSpecs, err = lazyReleaseResourceSpecs(ctx, prevRelease, releaseNamespace)
+		prevRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
 		if err != nil {
 			return nil, fmt.Errorf("convert previous release to resource specs: %w", err)
 		}
@@ -391,7 +391,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 	if lastDeployedOrLastRelease != nil {
-		lastDeployedOrLastRelResSpecs, err = lazyReleaseResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
+		lastDeployedOrLastRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
 		if err != nil {
 			return nil, fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 		}

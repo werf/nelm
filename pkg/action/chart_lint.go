@@ -252,9 +252,9 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("build release history: %w", err)
 	}
 
-	prevRelease, prevDeployedRelease, err := loadInstallPredecessors(ctx, history)
+	prevRelease, prevDeployedRelease, err := selectLastReleases(ctx, history)
 	if err != nil {
-		return fmt.Errorf("load release predecessors: %w", err)
+		return fmt.Errorf("select last releases: %w", err)
 	}
 
 	revisions, err := history.Revisions(ctx)
@@ -263,7 +263,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 	}
 
 	newRevision, deployType := resolveDeployState(revisions)
-	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed.String()
+	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed
 	chartTreeOptions := chart.RenderChartOptions{
 		ChartRepoConnectionOptions:      opts.ChartRepoConnectionOptions,
 		ValuesOptions:                   opts.ValuesOptions,
@@ -346,7 +346,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	var prevRelResSpecs []*spec.ResourceSpec
 	if prevRelease != nil {
-		prevRelResSpecs, err = lazyReleaseResourceSpecs(ctx, prevRelease, opts.ReleaseNamespace)
+		prevRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, prevRelease, opts.ReleaseNamespace)
 		if err != nil {
 			return fmt.Errorf("convert previous release to resource specs: %w", err)
 		}
@@ -395,7 +395,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 	if lastDeployedOrLastRelease != nil {
-		lastDeployedOrLastRelResSpecs, err = lazyReleaseResourceSpecs(ctx, lastDeployedOrLastRelease, opts.ReleaseNamespace)
+		lastDeployedOrLastRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, opts.ReleaseNamespace)
 		if err != nil {
 			return fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 		}
