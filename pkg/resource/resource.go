@@ -49,6 +49,9 @@ type InstallableResource struct {
 	AutoInternalDependencies               []*Dependency                   `json:"autoInternalDependencies,omitempty"`
 	DeployConditions                       map[common.On][]common.Stage    `json:"deployConditions"`
 	DeletePropagation                      metav1.DeletionPropagation      `json:"deletePropagation"`
+	// The deploy conditions requested for a CRD or Namespace, before it is moved to the
+	// pre-pre-install stage. Not set for other resources.
+	RequestedDeployConditions map[common.On][]common.Stage `json:"requestedDeployConditions,omitempty"`
 }
 
 // Construct an InstallableResource from a ResourceSpec. Must never contact the cluster, because
@@ -125,6 +128,11 @@ func NewInstallableResource(ctx context.Context, res *spec.ResourceSpec, otherRe
 		return resSpec.Unstruct
 	})
 
+	var requestedDeployConds map[common.On][]common.Stage
+	if spec.IsCRD(res.GroupVersionKind.GroupKind()) || spec.IsNamespace(res.GroupVersionKind) {
+		requestedDeployConds = requestedDeployConditions(res.ResourceMeta)
+	}
+
 	return &InstallableResource{
 		ResourceSpec:                           res,
 		AutoInternalDependencies:               internalDeployDependencies(res.Unstruct, otherUnstructs),
@@ -143,6 +151,7 @@ func NewInstallableResource(ctx context.Context, res *spec.ResourceSpec, otherRe
 		Ownership:                              ownership(res.ResourceMeta, releaseNamespace, res.StoreAs),
 		Recreate:                               recreate(res.ResourceMeta),
 		RecreateOnImmutable:                    recreateOnImmutable(res.ResourceMeta),
+		RequestedDeployConditions:              requestedDeployConds,
 		ResourcePolicies:                       ResourcePolicies(res.ResourceMeta, releaseNamespace),
 		ShowLogsOnlyForContainers:              showLogsOnlyForContainers(res.ResourceMeta),
 		ShowLogsOnlyForNumberOfReplicas:        showLogsOnlyForNumberOfReplicas(res.ResourceMeta),

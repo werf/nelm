@@ -89,6 +89,19 @@ func ValidateResourcePolicy(meta *spec.ResourceMeta) error {
 	return nil
 }
 
+func deployConditions(meta *spec.ResourceMeta, hasManualInternalDeps bool) map[common.On][]common.Stage {
+	conditions := requestedDeployConditions(meta)
+	if !spec.IsCRD(meta.GroupVersionKind.GroupKind()) && !spec.IsNamespace(meta.GroupVersionKind) {
+		return conditions
+	}
+
+	for on := range conditions {
+		conditions[on] = []common.Stage{common.StagePrePreInstall}
+	}
+
+	return conditions
+}
+
 func deleteOnFailed(meta *spec.ResourceMeta) bool {
 	deletePolicies := deletePolicies(meta)
 
@@ -118,52 +131,6 @@ func deleteStages(meta *spec.ResourceMeta) map[common.On]common.Stage {
 	}
 
 	return result
-}
-
-func deployConditions(meta *spec.ResourceMeta, hasManualInternalDeps bool) map[common.On][]common.Stage {
-	if conditions := deployConditionsForAnnotation(meta, common.AnnotationKeyPatternDeployOn); len(conditions) > 0 {
-		if spec.IsCRD(meta.GroupVersionKind.GroupKind()) || spec.IsNamespace(meta.GroupVersionKind) {
-			for on := range conditions {
-				conditions[on] = []common.Stage{common.StagePrePreInstall}
-			}
-		}
-
-		return conditions
-	}
-
-	if spec.IsHook(meta.Annotations) {
-		if conditions := deployConditionsForAnnotation(meta, common.AnnotationKeyPatternHook); len(conditions) > 0 {
-			if spec.IsCRD(meta.GroupVersionKind.GroupKind()) || spec.IsNamespace(meta.GroupVersionKind) {
-				for on := range conditions {
-					conditions[on] = []common.Stage{common.StagePrePreInstall}
-				}
-			}
-
-			return conditions
-		}
-	}
-
-	if spec.IsNamespace(meta.GroupVersionKind) {
-		return map[common.On][]common.Stage{
-			common.InstallOnInstall:  {common.StagePrePreInstall},
-			common.InstallOnUpgrade:  {common.StagePrePreInstall},
-			common.InstallOnRollback: {common.StagePrePreInstall},
-		}
-	}
-
-	if spec.IsCRD(meta.GroupVersionKind.GroupKind()) {
-		return map[common.On][]common.Stage{
-			common.InstallOnInstall:  {common.StagePrePreInstall},
-			common.InstallOnUpgrade:  {common.StagePrePreInstall},
-			common.InstallOnRollback: {common.StagePrePreInstall},
-		}
-	}
-
-	return map[common.On][]common.Stage{
-		common.InstallOnInstall:  {common.StageInstall},
-		common.InstallOnUpgrade:  {common.StageInstall},
-		common.InstallOnRollback: {common.StageInstall},
-	}
 }
 
 func manualDeleteDependencies(meta *spec.ResourceMeta, otherResMeta []*spec.ResourceMeta) []*Dependency {
@@ -252,6 +219,24 @@ func recreateOnImmutable(meta *spec.ResourceMeta) bool {
 	deletePolicies := deletePolicies(meta)
 
 	return lo.Contains(deletePolicies, common.DeletePolicyBeforeCreationIfImmutable)
+}
+
+func requestedDeployConditions(meta *spec.ResourceMeta) map[common.On][]common.Stage {
+	if conditions := deployConditionsForAnnotation(meta, common.AnnotationKeyPatternDeployOn); len(conditions) > 0 {
+		return conditions
+	}
+
+	if spec.IsHook(meta.Annotations) {
+		if conditions := deployConditionsForAnnotation(meta, common.AnnotationKeyPatternHook); len(conditions) > 0 {
+			return conditions
+		}
+	}
+
+	return map[common.On][]common.Stage{
+		common.InstallOnInstall:  {common.StageInstall},
+		common.InstallOnUpgrade:  {common.StageInstall},
+		common.InstallOnRollback: {common.StageInstall},
+	}
 }
 
 func validateDeleteDependencies(meta *spec.ResourceMeta, otherResMeta []*spec.ResourceMeta) error {

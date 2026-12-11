@@ -220,6 +220,38 @@ func buildTestPlan(ops []*Operation, deps map[int][]int) *Plan {
 	return p
 }
 
+func createDeleteOnSucceededTestResourceInCluster(t *testing.T, clientFactory kube.ClientFactorier, res *resource.InstallableResource) {
+	t.Helper()
+
+	_, err := clientFactory.KubeClient().Create(context.Background(), res.ResourceSpec, kube.KubeClientCreateOptions{
+		DefaultNamespace: "test-namespace",
+	})
+	require.NoError(t, err)
+}
+
+func deleteOnSucceededTestCRD(annotations map[string]any) map[string]any {
+	return map[string]any{
+		// The fake client factory maps only this version of CRDs.
+		"apiVersion": "apiextensions.k8s.io/v1beta1",
+		"kind":       "CustomResourceDefinition",
+		"metadata":   map[string]any{"name": "widgets.example.com", "annotations": annotations},
+		"spec": map[string]any{
+			"group":    "example.com",
+			"scope":    "Namespaced",
+			"names":    map[string]any{"kind": "Widget", "plural": "widgets"},
+			"versions": []any{map[string]any{"name": "v1", "served": true, "storage": true}},
+		},
+	}
+}
+
+func deleteOnSucceededTestNamespace(name string, annotations map[string]any) map[string]any {
+	return map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Namespace",
+		"metadata":   map[string]any{"name": name, "annotations": annotations},
+	}
+}
+
 func drainChannel(ch <-chan progrep.ProgressReport) []progrep.ProgressReport {
 	var reports []progrep.ProgressReport
 
@@ -276,6 +308,21 @@ func makeResourceMeta(name, namespace string, gvk schema.GroupVersionKind) *spec
 		Namespace:        namespace,
 		GroupVersionKind: gvk,
 	}
+}
+
+func newDeleteOnSucceededTestResource(t *testing.T, obj map[string]any, otherObjs []map[string]any) *resource.InstallableResource {
+	t.Helper()
+
+	newSpec := func(obj map[string]any) *spec.ResourceSpec {
+		return spec.NewResourceSpec(&unstructured.Unstructured{Object: obj}, "test-namespace", spec.ResourceSpecOptions{FilePath: "chart/templates/x.yaml"})
+	}
+
+	res, err := resource.NewInstallableResource(context.Background(), newSpec(obj), lo.Map(otherObjs, func(obj map[string]any, _ int) *spec.ResourceSpec {
+		return newSpec(obj)
+	}), "test-namespace", resource.InstallableResourceOptions{})
+	require.NoError(t, err)
+
+	return res
 }
 
 func newTestReleaseAccessorForPlan(t *testing.T, name, namespace string, version int, status helmreleasecommon.Status) helmrel.Accessor {
