@@ -301,13 +301,16 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 			var failHead, failResource atomic.Bool
 
 			type requestEvent struct {
-				method, path, accept, status string
+				accept string
+				method string
+				path   string
+				status string
 			}
 
 			events := make(chan requestEvent, 10000)
 			token := cryptorand.Text()
 			server := httptest.NewTLSServer(authenticatedMultipartProxy(token, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-				event := requestEvent{method: request.Method, accept: request.Header.Get("Accept"), path: request.URL.Path}
+				event := requestEvent{accept: request.Header.Get("Accept"), method: request.Method, path: request.URL.Path}
 				if (request.Method == http.MethodPut || request.Method == http.MethodPost) && request.Body != nil {
 					body, readErr := io.ReadAll(request.Body)
 					if readErr != nil {

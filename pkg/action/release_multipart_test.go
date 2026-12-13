@@ -41,7 +41,10 @@ import (
 )
 
 type multipartTestRequest struct {
-	accept, method, path, query string
+	accept string
+	method string
+	path   string
+	query  string
 }
 
 func TestMultipartCopiedHelmHeadFailsClosed(t *testing.T) {
@@ -847,7 +850,7 @@ func recordMultipartTestRequests(api *progressPhasesAPI) func() []multipartTestR
 		mu.Lock()
 		defer mu.Unlock()
 
-		requests = append(requests, multipartTestRequest{accept: r.Header.Get("Accept"), query: r.URL.RawQuery, method: r.Method, path: r.URL.Path})
+		requests = append(requests, multipartTestRequest{accept: r.Header.Get("Accept"), method: r.Method, path: r.URL.Path, query: r.URL.RawQuery})
 	}
 
 	return func() []multipartTestRequest {
