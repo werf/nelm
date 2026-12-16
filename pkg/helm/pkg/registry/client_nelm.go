@@ -16,7 +16,7 @@ import (
 )
 
 // Bounds server-driven tag list pagination, which oras-go leaves unlimited: a registry that keeps
-// returning next links would otherwise be queried forever. Far above the page count of real repositories.
+// returning next links would otherwise be queried forever. The page size is chosen by the registry.
 const tagListMaxPages = 1000
 
 // PushOptExtraTags returns a function that sets additional tags pointing to the

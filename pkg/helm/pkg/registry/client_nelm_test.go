@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -66,29 +67,47 @@ func TestValidateReferenceTagCheckError(t *testing.T) {
 	}
 }
 
-func TestTagsStopsEndlessPagination(t *testing.T) {
-	var tagListRequests int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v2/":
-			w.WriteHeader(http.StatusOK)
-		case "/v2/charts/test/tags/list":
-			tagListRequests++
-			if tagListRequests <= tagListMaxPages {
-				w.Header().Set("Link", `</v2/charts/test/tags/list?last=1.0.0>; rel="next"`)
+func TestTagsPagination(t *testing.T) {
+	tests := []struct {
+		name          string
+		pages         int
+		expectedError error
+	}{
+		{name: "follows next links up to 1000 pages", pages: 1000},
+		{name: "stops after 1000 pages", pages: 1001, expectedError: errdef.ErrTooManyPages},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v2/":
+					w.WriteHeader(http.StatusOK)
+				case "/v2/charts/test/tags/list":
+					requests++
+					if requests < tt.pages {
+						w.Header().Set("Link", `</v2/charts/test/tags/list?last=x>; rel="next"`)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, fmt.Sprintf(`{"name":"charts/test","tags":["1.0.%d"]}`, requests))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			client, err := NewClient(ClientOptPlainHTTP(), ClientOptWriter(io.Discard))
+			require.NoError(t, err)
+
+			tags, err := client.Tags(strings.TrimPrefix(server.URL, "http://") + "/charts/test")
+			if tt.expectedError != nil {
+				require.ErrorIs(t, err, tt.expectedError)
+				require.Equal(t, 1000, requests)
+				return
 			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"name":"charts/test","tags":["1.0.0"]}`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-
-	client, err := NewClient(ClientOptPlainHTTP(), ClientOptWriter(io.Discard))
-	require.NoError(t, err)
-
-	_, err = client.Tags(strings.TrimPrefix(server.URL, "http://") + "/charts/test")
-	require.ErrorIs(t, err, errdef.ErrTooManyPages)
-	require.Equal(t, tagListMaxPages, tagListRequests)
+			require.NoError(t, err)
+			require.Len(t, tags, tt.pages)
+		})
+	}
 }
