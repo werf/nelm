@@ -1,0 +1,43 @@
+# OpenSSF Security Insights: https://github.com/ossf/security-insights-spec
+# The project section is inherited from werf/werf through header.project-si-source.
+header:
+  schema-version: 2.2.0
+  last-updated: "2026-12-16"
+  last-reviewed: "2026-12-16"
+  url: https://raw.githubusercontent.com/werf/nelm/main/security-insights.yml
+  project-si-source: https://raw.githubusercontent.com/werf/werf/main/security-insights.yml
+
+repository:
+  url: https://github.com/werf/nelm
+  status: active
+  accepts-change-request: true
+  accepts-automated-change-request: true
+  core-team:
+    - name: Ilya Lesikov
+      social: https://github.com/ilya-lesikov
+      primary: true
+    - name: Aleksei Igrychev
+      social: https://github.com/alexey-igrychev
+      primary: false
+  license:
+    url: https://github.com/werf/nelm/blob/main/LICENSE
+    expression: Apache-2.0
+  documentation:
+    contributing-guide: https://github.com/werf/nelm/blob/main/CONTRIBUTING.md
+    security-policy: https://github.com/werf/nelm/blob/main/SECURITY.md
+  release:
+    automated-pipeline: true
+    distribution-points:
+      - uri: https://github.com/werf/nelm/releases
+        comment: Release notes and installation instructions for every version.
+      - uri: https://tuf.nelm.sh
+        comment: trdl (TUF) repository with signed nelm binaries.
+      - uri: https://registry.werf.io/werf/nelm
+        comment: Container images, e.g. registry.werf.io/werf/nelm.
+      - uri: https://ghcr.io/werf/nelm
+        comment: Container images on GitHub Container Registry.
+    changelog: https://github.com/werf/nelm/blob/main/CHANGELOG.md
+  security:
+    assessments:
+      self:
+        comment: Self assessment has not yet been completed.
