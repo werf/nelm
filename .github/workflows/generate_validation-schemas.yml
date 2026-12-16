@@ -7,6 +7,10 @@ on:
     - cron: "0 6 * * 1"
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: bash
@@ -103,7 +107,7 @@ jobs:
           git commit --signoff -m "$title"
           git push --force origin "$BRANCH"
 
-          pr="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')"
+          pr="$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}" --jq '.[0].number // empty')"
           if [[ -n "$pr" ]]; then
             gh pr edit "$pr" --title "$title"
           else
