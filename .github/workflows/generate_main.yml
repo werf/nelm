@@ -59,6 +59,14 @@ jobs:
           BRANCH: chore/regenerate-cli-reference
           TITLE: "chore: regenerate CLI reference"
         run: |
+          # The run for the newer main is queued and regenerates the reference.
+          # Publishing now could leave a stale pull request that the newer run, finding no changes, does not touch.
+          git fetch --quiet origin main
+          if [[ "$(git rev-parse FETCH_HEAD)" != "$(git rev-parse HEAD)" ]]; then
+            echo "::notice::main moved during generation, the run for the newer main publishes the reference"
+            exit 0
+          fi
+
           git switch -C "$BRANCH"
           git add docs/reference.md
           git commit --signoff -m "$TITLE"
