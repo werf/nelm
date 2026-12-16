@@ -39,9 +39,10 @@ of minors around it.
 That the network stays out of it is deliberate — builds are offline and a nelm commit determines the
 binary it produces — so the archives are refreshed on a schedule instead. Every third week, the
 `generate:validation-schemas` workflow bumps the pin, regenerates with the `:force` variant, runs
-`task lint:validation-schemas` and the unit tests, and commits the result to `main` if anything
-changed. Run it manually from the Actions tab to refresh sooner. The `:bump` task is a separate step
-because Task reads the pin only at startup, so `:force` has to run as a new invocation afterwards.
+`task lint:validation-schemas` and the unit tests, and opens a pull request to `main` with the result
+if anything changed. Run it manually from the Actions tab to refresh sooner. The `:bump` task is a
+separate step because Task reads the pin only at startup, so `:force` has to run as a new invocation
+afterwards.
 
 Commit the changed archives along with `index.json`. `task lint:validation-schemas` checks that the
 two agree, and runs offline.
