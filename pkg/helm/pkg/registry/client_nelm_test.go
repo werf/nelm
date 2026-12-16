@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"oras.land/oras-go/v2/errdef"
 )
 
 func TestValidateReferenceTagCheckError(t *testing.T) {
@@ -63,4 +64,31 @@ func TestValidateReferenceTagCheckError(t *testing.T) {
 			require.Equal(t, tt.expectedRef, resultURL.String())
 		})
 	}
+}
+
+func TestTagsStopsEndlessPagination(t *testing.T) {
+	var tagListRequests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/":
+			w.WriteHeader(http.StatusOK)
+		case "/v2/charts/test/tags/list":
+			tagListRequests++
+			if tagListRequests <= tagListMaxPages {
+				w.Header().Set("Link", `</v2/charts/test/tags/list?last=1.0.0>; rel="next"`)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"name":"charts/test","tags":["1.0.0"]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	client, err := NewClient(ClientOptPlainHTTP(), ClientOptWriter(io.Discard))
+	require.NoError(t, err)
+
+	_, err = client.Tags(strings.TrimPrefix(server.URL, "http://") + "/charts/test")
+	require.ErrorIs(t, err, errdef.ErrTooManyPages)
+	require.Equal(t, tagListMaxPages, tagListRequests)
 }
