@@ -61,10 +61,10 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/tidwall/sjson v1.2.5
 	github.com/wI2L/jsondiff v0.7.0
-	github.com/werf/common-go v0.0.0-20261125073053-b286a2df0162
-	github.com/werf/kubedog v0.13.1-0.20261127105118-4d0349fa9ed5
-	github.com/werf/lockgate v0.1.1
-	github.com/werf/logboek v0.6.1
+	github.com/werf/common-go v0.0.0-20261216134716-10e48403b0e0
+	github.com/werf/kubedog v0.13.1-0.20261216155911-abaf7de89119
+	github.com/werf/lockgate v0.2.2-0.20261216134831-9bae019c5ebc
+	github.com/werf/logboek v0.7.2-0.20261216134357-920e1fa76f52
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e
 	github.com/yannh/kubeconform v0.7.0
 	golang.org/x/crypto v0.62.0
@@ -215,7 +215,7 @@ require (
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
-	golang.org/x/oauth2 v0.37.0 // indirect
+	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
