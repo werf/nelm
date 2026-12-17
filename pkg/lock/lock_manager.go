@@ -199,7 +199,7 @@ func createNamespaceIfNotExists(clientFactory kube.ClientFactorier, namespace, r
 }
 
 func defaultLockerOnLostLease(lock lockgate.LockHandle) error {
-	return fmt.Errorf("locker has lost the lease for lock %q uuid %q. The process will stop immediately.\nPossible reasons:\n- Connection issues with Kubernetes API.\n- Network delays caused lease renewal requests to fail", lock.LockName, lock.UUID)
+	return fmt.Errorf("locker has lost the lease for lock %q uuid %q. The process continues without the lock, and another process may hold it at the same time.\nPossible reasons:\n- Lease renewal requests did not reach the Kubernetes API for longer than the lease TTL, and another process took the expired lock.\n- Another client changed or removed the lock in the Kubernetes API", lock.LockName, lock.UUID)
 }
 
 func defaultLockerOnWait(ctx context.Context) func(lockName string, doWait func() error) error {
