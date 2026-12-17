@@ -2,9 +2,11 @@ package action
 
 import (
 	"context"
+	"io"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gookit/color"
 	"github.com/stretchr/testify/assert"
@@ -12,11 +14,59 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/werf/logboek"
 	"github.com/werf/nelm/v2/pkg/common"
 	"github.com/werf/nelm/v2/pkg/plan"
 	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
+
+func TestReleasePlanInstall_AppliesPlanDisplayPatches(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	chartPath := newChartRenderInstallChart(t, api)
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		cm := s.configMaps["progress-resource"]
+		cm.Annotations["force-sync"] = "old"
+		s.configMaps["progress-resource"] = cm
+	})
+
+	patchesFile := aiWritePatchesFile(t, `planDisplayPatches:
+- match:
+    kinds: [ConfigMap]
+    names: [progress-resource]
+  patch: del(.metadata.annotations."force-sync")
+`)
+
+	ctx, cancel := context.WithTimeout(logboek.NewContext(context.Background(), logboek.NewLogger(io.Discard, io.Discard)), 10*time.Second)
+	defer cancel()
+
+	planArtifact, err := ReleasePlanInstall(ctx, "progress-release", "progress-ns", ReleasePlanInstallOptions{
+		KubeConnectionOptions: api.kubeOpts,
+		Chart:                 chartPath,
+		ReleaseInstallRuntimeOptions: common.ReleaseInstallRuntimeOptions{
+			NoInstallStandaloneCRDs:   true,
+			PatchesFiles:              []string{patchesFile},
+			ReleaseStorageDriver:      "configmap",
+			ResourceValidationOptions: common.ResourceValidationOptions{NoResourceValidation: true},
+		},
+		TempDirPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+	require.Len(t, planArtifact.Data.Changes, 1)
+
+	change := planArtifact.Data.Changes[0]
+	require.Equal(t, "update", change.Type)
+	assert.NotContains(t, change.Before.GetAnnotations(), "force-sync")
+
+	diff, err := change.UDiff(common.ResourceDiffOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, plan.HiddenInsignificantChanges, diff)
+
+	api.state.RTransaction(func(s *progressPhasesAPIState) {
+		assert.Equal(t, "old", s.configMaps["progress-resource"].Annotations["force-sync"])
+	})
+}
 
 func TestLogPlannedChangesListsResourcesWithoutShownDiffTogether(t *testing.T) {
 	configMap := func(name, value string) *unstructured.Unstructured {

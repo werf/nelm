@@ -60,6 +60,7 @@ For GitOps, [nelm-operator](https://github.com/werf/nelm-operator) deploys chart
   - [Encrypted values and files compatibility](#encrypted-values-and-files-compatibility)
   - [Render patches](#render-patches)
   - [Diff patches](#diff-patches)
+  - [Plan display patches](#plan-display-patches)
 - [Reference](#reference)
   - [`werf.io/weight` annotation](#werfioweight-annotation)
   - [`werf.io/deploy-dependency-<id>` annotation](#werfiodeploy-dependency-id-annotation)
@@ -304,9 +305,10 @@ CRDs from the `crds/` directory of the chart deployed not only on the very first
 
 ### Render and diff patches
 
-Nelm can patch chart resources with jq after rendering, using `patches.yaml` of the chart or files passed with the `--patches` option. There are two kinds of patches:
+Nelm can patch chart resources with jq after rendering, using `patches.yaml` of the chart or files passed with the `--patches` option. There are three kinds of patches:
 * Render patches modify resources before deploy, similar to Helm's `--post-renderer`. Use them to change what the chart doesn't let you configure, without forking it.
 * Diff patches don't change what is deployed: they make Nelm ignore changes in the patched fields when deciding whether to update a resource. Use them to avoid needless updates caused by fields that change on every render or are modified in the cluster.
+* Plan display patches only change how the `nelm release plan install` diff is displayed: they hide the patched fields from the diff without affecting what is deployed or updated.
 
 ### Resource validation
 
@@ -449,6 +451,20 @@ diffPatches:
 ```
 
 Here, a change of the `example.com/deployed-at` annotation alone, e.g. a timestamp rendered anew on every deploy, no longer updates the Deployment and restarts its Pods.
+
+### Plan display patches
+
+Plan display patches hide noisy fields from the release plan diff. They don't change what is deployed and don't affect whether a resource is updated.
+
+Create `patches.yaml` in the root of the chart:
+```yaml
+planDisplayPatches:
+- match:
+    kinds: [ExternalSecret]
+  patch: del(.metadata.annotations."force-sync")
+```
+
+A plan display patch is applied to both the current and the new version of a resource only when the release plan diff is built. If the patched fields were the only difference, the resource is shown under `Other changes` as `<hidden insignificant changes>` instead of a full diff. Like other patches, plan display patches can also be stored in a file passed with `--patches`.
 
 ## Reference
 
@@ -952,9 +968,9 @@ Format:
 
 ### `patches.yaml` file
 
-Defines render patches, which modify the rendered resources before deploy, and diff patches, which are applied to both the current and the to-be versions of a resource only when Nelm compares them to decide whether to update it.
+Defines render patches, which modify the rendered resources before deploy, diff patches, which are applied to both the current and the to-be versions of a resource only when Nelm compares them to decide whether to update it, and plan display patches, which are applied to both versions only when the release plan diff is built.
 
-A patch receives the whole resource and must return exactly one object. A render patch can't change `apiVersion`, `kind`, `name` or `namespace` of the resource. Render patches can use `$Values`, `$Release`, `$Chart` and `$Capabilities`: the same data as in the templates of the chart that ships `patches.yaml` (of the top-level chart for `--patches` files). Diff patches can't use these variables.
+A patch receives the whole resource and must return exactly one object. A render patch can't change `apiVersion`, `kind`, `name` or `namespace` of the resource. Render patches can use `$Values`, `$Release`, `$Chart` and `$Capabilities`: the same data as in the templates of the chart that ships `patches.yaml` (of the top-level chart for `--patches` files). Diff and plan display patches can't use these variables.
 
 A resource matches if all specified `match` fields match:
 * `/.../` values are regular expressions that must match the whole value (case-sensitive); other values are compared literally, case-insensitively for `kinds`, `groups` and `versions`.
@@ -976,6 +992,10 @@ diffPatches:
     labels:
       app: backend
   patch: del(.data."generated-at")
+planDisplayPatches:
+- match:
+    kinds: [ExternalSecret]
+  patch: del(.metadata.annotations."force-sync")
 ```
 Format:
 ```
@@ -991,6 +1011,8 @@ renderPatches:
     annotations: {<key>: <value>, ...}
   patch: <jq program>
 diffPatches:
+- <same as renderPatches>
+planDisplayPatches:
 - <same as renderPatches>
 ```
 

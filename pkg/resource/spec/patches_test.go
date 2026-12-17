@@ -63,13 +63,14 @@ func TestCollectChartPatches_NilChart(t *testing.T) {
 	patches, err := spec.CollectChartPatches(nil)
 	require.NoError(t, err)
 	require.Empty(t, patches.Diff)
+	require.Empty(t, patches.PlanDisplay)
 	require.Empty(t, patches.Render)
 }
 
 func TestCollectChartPatches_ScopingAndOrder(t *testing.T) {
 	// Tree: app (root) -> [cache subchart]
-	cache := chartWithPatches("cache", "diffPatches:\n- patch: del(.cacheField)\nrenderPatches:\n- patch: del(.cacheRendered)\n")
-	app := chartWithPatches("app", "diffPatches:\n- patch: del(.appField)\nrenderPatches:\n- patch: del(.appRendered)\n", cache)
+	cache := chartWithPatches("cache", "diffPatches:\n- patch: del(.cacheField)\nplanDisplayPatches:\n- patch: del(.cacheDisplay)\nrenderPatches:\n- patch: del(.cacheRendered)\n")
+	app := chartWithPatches("app", "diffPatches:\n- patch: del(.appField)\nplanDisplayPatches:\n- patch: del(.appDisplay)\nrenderPatches:\n- patch: del(.appRendered)\n", cache)
 
 	accessor, err := helmchart.NewAccessor(app)
 	require.NoError(t, err)
@@ -77,17 +78,22 @@ func TestCollectChartPatches_ScopingAndOrder(t *testing.T) {
 	patches, err := spec.CollectChartPatches(accessor)
 	require.NoError(t, err)
 	require.Len(t, patches.Diff, 2)
+	require.Len(t, patches.PlanDisplay, 2)
 	require.Len(t, patches.Render, 2)
 
 	// Leaf-first ordering: subchart (cache) rule before parent (app) rule.
 	require.Equal(t, "del(.cacheField)", patches.Diff[0].Patch)
 	require.Equal(t, "del(.appField)", patches.Diff[1].Patch)
+	require.Equal(t, "del(.cacheDisplay)", patches.PlanDisplay[0].Patch)
+	require.Equal(t, "del(.appDisplay)", patches.PlanDisplay[1].Patch)
 	require.Equal(t, "del(.cacheRendered)", patches.Render[0].Patch)
 	require.Equal(t, "del(.appRendered)", patches.Render[1].Patch)
 
 	// Scoping: subchart rule constrained to its subtree; parent rule to the root.
 	require.Equal(t, "app/charts/cache", patches.Diff[0].ChartScope())
 	require.Equal(t, "app", patches.Diff[1].ChartScope())
+	require.Equal(t, "app/charts/cache", patches.PlanDisplay[0].ChartScope())
+	require.Equal(t, "app", patches.PlanDisplay[1].ChartScope())
 	require.Equal(t, "app/charts/cache", patches.Render[0].ChartScope())
 	require.Equal(t, "app", patches.Render[1].ChartScope())
 }
@@ -431,14 +437,17 @@ func TestLoadPatchesFiles(t *testing.T) {
 	a := filepath.Join(dir, "a.yaml")
 	b := filepath.Join(dir, "b.yaml")
 
-	require.NoError(t, os.WriteFile(a, []byte("diffPatches:\n- patch: del(.a)\nrenderPatches:\n- patch: del(.renderedA)\n"), 0o644))
-	require.NoError(t, os.WriteFile(b, []byte("diffPatches:\n- patch: del(.b)\n"), 0o644))
+	require.NoError(t, os.WriteFile(a, []byte("diffPatches:\n- patch: del(.a)\nplanDisplayPatches:\n- patch: del(.displayA)\nrenderPatches:\n- patch: del(.renderedA)\n"), 0o644))
+	require.NoError(t, os.WriteFile(b, []byte("diffPatches:\n- patch: del(.b)\nplanDisplayPatches:\n- patch: del(.displayB)\n"), 0o644))
 
 	patches, err := spec.LoadPatchesFiles([]string{a, b})
 	require.NoError(t, err)
 	require.Len(t, patches.Diff, 2)
 	require.Equal(t, "del(.a)", patches.Diff[0].Patch)
 	require.Equal(t, "del(.b)", patches.Diff[1].Patch)
+	require.Len(t, patches.PlanDisplay, 2)
+	require.Equal(t, "del(.displayA)", patches.PlanDisplay[0].Patch)
+	require.Equal(t, "del(.displayB)", patches.PlanDisplay[1].Patch)
 	require.Len(t, patches.Render, 1)
 	require.Equal(t, "del(.renderedA)", patches.Render[0].Patch)
 
@@ -447,13 +456,17 @@ func TestLoadPatchesFiles(t *testing.T) {
 }
 
 func TestParsePatchesFile(t *testing.T) {
-	t.Run("parses both patch kinds", func(t *testing.T) {
+	t.Run("parses all patch kinds", func(t *testing.T) {
 		data := []byte(`
 diffPatches:
 - match:
     kinds: [Deployment]
   patch: del(.spec.replicas)
 - patch: del(.data.foo)
+planDisplayPatches:
+- match:
+    kinds: [ExternalSecret]
+  patch: del(.metadata.annotations."force-sync")
 renderPatches:
 - match:
     kinds: [StatefulSet]
@@ -464,6 +477,9 @@ renderPatches:
 		require.Len(t, patches.Diff, 2)
 		require.Equal(t, []string{"Deployment"}, patches.Diff[0].Match.Kinds)
 		require.Equal(t, "del(.spec.replicas)", patches.Diff[0].Patch)
+		require.Len(t, patches.PlanDisplay, 1)
+		require.Equal(t, []string{"ExternalSecret"}, patches.PlanDisplay[0].Match.Kinds)
+		require.Equal(t, `del(.metadata.annotations."force-sync")`, patches.PlanDisplay[0].Patch)
 		require.Len(t, patches.Render, 1)
 		require.Equal(t, []string{"StatefulSet"}, patches.Render[0].Match.Kinds)
 	})
@@ -477,6 +493,7 @@ renderPatches:
 		patches, err := spec.ParsePatchesFile([]byte("{}\n"))
 		require.NoError(t, err)
 		require.Empty(t, patches.Diff)
+		require.Empty(t, patches.PlanDisplay)
 		require.Empty(t, patches.Render)
 	})
 }
