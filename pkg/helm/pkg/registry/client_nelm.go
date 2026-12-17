@@ -15,6 +15,10 @@ import (
 	"oras.land/oras-go/v2/registry/remote/credentials"
 )
 
+// Bounds server-driven tag list pagination, which oras-go leaves unlimited: a registry that keeps
+// returning next links would otherwise be queried forever. The page size is chosen by the registry.
+const tagListMaxPages = 1000
+
 // PushOptExtraTags returns a function that sets additional tags pointing to the
 // pushed manifest. Plus signs are replaced with underscores, as in the main ref.
 // Strict mode applies only to the main ref.

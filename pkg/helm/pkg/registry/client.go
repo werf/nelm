@@ -820,6 +820,7 @@ func (c *Client) TagsContext(ctx context.Context, ref string) ([]string, error) 
 	}
 	repository.PlainHTTP = isPlainHTTP(c.plainHTTP, c.plainHTTPHost, repository.Reference.Registry)
 	repository.Client = c.authorizer
+	repository.TagListMaxPages = tagListMaxPages
 
 	var tagVersions []*semver.Version
 	err = repository.Tags(ctx, "", func(tags []string) error {
