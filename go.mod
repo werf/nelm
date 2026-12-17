@@ -61,7 +61,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/tidwall/sjson v1.2.5
 	github.com/wI2L/jsondiff v0.7.0
-	github.com/werf/common-go v0.0.0-20261216134716-10e48403b0e0
+	github.com/werf/common-go v0.0.0-20261217112537-812ca22caa45
 	github.com/werf/kubedog v0.13.1-0.20261216155911-abaf7de89119
 	github.com/werf/lockgate v0.2.2
 	github.com/werf/logboek v0.7.2-0.20261216134357-920e1fa76f52
