@@ -43,6 +43,9 @@ jobs:
               - '**/*.go'
               - '**/*.yaml'
               - '**/*.yml'
+              - 'go.mod'
+              - 'scripts/builder/Dockerfile'
+              - 'scripts/verify-builder-go-version.sh'
 
   lint:
     needs: detect-changes

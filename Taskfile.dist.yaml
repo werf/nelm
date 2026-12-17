@@ -350,6 +350,12 @@ tasks:
       - lint:prettier
       - lint:golangci-lint
       - lint:validation-schemas
+      - lint:builder-go-version
+
+  lint:builder-go-version:
+    desc: "Check that the release builder image pinned in trdl.yaml and its Dockerfile use the Go toolchain go.mod asks for."
+    cmds:
+      - ./scripts/verify-builder-go-version.sh
 
   lint:validation-schemas:
     desc: 'Check that the committed embedded JSON schema archives match their index and the pinned Kubernetes version. Runs offline. Important vars: "kubeconformValidationSchemasUpstreamKubeVersion".'
