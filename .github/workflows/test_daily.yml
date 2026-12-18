@@ -7,6 +7,9 @@ on:
     types: ["test:daily"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     uses: ./.github/workflows/_lint.yml
@@ -27,6 +30,8 @@ jobs:
     needs:
       - lint
       - coverage_report
+    permissions:
+      actions: read
     uses: werf/common-ci/.github/workflows/notification.yml@main
     secrets:
       loopNotificationGroup: ${{ vars.LOOP_NOTIFICATION_GROUP }}

@@ -18,6 +18,9 @@ defaults:
   run:
     shell: bash
 
+permissions:
+  contents: read
+
 jobs:
   publish:
     name: Publish release channels using trdl server
@@ -228,6 +231,8 @@ jobs:
       - publish
       - publish_nelm_images
       - update_release
+    permissions:
+      actions: read
     uses: werf/common-ci/.github/workflows/notification.yml@main
     secrets:
       loopNotificationGroup: ${{ vars.LOOP_NOTIFICATION_GROUP }}

@@ -9,6 +9,9 @@ on:
 env:
   TASK_X_REMOTE_TASKFILES: "1"
 
+permissions:
+  contents: read
+
 jobs:
   generate-reference:
     # The pull request targets main, so a dispatch from another branch does nothing.

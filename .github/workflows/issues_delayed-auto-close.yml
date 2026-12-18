@@ -13,6 +13,9 @@ on:
     types: ["issues:delayed-auto-close"]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   manage:
     runs-on: ubuntu-22.04
@@ -43,6 +46,8 @@ jobs:
   notify:
     if: github.event_name == 'schedule' && always()
     needs: manage
+    permissions:
+      actions: read
     uses: werf/common-ci/.github/workflows/notification.yml@main
     secrets:
       loopNotificationGroup: ${{ vars.LOOP_NOTIFICATION_GROUP }}
