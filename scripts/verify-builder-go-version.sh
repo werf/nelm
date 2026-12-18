@@ -9,17 +9,29 @@ cd "$script_dir/.."
 
 # Without a toolchain directive (or with "toolchain default") the go directive names the toolchain
 # (go mod tidy drops an equal one).
-want=$(awk '$1 == "toolchain" && $2 ~ /^go/ {t = $2; sub(/^go/, "", t)} $1 == "go" {g = $2} END {print (t != "" ? t : g)}' go.mod)
-# Versions of all golang base images, skipping FROM flags such as --platform.
-dockerfile=$(awk 'toupper($1) == "FROM" {for (i = 2; $i ~ /^--/; i++); if ($i ~ /^golang:/) {v = substr($i, 8); sub(/[-@].*/, "", v); print v}}' scripts/builder/Dockerfile | sort -u | paste -sd' ' -)
-image=$(awk '$1 == "docker_image:" {print $2}' trdl.yaml | tr -d "\"'")
+want=$(awk '{sub(/\/\/.*/, "")} $1 == "toolchain" && $2 != "default" {t = $2; sub(/^go/, "", t)} $1 == "go" {g = $2} END {print (t != "" ? t : g)}' go.mod)
+# The Go versions of the base images of all stages ("go<version>"), or the images that are
+# neither golang:<version> nor an earlier stage ("?<image>"). Like Docker, skip comment and
+# empty lines, join lines ending with a backslash and skip FROM flags such as --platform.
+dockerfile=$(awk '
+  /^[ \t]*(#|$)/ {next}
+  sub(/\\[ \t]*$/, "") {line = line $0 " "; next}
+  {$0 = line $0; line = ""}
+  toupper($1) == "FROM" {
+    for (i = 2; $i ~ /^--/; i++);
+    image = $i; sub(/^(docker\.io\/)?(library\/)?/, "", image)
+    if (image ~ /^golang:/) {v = substr(image, 8); sub(/[-@].*/, "", v); print "go" v}
+    else if (!(tolower(image) in stages)) print "?" image
+    if (tolower($(i + 1)) == "as") stages[tolower($(i + 2))] = 1
+  }' scripts/builder/Dockerfile | sort -u | paste -sd' ' -)
+image=$(awk '/^docker_image:/ {print $2}' trdl.yaml | tr -d "\"'")
 
 if [[ -z $want ]]; then
   echo "go.mod has no go directive." >&2
   exit 1
 fi
-if [[ -z $dockerfile ]]; then
-  echo "scripts/builder/Dockerfile has no FROM golang:<version>." >&2
+if [[ -z $dockerfile || $dockerfile == *'?'* ]]; then
+  echo "Base images of scripts/builder/Dockerfile must be golang:<version> images or earlier stages, got '$dockerfile'." >&2
   exit 1
 fi
 if [[ $image != *@sha256:* ]]; then
@@ -34,8 +46,8 @@ if [[ -z $pinned ]]; then
 fi
 
 status=0
-if [[ $dockerfile != "$want" ]]; then
-  echo "go.mod asks for go$want, scripts/builder/Dockerfile pins go$dockerfile." >&2
+if [[ $dockerfile != "go$want" ]]; then
+  echo "go.mod asks for go$want, scripts/builder/Dockerfile pins $dockerfile." >&2
   status=1
 fi
 if [[ $pinned != "$want" ]]; then
