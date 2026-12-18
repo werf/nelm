@@ -23,7 +23,7 @@ func allowedLogColorModesHelp() string {
 func allowedLogLevelsHelp() string {
 	return "Allowed: " + strings.Join(lo.Map(log.Levels, func(lvl log.Level, _ int) string {
 		return string(lvl)
-	}), ", ")
+	}), ", ") + ". Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values"
 }
 
 // The first SIGINT or SIGTERM cancels the returned context, which lets the action run its failure

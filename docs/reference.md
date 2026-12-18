@@ -539,7 +539,7 @@ nelm release install [options...] [-n namespace] [-r release] [chart-dir|chart-r
 
 - `--log-level` (default: `"info"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_INSTALL\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_INSTALL\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -818,7 +818,7 @@ nelm release rollback [options...] -n namespace -r release [revision]
 
 - `--log-level` (default: `"info"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_ROLLBACK\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_ROLLBACK\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -1241,7 +1241,7 @@ nelm release plan install [options...] [-n namespace] [-r release] [chart-dir|ch
 
 - `--log-level` (default: `"info"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_PLAN\_INSTALL\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_PLAN\_INSTALL\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -1473,7 +1473,7 @@ nelm release uninstall [options...] -n namespace -r release
 
 - `--log-level` (default: `"info"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_UNINSTALL\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_UNINSTALL\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -1643,7 +1643,7 @@ nelm release history [options...] -n namespace -r release
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_HISTORY\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_HISTORY\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -1813,7 +1813,7 @@ nelm release list [options...] [-n namespace]
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_LIST\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_LIST\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -1987,7 +1987,7 @@ nelm release get [options...] -n namespace -r release [revision]
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_GET\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_GET\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -2051,7 +2051,7 @@ nelm release plan show [options...] plan.json
 
 - `--log-level` (default: `"info"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_PLAN\_SHOW\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_RELEASE\_PLAN\_SHOW\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -2434,7 +2434,7 @@ nelm chart lint [options...] [chart-dir|chart-repo-name/chart-name|chart-archive
 
 - `--log-level` (default: `"info"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_LINT\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_LINT\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -2798,7 +2798,7 @@ nelm chart render [options...] [chart-dir|chart-repo-name/chart-name|chart-archi
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_RENDER\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_RENDER\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -3051,7 +3051,7 @@ nelm chart upload [options...] chart-archive remote
 
 - `--log-level` (default: `"info"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_UPLOAD\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_UPLOAD\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -3146,7 +3146,7 @@ nelm chart copy FROM TO
 
 - `--log-level` (default: `"info"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_COPY\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_COPY\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -3329,7 +3329,7 @@ nelm chart pack [options...] [chart-dir]
 
 - `--log-level` (default: `"info"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_PACK\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_PACK\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -3358,7 +3358,7 @@ nelm chart secret key create [options...]
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_KEY\_CREATE\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_KEY\_CREATE\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -3394,7 +3394,7 @@ nelm chart secret values-file edit [options...] --secret-key secret-key values-f
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_VALUES\_FILE\_EDIT\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_VALUES\_FILE\_EDIT\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -3434,7 +3434,7 @@ nelm chart secret values-file encrypt [options...] --secret-key secret-key value
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_VALUES\_FILE\_ENCRYPT\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_VALUES\_FILE\_ENCRYPT\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -3474,7 +3474,7 @@ nelm chart secret values-file decrypt [options...] --secret-key secret-key value
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_VALUES\_FILE\_DECRYPT\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_VALUES\_FILE\_DECRYPT\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -3510,7 +3510,7 @@ nelm chart secret file edit [options...] --secret-key secret-key file
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_FILE\_EDIT\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_FILE\_EDIT\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -3550,7 +3550,7 @@ nelm chart secret file encrypt [options...] --secret-key secret-key file
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_FILE\_ENCRYPT\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_FILE\_ENCRYPT\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -3590,7 +3590,7 @@ nelm chart secret file decrypt [options...] --secret-key secret-key file
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_FILE\_DECRYPT\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_SECRET\_FILE\_DECRYPT\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -4415,7 +4415,7 @@ nelm chart ts init [PATH]
 
 - `--log-level` (default: `"info"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_TS\_INIT\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_TS\_INIT\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -4444,7 +4444,7 @@ nelm chart ts build [PATH]
 
 - `--log-level` (default: `"info"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_TS\_BUILD\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_CHART\_TS\_BUILD\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
@@ -4602,7 +4602,7 @@ nelm version [options...]
 
 - `--log-level` (default: `"error"`)
 
-  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_VERSION\_LOG\_LEVEL
+  Set log level\. Allowed: silent, error, warning, info, debug, trace\. Both debug and trace can log secrets in rendered manifests, and trace can also log decrypted values\. Vars: \$NELM\_LOG\_LEVEL, \$NELM\_VERSION\_LOG\_LEVEL
 
 - `--log-width` (default: `0`)
 
