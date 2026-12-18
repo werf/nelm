@@ -14,6 +14,9 @@ defaults:
 env:
   DEBIAN_FRONTEND: "noninteractive"
 
+permissions:
+  contents: read
+
 jobs:
   schedule:
     # The pull request targets main, so a dispatch from another branch does nothing.
@@ -125,6 +128,8 @@ jobs:
     needs:
       - schedule
       - update
+    permissions:
+      actions: read
     uses: werf/common-ci/.github/workflows/notification.yml@main
     secrets:
       loopNotificationGroup: ${{ vars.LOOP_NOTIFICATION_GROUP }}

@@ -18,6 +18,9 @@ defaults:
   run:
     shell: bash
 
+permissions:
+  contents: read
+
 jobs:
   upload:
     name: Upload signed binaries from the TUF repository to GitHub releases
@@ -42,6 +45,8 @@ jobs:
   notify:
     if: always()
     needs: upload
+    permissions:
+      actions: read
     uses: werf/common-ci/.github/workflows/notification.yml@main
     secrets:
       loopNotificationGroup: ${{ vars.LOOP_NOTIFICATION_GROUP }}
