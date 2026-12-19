@@ -37,8 +37,9 @@ type PatchType string
 
 // PatchesFile is the on-disk format of a patches file.
 type PatchesFile struct {
-	DiffPatches   []Patch `json:"diffPatches,omitempty"`
-	RenderPatches []Patch `json:"renderPatches,omitempty"`
+	DiffPatches        []Patch `json:"diffPatches,omitempty"`
+	PlanDisplayPatches []Patch `json:"planDisplayPatches,omitempty"`
+	RenderPatches      []Patch `json:"renderPatches,omitempty"`
 }
 
 // Patches are patch rules grouped by the point at which they are applied.
@@ -48,6 +49,10 @@ type Patches struct {
 	// normalized-away fields never produce a diff. They never change what is
 	// rendered or applied.
 	Diff []Patch
+	// PlanDisplay rules affect ONLY the release plan diff: the transform is applied
+	// to both the current and the new version of a resource when the plan changes
+	// are built. They never change what is rendered, applied or updated.
+	PlanDisplay []Patch
 	// Render rules are applied to the rendered resources, so they do change what is
 	// released and applied to the cluster.
 	Render []Patch
@@ -55,8 +60,9 @@ type Patches struct {
 
 // CompiledPatches are Patches with their jq programs compiled.
 type CompiledPatches struct {
-	Diff   []*CompiledPatch
-	Render []*CompiledPatch
+	Diff        []*CompiledPatch
+	PlanDisplay []*CompiledPatch
+	Render      []*CompiledPatch
 }
 
 // Patch is a jq transform applied to every resource its matcher matches.
@@ -222,15 +228,22 @@ func (c *CompiledPatch) transform(ctx context.Context, unstruct *unstructured.Un
 type ApplyPatchesOptions struct {
 	// DiffSide labels the live or dry-apply resource in debug output; empty omits the qualifier.
 	DiffSide string
+	// PatchKind labels the rules in debug output; empty means "diff".
+	PatchKind string
 }
 
-// ApplyPatches runs matching diff rules in order and returns a transformed deep
+// ApplyPatches runs matching rules in order and returns a transformed deep
 // copy; the input is never mutated. namespace is the resource's true namespace.
 // Use BuildRenderPatchedResourceSpecs for render rules.
 func ApplyPatches(ctx context.Context, patches []*CompiledPatch, resMeta *ResourceMeta, namespace string, unstruct *unstructured.Unstructured, opts ApplyPatchesOptions) (*unstructured.Unstructured, error) {
 	subject := "resource"
 	if opts.DiffSide != "" {
 		subject = opts.DiffSide + " version of resource"
+	}
+
+	patchKind := opts.PatchKind
+	if patchKind == "" {
+		patchKind = "diff"
 	}
 
 	result := unstruct
@@ -241,7 +254,7 @@ func ApplyPatches(ctx context.Context, patches []*CompiledPatch, resMeta *Resour
 			continue
 		}
 
-		debugPrefix := fmt.Sprintf("Applying diff patch #%d to %s %q", i+1, subject, resMeta.IDHuman())
+		debugPrefix := fmt.Sprintf("Applying %s patch #%d to %s %q", patchKind, i+1, subject, resMeta.IDHuman())
 
 		out, err := patch.transform(ctx, result, debugPrefix)
 		if err != nil {
@@ -282,6 +295,7 @@ func CollectChartPatches(chart helmchart.Accessor) (Patches, error) {
 		}
 
 		patches.Diff = append(patches.Diff, depPatches.Diff...)
+		patches.PlanDisplay = append(patches.PlanDisplay, depPatches.PlanDisplay...)
 		patches.Render = append(patches.Render, depPatches.Render...)
 	}
 
@@ -305,11 +319,16 @@ func CollectChartPatches(chart helmchart.Accessor) (Patches, error) {
 		own.Diff[i].chartScope = chartPath
 	}
 
+	for i := range own.PlanDisplay {
+		own.PlanDisplay[i].chartScope = chartPath
+	}
+
 	for i := range own.Render {
 		own.Render[i].chartScope = chartPath
 	}
 
 	patches.Diff = append(patches.Diff, own.Diff...)
+	patches.PlanDisplay = append(patches.PlanDisplay, own.PlanDisplay...)
 	patches.Render = append(patches.Render, own.Render...)
 
 	return patches, nil
@@ -323,8 +342,8 @@ func CompilePatches(patches []Patch) ([]*CompiledPatch, error) {
 
 // CompileRenderPatches compiles render patches, additionally exposing the render
 // context as the jq variables $Values, $Release, $Chart and $Capabilities. Diff
-// patches are compiled without them, so a diff patch referencing one fails to
-// compile.
+// and plan display patches are compiled without them, so a diff or plan display
+// patch referencing one fails to compile.
 func CompileRenderPatches(patches []Patch, renderContext RenderContext) ([]*CompiledPatch, error) {
 	return compilePatches(patches, &renderContext)
 }
@@ -345,6 +364,7 @@ func LoadPatchesFiles(paths []string) (Patches, error) {
 		}
 
 		patches.Diff = append(patches.Diff, filePatches.Diff...)
+		patches.PlanDisplay = append(patches.PlanDisplay, filePatches.PlanDisplay...)
 		patches.Render = append(patches.Render, filePatches.Render...)
 	}
 
@@ -415,7 +435,7 @@ func compilePatch(patch Patch, variableNames []string, variableValues []interfac
 	if err != nil {
 		if len(variableNames) == 0 {
 			if name, found := undefinedRenderContextVariable(err); found {
-				return nil, fmt.Errorf("compile jq program: %s is only available in renderPatches, because diff patches also run on rollback and uninstall, where nothing is rendered: %w", name, err)
+				return nil, fmt.Errorf("compile jq program: %s is only available in renderPatches, because diff and plan display patches run without rendering: %w", name, err)
 			}
 		}
 
@@ -527,7 +547,7 @@ func parsePatchesFile(data []byte) (Patches, error) {
 		return Patches{}, fmt.Errorf("parse patches file: %w", err)
 	}
 
-	return Patches{Diff: file.DiffPatches, Render: file.RenderPatches}, nil
+	return Patches{Diff: file.DiffPatches, PlanDisplay: file.PlanDisplayPatches, Render: file.RenderPatches}, nil
 }
 
 // renderContextVariableNames are the jq variables only render patches get, in

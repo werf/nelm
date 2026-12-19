@@ -78,10 +78,14 @@ func (c *ResourceChange) UDiff(opts common.ResourceDiffOptions) (string, error) 
 	return uDiff, nil
 }
 
+type CalculatePlannedChangesOptions struct {
+	PlanDisplayPatches []*spec.CompiledPatch
+}
+
 // Calculate planned changes for informational purposes. Doesn't need the full plan, just having
 // Installable/DeletableResourceInfos is enough. Returns the structured result and shouldn't decide
 // on how to present this data.
-func CalculatePlannedChanges(installableInfos []*InstallableResourceInfo, deletableInfos []*DeletableResourceInfo) ([]*ResourceChange, error) {
+func CalculatePlannedChanges(ctx context.Context, installableInfos []*InstallableResourceInfo, deletableInfos []*DeletableResourceInfo, opts CalculatePlannedChangesOptions) ([]*ResourceChange, error) {
 	instInfosByIter := groupInstInfosByIter(installableInfos)
 
 	instChanges, err := buildInstChanges(instInfosByIter)
@@ -98,7 +102,55 @@ func CalculatePlannedChanges(installableInfos []*InstallableResourceInfo, deleta
 		return nil, fmt.Errorf("build deletable resource changes: %w", err)
 	}
 
-	return append(instChanges, delChanges...), nil
+	changes := instChanges
+	changes = append(changes, delChanges...)
+
+	if len(opts.PlanDisplayPatches) == 0 {
+		return changes, nil
+	}
+
+	for _, change := range changes {
+		if err := applyPlanDisplayPatches(ctx, change, opts.PlanDisplayPatches); err != nil {
+			return nil, fmt.Errorf("apply plan display patches to resource %q: %w", change.ResourceMeta.IDHuman(), err)
+		}
+	}
+
+	return changes, nil
+}
+
+func applyPlanDisplayPatches(ctx context.Context, change *ResourceChange, patches []*spec.CompiledPatch) error {
+	var namespace string
+	if change.Before != nil {
+		namespace = change.Before.GetNamespace()
+	} else if change.After != nil {
+		namespace = change.After.GetNamespace()
+	}
+
+	if change.Before != nil {
+		before, err := spec.ApplyPatches(ctx, patches, change.ResourceMeta, namespace, change.Before, spec.ApplyPatchesOptions{
+			DiffSide:  "current",
+			PatchKind: "plan display",
+		})
+		if err != nil {
+			return fmt.Errorf("apply patches to current version of resource: %w", err)
+		}
+
+		change.Before = before
+	}
+
+	if change.After != nil {
+		after, err := spec.ApplyPatches(ctx, patches, change.ResourceMeta, namespace, change.After, spec.ApplyPatchesOptions{
+			DiffSide:  "new",
+			PatchKind: "plan display",
+		})
+		if err != nil {
+			return fmt.Errorf("apply patches to new version of resource: %w", err)
+		}
+
+		change.After = after
+	}
+
+	return nil
 }
 
 func buildDelChanges(delInfos []*DeletableResourceInfo) ([]*ResourceChange, error) {

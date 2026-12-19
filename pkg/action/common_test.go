@@ -93,12 +93,13 @@ func TestResolveDiffPatches_RejectsRenderContextVariables(t *testing.T) {
 }
 
 func TestResolveDiffPatches_SkipsRenderPatches(t *testing.T) {
-	chart := aiChartWithPatches(t, "app", "diffPatches:\n- patch: .order += [\"chart\"]\nrenderPatches:\n- patch: .order += [\"chart\"]\n")
+	chart := aiChartWithPatches(t, "app", "diffPatches:\n- patch: .order += [\"chart\"]\nplanDisplayPatches:\n- patch: .order += [\"chart\"]\nrenderPatches:\n- patch: .order += [\"chart\"]\n")
 
 	patches, err := resolveDiffPatches(chart, false, nil, spec.Patches{})
 	require.NoError(t, err)
 
 	require.NotEmpty(t, patches.Diff)
+	require.Empty(t, patches.PlanDisplay)
 	require.Empty(t, patches.Render)
 }
 
@@ -131,19 +132,35 @@ func TestResolvePatches_InvalidLegacyPatchFailsClosed(t *testing.T) {
 	require.ErrorContains(t, err, "compile render patches")
 }
 
+func TestResolvePatches_InvalidLegacyPlanDisplayPatchFailsClosed(t *testing.T) {
+	_, err := resolvePatches(nil, true, nil, spec.Patches{
+		PlanDisplay: []spec.Patch{{Patch: "del(.spec.replicas"}},
+	}, aiRenderedValues())
+	require.ErrorContains(t, err, "compile plan display patches")
+}
+
+func TestResolvePatches_PlanDisplayPatchesRejectRenderContextVariables(t *testing.T) {
+	_, err := resolvePatches(nil, true, nil, spec.Patches{
+		PlanDisplay: []spec.Patch{{Patch: `.x = $Values.a`}},
+	}, aiRenderedValues())
+	require.ErrorContains(t, err, "only available in renderPatches")
+}
+
 func TestResolvePatches_LegacyPatchesAppliedLast(t *testing.T) {
-	chart := aiChartWithPatches(t, "app", "diffPatches:\n- patch: .order += [\"chart\"]\nrenderPatches:\n- patch: .order += [\"chart\"]\n")
-	patchesFile := aiWritePatchesFile(t, "diffPatches:\n- patch: .order += [\"file\"]\nrenderPatches:\n- patch: .order += [\"file\"]\n")
+	chart := aiChartWithPatches(t, "app", "diffPatches:\n- patch: .order += [\"chart\"]\nplanDisplayPatches:\n- patch: .order += [\"chart\"]\nrenderPatches:\n- patch: .order += [\"chart\"]\n")
+	patchesFile := aiWritePatchesFile(t, "diffPatches:\n- patch: .order += [\"file\"]\nplanDisplayPatches:\n- patch: .order += [\"file\"]\nrenderPatches:\n- patch: .order += [\"file\"]\n")
 
 	legacy := spec.Patches{
-		Diff:   []spec.Patch{{Patch: `.order += ["legacy"]`}},
-		Render: []spec.Patch{{Patch: `.order += ["legacy"]`}},
+		Diff:        []spec.Patch{{Patch: `.order += ["legacy"]`}},
+		PlanDisplay: []spec.Patch{{Patch: `.order += ["legacy"]`}},
+		Render:      []spec.Patch{{Patch: `.order += ["legacy"]`}},
 	}
 
 	patches, err := resolvePatches(chart, false, []string{patchesFile}, legacy, aiRenderedValues())
 	require.NoError(t, err)
 
 	require.Equal(t, []interface{}{"chart", "file", "legacy"}, aiApplyOrder(t, patches.Diff, "app/templates/web.yaml"))
+	require.Equal(t, []interface{}{"chart", "file", "legacy"}, aiApplyOrder(t, patches.PlanDisplay, "app/templates/web.yaml"))
 	require.Equal(t, []interface{}{"chart", "file", "legacy"}, aiApplyOrder(t, patches.Render, "app/templates/web.yaml"))
 }
 
@@ -205,20 +222,23 @@ func TestResolvePatches_WerfDataPatchesOrder(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			chart := aiChartWithWerfDataPatches(t, tt.publishDefaultDisable)
-			patchesFile := aiWritePatchesFile(t, "diffPatches:\n- patch: .order += [\"file\"]\nrenderPatches:\n- patch: .order += [\"file\"]\n")
+			patchesFile := aiWritePatchesFile(t, "diffPatches:\n- patch: .order += [\"file\"]\nplanDisplayPatches:\n- patch: .order += [\"file\"]\nrenderPatches:\n- patch: .order += [\"file\"]\n")
 			legacy := spec.Patches{
-				Diff:   []spec.Patch{{Patch: `.order += ["legacy"]`}},
-				Render: []spec.Patch{{Patch: `.order += ["legacy"]`}},
+				Diff:        []spec.Patch{{Patch: `.order += ["legacy"]`}},
+				PlanDisplay: []spec.Patch{{Patch: `.order += ["legacy"]`}},
+				Render:      []spec.Patch{{Patch: `.order += ["legacy"]`}},
 			}
 
 			patches, err := resolvePatches(chart, tt.callerDefaultDisable, []string{patchesFile}, legacy, aiRenderedValues())
 			require.NoError(t, err)
 			require.Equal(t, tt.want, aiApplyOrder(t, patches.Render, "app/templates/web.yaml"))
+			require.Equal(t, tt.want, aiApplyOrder(t, patches.PlanDisplay, "app/templates/web.yaml"))
 			require.Equal(t, tt.want, aiApplyOrder(t, patches.Diff, "app/templates/web.yaml"))
 
 			diffPatches, err := resolveDiffPatches(chart, tt.callerDefaultDisable, []string{patchesFile}, legacy)
 			require.NoError(t, err)
 			require.Equal(t, tt.want, aiApplyOrder(t, diffPatches.Diff, "app/templates/web.yaml"))
+			require.Empty(t, diffPatches.PlanDisplay)
 		})
 	}
 }
@@ -364,12 +384,12 @@ func aiChartWithWerfDataPatches(t *testing.T, publishDefaultDisable bool) helmch
 	chart := &v2chart.Chart{
 		Metadata: &v2chart.Metadata{Name: "app"},
 		Files: []*chartcommon.File{
-			{Name: "patches.yaml", Data: []byte("diffPatches:\n- patch: .order += [\"chart\"]\nrenderPatches:\n- patch: .order += [\"chart\"]\n")},
+			{Name: "patches.yaml", Data: []byte("diffPatches:\n- patch: .order += [\"chart\"]\nplanDisplayPatches:\n- patch: .order += [\"chart\"]\nrenderPatches:\n- patch: .order += [\"chart\"]\n")},
 		},
 		WerfDataFiles: []*chartcommon.File{
 			{Name: ".werf-data/metadata.yaml", Data: []byte(metadata)},
-			{Name: ".werf-data/patches/0", Data: []byte("diffPatches:\n- patch: .order += [\"publish-0\"]\nrenderPatches:\n- patch: .order += [\"publish-0\"]\n")},
-			{Name: ".werf-data/patches/1", Data: []byte("diffPatches:\n- patch: .order += [\"publish-1\"]\nrenderPatches:\n- patch: .order += [\"publish-1\"]\n")},
+			{Name: ".werf-data/patches/0", Data: []byte("diffPatches:\n- patch: .order += [\"publish-0\"]\nplanDisplayPatches:\n- patch: .order += [\"publish-0\"]\nrenderPatches:\n- patch: .order += [\"publish-0\"]\n")},
+			{Name: ".werf-data/patches/1", Data: []byte("diffPatches:\n- patch: .order += [\"publish-1\"]\nplanDisplayPatches:\n- patch: .order += [\"publish-1\"]\nrenderPatches:\n- patch: .order += [\"publish-1\"]\n")},
 		},
 	}
 
