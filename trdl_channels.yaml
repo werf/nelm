@@ -16,7 +16,7 @@ groups:
       - name: alpha
         version: 2.5.1
       - name: beta
-        version: 2.5.0
+        version: 2.5.1
       - name: ea
         version: 2.4.0
       - name: stable
