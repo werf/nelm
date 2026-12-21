@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.5.1](https://github.com/werf/nelm/compare/v2.5.0...v2.5.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* bound OCI tag listing and update oras-go to v2.7.1 ([#868](https://github.com/werf/nelm/issues/868)) ([4784510](https://github.com/werf/nelm/commit/478451070518dc34da8d0b6f75f8663bed06aa2e))
+* dependency condition ignores export-values from values.yaml of the charts ([#856](https://github.com/werf/nelm/issues/856)) ([b1b1476](https://github.com/werf/nelm/commit/b1b14768933254341ee14dfdd467b8624ee0a98f))
+* do not claim the process stops after losing a lock lease ([#873](https://github.com/werf/nelm/issues/873)) ([c2b9eb5](https://github.com/werf/nelm/commit/c2b9eb52b2d135bddc4e744f4e7ec379c9992a43))
+* keep release locks exclusive and do not hang after losing a lease ([#871](https://github.com/werf/nelm/issues/871)) ([6a75035](https://github.com/werf/nelm/commit/6a750357c83c8f0c5a90e8a38163976d8f7fe5f5))
+* secret-values.yaml of a nested subchart doesn't override its values.yaml ([#855](https://github.com/werf/nelm/issues/855)) ([2bd194f](https://github.com/werf/nelm/commit/2bd194f28fcb4222eb69abed85129e3f682ddc6b))
+* stop retrying the release of a lost lock lease ([#875](https://github.com/werf/nelm/issues/875)) ([c31e8b4](https://github.com/werf/nelm/commit/c31e8b413f6ce51489173f55ba38fa81e7fc0adb))
+
 ## [2.5.0](https://github.com/werf/nelm/compare/v2.4.0...v2.5.0) (2026-12-13)
 
 
