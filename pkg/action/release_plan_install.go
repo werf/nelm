@@ -466,7 +466,9 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Calculate planned changes")
 
-	changes, err := plan.CalculatePlannedChanges(instResInfos, delResInfos)
+	changes, err := plan.CalculatePlannedChanges(ctx, instResInfos, delResInfos, plan.CalculatePlannedChangesOptions{
+		PlanDisplayPatches: patches.PlanDisplay,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("calculate planned changes: %w", err)
 	}

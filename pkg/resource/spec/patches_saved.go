@@ -19,6 +19,10 @@ func ParseChartPatchesData(ctx context.Context, data []byte, chartScope string) 
 		patches.Diff[index].chartScope = chartScope
 	}
 
+	for index := range patches.PlanDisplay {
+		patches.PlanDisplay[index].chartScope = chartScope
+	}
+
 	for index := range patches.Render {
 		patches.Render[index].chartScope = chartScope
 	}

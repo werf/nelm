@@ -143,8 +143,13 @@ func resolvePatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles 
 		return spec.CompiledPatches{}, fmt.Errorf("compile diff patches: %w", err)
 	}
 
+	planDisplayPatches, err := spec.CompilePatches(patches.PlanDisplay)
+	if err != nil {
+		return spec.CompiledPatches{}, fmt.Errorf("compile plan display patches: %w", err)
+	}
+
 	if len(patches.Render) == 0 {
-		return spec.CompiledPatches{Diff: diffPatches}, nil
+		return spec.CompiledPatches{Diff: diffPatches, PlanDisplay: planDisplayPatches}, nil
 	}
 
 	if renderedValues == nil {
@@ -161,7 +166,7 @@ func resolvePatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles 
 		return spec.CompiledPatches{}, fmt.Errorf("compile render patches: %w", err)
 	}
 
-	return spec.CompiledPatches{Diff: diffPatches, Render: renderPatches}, nil
+	return spec.CompiledPatches{Diff: diffPatches, PlanDisplay: planDisplayPatches, Render: renderPatches}, nil
 }
 
 // renderContextFor splits the rendered top-level context, which holds what chart
@@ -308,6 +313,7 @@ func collectPatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles 
 		}
 
 		patches.Diff = append(patches.Diff, chartPatches.Diff...)
+		patches.PlanDisplay = append(patches.PlanDisplay, chartPatches.PlanDisplay...)
 		patches.Render = append(patches.Render, chartPatches.Render...)
 	}
 
@@ -323,6 +329,7 @@ func collectPatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles 
 		}
 
 		patches.Diff = append(patches.Diff, publishPatches.Diff...)
+		patches.PlanDisplay = append(patches.PlanDisplay, publishPatches.PlanDisplay...)
 		patches.Render = append(patches.Render, publishPatches.Render...)
 	}
 
@@ -332,9 +339,11 @@ func collectPatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles 
 	}
 
 	patches.Diff = append(patches.Diff, filePatches.Diff...)
+	patches.PlanDisplay = append(patches.PlanDisplay, filePatches.PlanDisplay...)
 	patches.Render = append(patches.Render, filePatches.Render...)
 
 	patches.Diff = append(patches.Diff, legacyPatches.Diff...)
+	patches.PlanDisplay = append(patches.PlanDisplay, legacyPatches.PlanDisplay...)
 	patches.Render = append(patches.Render, legacyPatches.Render...)
 
 	return patches, nil
