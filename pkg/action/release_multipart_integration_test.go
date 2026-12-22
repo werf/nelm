@@ -408,14 +408,12 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 						for _, info := range saved.Data.ReleaseInfos {
 							require.NotNil(t, info.Release)
-							infoRelease, err := info.Release.Release(actionCtx)
+							chrt, err := info.Release.Chart(actionCtx)
 							require.NoError(t, err)
-							full, err := release.ReleaserToV1Release(infoRelease.Releaser())
-							require.NoError(t, err)
-							require.NotNil(t, full.Chart)
+							require.NotNil(t, chrt)
 
 							var archived []byte
-							for _, f := range full.Chart.Files {
+							for _, f := range chrt.Files() {
 								if f.Name == "payload.bin" {
 									archived = f.Data
 								}
@@ -474,7 +472,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					prev.Version = i + 2
 					prev.Info.Status = status
 
-					require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(original)))
+					require.NoError(t, history.CreateRelease(ctx, release.NewReleaseFromAccessor(original)))
 				}
 
 				for _, autoRollback := range []bool{false, true} {
@@ -490,16 +488,15 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					require.Equal(t, 3, deployed.Version())
 
 					if autoRollback {
-						_, err = deployed.Data(ctx, release.LoadRevisionOptions{Resources: true, Archive: true})
-						require.NoError(t, err)
+						require.NoError(t, deployed.LoadFull(ctx))
 					} else {
-						_, err = last.Data(ctx, release.LoadRevisionOptions{Resources: true})
+						_, err = last.ResourceSpecs(ctx)
 						require.NoError(t, err)
-						_, err = deployed.Data(ctx, release.LoadRevisionOptions{Resources: true})
+						_, err = deployed.ResourceSpecs(ctx)
 						require.NoError(t, err)
 					}
 
-					rels, err := loadDeployedAndPendingReleases(ctx, history, []*release.LazyRelease{last, deployed}, previousReleaseOptions{})
+					rels, err := loadDeployedAndPendingReleases(ctx, history, []*release.Release{last, deployed}, previousReleaseOptions{})
 					require.NoError(t, err)
 					require.Len(t, rels, 3)
 
@@ -531,12 +528,9 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 
 						// Nothing of the failed latest revision is needed to execute a plan.
 						expectedHeads = expectedHeads[:3]
-						deployedRelease, err := deployed.Release(ctx)
+						deployedChart, err := deployed.Chart(ctx)
 						require.NoError(t, err)
-						full, err := release.ReleaserToV1Release(deployedRelease.Releaser())
-						require.NoError(t, err)
-						require.NotNil(t, full.Chart)
-						assert.NotEmpty(t, full.Chart.Files)
+						assert.NotEmpty(t, deployedChart.Files())
 					}
 
 					assert.ElementsMatch(t, expected, parts)

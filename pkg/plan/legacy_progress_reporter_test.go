@@ -752,7 +752,7 @@ func TestStartPlan_OperationNamespaceResolution(t *testing.T) {
 }
 
 func TestStartPlan_OperationTypesAndCategories(t *testing.T) {
-	rel := release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+	rel := release.NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
 		Name:      "rel",
 		Namespace: "default",
 		Version:   1,
@@ -906,7 +906,7 @@ func TestStartPlan_RealPlansFormSingleChainedGraph(t *testing.T) {
 	infos := []*InstallableResourceInfo{preInstall, install, untouched}
 
 	relInfos := []*ReleaseInfo{{
-		Release: release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+		Release: release.NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
 			Name:      "rel",
 			Namespace: "default",
 			Version:   1,
@@ -957,7 +957,7 @@ func TestStartPlan_RealPlansFormSingleChainedGraph(t *testing.T) {
 	reportOperationStatus(lo.Must(installPlan.Operation(mainTrackID)), OperationStatusFailed, reporter)
 	drainChannel(ch)
 
-	failurePlan, err := BuildFailurePlan(installPlan, infos, relInfos, BuildFailurePlanOptions{})
+	failurePlan, err := BuildFailurePlan(t.Context(), installPlan, infos, relInfos, BuildFailurePlanOptions{})
 	require.NoError(t, err)
 	require.NotEmpty(t, failurePlan.Operations())
 

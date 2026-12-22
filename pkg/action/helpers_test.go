@@ -53,6 +53,7 @@ import (
 	"github.com/werf/nelm/v2/pkg/helm/pkg/registry"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+	helmreleasev1 "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/legacy/progrep"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -979,10 +980,36 @@ func encryptSecretValuesTypesFile(t *testing.T, outputPath string) {
 	}))
 }
 
+// getTestRelease reads a stored revision whole through the public release codec.
 func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namespace, name string, version int) (helmrelease.Accessor, error) {
-	accessor, err := release.NewLazyReleaseFromRevision(release.Revision{Name: name, Namespace: namespace, Version: version}, storage).Release(ctx)
-	if err != nil {
+	rel := release.NewReleaseFromRevision(release.Revision{Name: name, Namespace: namespace, Version: version}, storage)
+	if err := rel.LoadFull(ctx); err != nil {
 		return nil, fmt.Errorf("load release: %w", err)
+	}
+
+	data, err := json.Marshal(rel)
+	if err != nil {
+		return nil, fmt.Errorf("marshal release: %w", err)
+	}
+
+	var env struct {
+		Release json.RawMessage `json:"release"`
+	}
+	if err := json.Unmarshal(data, &env); err != nil {
+		return nil, fmt.Errorf("unmarshal release: %w", err)
+	}
+
+	rls := &helmreleasev1.Release{}
+	decoder := json.NewDecoder(bytes.NewReader(env.Release))
+	decoder.UseNumber()
+
+	if err := decoder.Decode(rls); err != nil {
+		return nil, fmt.Errorf("unmarshal release body: %w", err)
+	}
+
+	accessor, err := helmrelease.NewAccessor(rls)
+	if err != nil {
+		return nil, fmt.Errorf("wrap release: %w", err)
 	}
 
 	return accessor, nil

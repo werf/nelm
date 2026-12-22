@@ -258,12 +258,12 @@ func subchartContexts(chart helmchart.Accessor, values interface{}) (map[string]
 // The deletions planned by a pending or failed revision after the last deployed one might never
 // have run, so the resources of the last deployed revision that the last revision does not have
 // must be deleted too.
-func buildLastDeployedOnlyResSpecs(ctx context.Context, lastRelease *release.LazyRelease, lastRelResSpecs []*spec.ResourceSpec, lastDeployedRelease *release.LazyRelease, releaseNamespace string) ([]*spec.ResourceSpec, error) {
+func buildLastDeployedOnlyResSpecs(ctx context.Context, lastRelease *release.Release, lastRelResSpecs []*spec.ResourceSpec, lastDeployedRelease *release.Release) ([]*spec.ResourceSpec, error) {
 	if lastDeployedRelease == nil || lastDeployedRelease.Version() == lastRelease.Version() {
 		return nil, nil
 	}
 
-	lastDeployedResSpecs, err := release.LazyReleaseToResourceSpecs(ctx, lastDeployedRelease, releaseNamespace)
+	lastDeployedResSpecs, err := lastDeployedRelease.ResourceSpecs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("convert last deployed release to resource specs: %w", err)
 	}
@@ -340,7 +340,7 @@ func collectPatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles 
 	return patches, nil
 }
 
-func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader, preloaded []*release.LazyRelease, opts previousReleaseOptions) ([]*release.LazyRelease, error) {
+func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader, preloaded []*release.Release, opts previousReleaseOptions) ([]*release.Release, error) {
 	revisions, err := history.Revisions(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get release revisions: %w", err)
@@ -352,16 +352,16 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 		return !r.Deleting && (status == helmreleasestatus.StatusDeployed || status.IsPending())
 	})
 
-	rels := make([]*release.LazyRelease, 0, len(revisions))
+	rels := make([]*release.Release, 0, len(revisions))
 	for _, revision := range revisions {
-		rel, found := lo.Find(preloaded, func(r *release.LazyRelease) bool {
+		rel, found := lo.Find(preloaded, func(r *release.Release) bool {
 			return r != nil && r.Version() == revision.Version
 		})
 		if !found {
-			rel = release.NewLazyReleaseFromRevision(revision, history)
+			rel = release.NewReleaseFromRevision(revision, history)
 		}
 
-		if err := rel.Load(ctx, release.LoadRevisionOptions{}); err != nil {
+		if err := rel.LoadHead(ctx); err != nil {
 			if opts.skipPruned && stderrors.Is(err, release.ErrReleaseNotFound) {
 				continue
 			}
@@ -376,7 +376,7 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 		}
 
 		if opts.skipPruned && rel.Status().String() != revision.Status {
-			rel = rel.WithStatus(helmreleasestatus.Status(revision.Status))
+			rel = rel.WithStatus(ctx, helmreleasestatus.Status(revision.Status))
 		}
 
 		rels = append(rels, rel)
@@ -488,7 +488,7 @@ func runFailurePlan(ctx context.Context, releaseNamespace string, failedPlan *pl
 
 	log.Default.Debug(ctx, "Build failure plan")
 
-	failurePlan, err := plan.BuildFailurePlan(failedPlan, installableInfos, releaseInfos, plan.BuildFailurePlanOptions{
+	failurePlan, err := plan.BuildFailurePlan(ctx, failedPlan, installableInfos, releaseInfos, plan.BuildFailurePlanOptions{
 		NoFinalTracking: opts.NoFinalTracking,
 	})
 	if err != nil {
@@ -567,7 +567,7 @@ func saveReport(reportPath string, report *ReleaseReportV3) error {
 
 // selectLastReleases selects the latest and the latest deployed revisions without reading their
 // bodies. When they are the same revision, both are the same value, so a group is read only once.
-func selectLastReleases(ctx context.Context, history *release.History) (*release.LazyRelease, *release.LazyRelease, error) {
+func selectLastReleases(ctx context.Context, history *release.History) (*release.Release, *release.Release, error) {
 	revisions, err := history.Revisions(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get release revisions: %w", err)
@@ -578,7 +578,7 @@ func selectLastReleases(ctx context.Context, history *release.History) (*release
 		return nil, nil, nil
 	}
 
-	last := release.NewLazyReleaseFromRevision(lastRevision, history)
+	last := release.NewReleaseFromRevision(lastRevision, history)
 
 	deployedRevision, found := lo.Last(release.DeployedRevisions(revisions))
 	if !found {
@@ -589,7 +589,7 @@ func selectLastReleases(ctx context.Context, history *release.History) (*release
 		return last, last, nil
 	}
 
-	return last, release.NewLazyReleaseFromRevision(deployedRevision, history), nil
+	return last, release.NewReleaseFromRevision(deployedRevision, history), nil
 }
 
 func setEnvUntilRestore(name, value string) func() {

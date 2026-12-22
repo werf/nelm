@@ -33,7 +33,7 @@ func TestLoadDeployedAndPendingReleases_KeepsOnlyDeployedAndPendingStatuses(t *t
 	rels, err := loadDeployedAndPendingReleases(ctx, storage, nil, previousReleaseOptions{})
 	require.NoError(t, err)
 
-	assert.Equal(t, []int{2, 4, 6, 7}, lo.Map(rels, func(r *release.LazyRelease, _ int) int { return r.Version() }))
+	assert.Equal(t, []int{2, 4, 6, 7}, lo.Map(rels, func(r *release.Release, _ int) int { return r.Version() }))
 }
 
 func TestLoadDeployedAndPendingReleases_PropagatesOtherErrors(t *testing.T) {
@@ -102,11 +102,11 @@ func TestLoadDeployedAndPendingReleases_SkipsUnreadablePendingRevision(t *testin
 
 	rels, err := loadDeployedAndPendingReleases(ctx, storage, nil, previousReleaseOptions{})
 	require.NoError(t, err, "a stuck pending revision that cannot be read must not block the deploy")
-	assert.Equal(t, []int{1}, lo.Map(rels, func(r *release.LazyRelease, _ int) int { return r.Version() }))
+	assert.Equal(t, []int{1}, lo.Map(rels, func(r *release.Release, _ int) int { return r.Version() }))
 
 	rels, err = loadDeployedAndPendingReleases(ctx, storage, nil, previousReleaseOptions{skipPruned: true})
 	require.NoError(t, err)
-	assert.Equal(t, []int{1}, lo.Map(rels, func(r *release.LazyRelease, _ int) int { return r.Version() }))
+	assert.Equal(t, []int{1}, lo.Map(rels, func(r *release.Release, _ int) int { return r.Version() }))
 }
 
 func TestLoadDeployedAndPendingReleases_UndecodableRevisionIsAnError(t *testing.T) {
@@ -136,7 +136,7 @@ func newTestDeployedRevision(name string, version int, status helmreleasestatus.
 	}
 }
 
-func newTestReleaseForAction(name string, version int, status helmreleasestatus.Status) (*release.LazyRelease, error) {
+func newTestReleaseForAction(name string, version int, status helmreleasestatus.Status) (*release.Release, error) {
 	acc, err := helmrel.NewAccessor(&helmrelease.Release{
 		Name:      name,
 		Namespace: "mynamespace",
@@ -147,5 +147,5 @@ func newTestReleaseForAction(name string, version int, status helmreleasestatus.
 		return nil, fmt.Errorf("new release accessor: %w", err)
 	}
 
-	return release.NewLazyRelease(acc), nil
+	return release.NewReleaseFromAccessor(acc), nil
 }

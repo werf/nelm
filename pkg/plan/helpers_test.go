@@ -315,12 +315,12 @@ func newFrozenUpdateReleaseHistory(t *testing.T) *release.History {
 	}}
 	acc, err := helmrel.NewAccessor(persisted)
 	require.NoError(t, err)
-	require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(acc)))
+	require.NoError(t, history.CreateRelease(ctx, release.NewReleaseFromAccessor(acc)))
 
 	return history
 }
 
-func newTestReleaseForPlan(t *testing.T, name, namespace string, version int, status helmreleasecommon.Status) *release.LazyRelease {
+func newTestReleaseForPlan(t *testing.T, name, namespace string, version int, status helmreleasecommon.Status) *release.Release {
 	t.Helper()
 
 	acc, err := helmrel.NewAccessor(&helmrelease.Release{
@@ -331,7 +331,7 @@ func newTestReleaseForPlan(t *testing.T, name, namespace string, version int, st
 	})
 	require.NoError(t, err)
 
-	return release.NewLazyRelease(acc)
+	return release.NewReleaseFromAccessor(acc)
 }
 
 func operationIDs(ops []progrep.Operation) []string {
@@ -427,7 +427,7 @@ func startTestPlan(reporter *LegacyProgressReporter, p *Plan, untouched []*Insta
 	reporter.StartPlan(p, "default", untouched, newFakeRESTMapper(), opts)
 }
 
-func storedTestRelease(ctx context.Context, t *testing.T, history *release.History, version int) helmrel.Accessor {
+func storedTestRelease(ctx context.Context, t *testing.T, history *release.History, version int) *release.RevisionData {
 	t.Helper()
 
 	revisions, err := history.Revisions(ctx)
@@ -436,10 +436,10 @@ func storedTestRelease(ctx context.Context, t *testing.T, history *release.Histo
 	revision, found := lo.Find(revisions, func(r release.Revision) bool { return r.Version == version })
 	require.True(t, found)
 
-	rel, err := release.NewLazyReleaseFromRevision(revision, history).Release(ctx)
+	data, err := history.LoadRevision(ctx, revision, release.LoadRevisionOptions{Resources: true, Archive: true})
 	require.NoError(t, err)
 
-	return rel
+	return data
 }
 
 func trackingTestOperations(categories []OperationCategory) []*Operation {

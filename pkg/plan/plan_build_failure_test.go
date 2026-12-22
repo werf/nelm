@@ -17,7 +17,7 @@ import (
 )
 
 func TestBuildFailurePlan(t *testing.T) {
-	failedRelease := release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+	failedRelease := release.NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
 		Name:      "test-release",
 		Namespace: "test-namespace",
 		Version:   1,
@@ -124,7 +124,7 @@ func TestBuildFailurePlan(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			failurePlan, err := BuildFailurePlan(buildTestPlan(tt.failedPlanOps, nil), tt.installableInfos, tt.releaseInfos, BuildFailurePlanOptions{})
+			failurePlan, err := BuildFailurePlan(t.Context(), buildTestPlan(tt.failedPlanOps, nil), tt.installableInfos, tt.releaseInfos, BuildFailurePlanOptions{})
 			require.NoError(t, err)
 
 			assert.Equal(t, tt.expectedOperations, meaningfulOperationIDs(failurePlan))
@@ -146,7 +146,7 @@ func TestBuildFailurePlanAfterPlanWithoutFinalTracking(t *testing.T) {
 	_, found := failedPlan.Operation(OperationID(OperationTypeTrackReadiness, OperationVersionTrackReadiness, 0, hook.ID()))
 	require.False(t, found)
 
-	failurePlan, err := BuildFailurePlan(failedPlan, []*InstallableResourceInfo{app, hook}, nil, BuildFailurePlanOptions{NoFinalTracking: true})
+	failurePlan, err := BuildFailurePlan(t.Context(), failedPlan, []*InstallableResourceInfo{app, hook}, nil, BuildFailurePlanOptions{NoFinalTracking: true})
 	require.NoError(t, err)
 
 	assert.Empty(t, meaningfulOperationIDs(failurePlan))
@@ -155,8 +155,8 @@ func TestBuildFailurePlanAfterPlanWithoutFinalTracking(t *testing.T) {
 func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
 	revision := release.Revision{Name: "app", Namespace: "test-ns", Version: 2, Status: helmreleasestatus.StatusDeployed.String()}
 	loader := &resourcesOnlyLoader{}
-	stored := release.NewLazyReleaseFromRevision(revision, loader)
-	_, err := stored.Data(context.Background(), release.LoadRevisionOptions{Resources: true})
+	stored := release.NewReleaseFromRevision(revision, loader)
+	_, err := stored.ResourceSpecs(context.Background())
 	require.NoError(t, err)
 
 	infos, err := BuildUninstallReleaseInfos(context.Background(), []release.Revision{revision}, stored)
@@ -182,7 +182,7 @@ func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
 
 	updateOp.Status = OperationStatusCompleted
 
-	failure, err := BuildFailurePlan(uninstall, nil, infos, BuildFailurePlanOptions{})
+	failure, err := BuildFailurePlan(t.Context(), uninstall, nil, infos, BuildFailurePlanOptions{})
 	require.NoError(t, err)
 	require.Equal(t, []string{updateOpID}, meaningfulOperationIDs(failure))
 
@@ -195,7 +195,7 @@ func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
 	assert.Zero(t, loader.archiveReads)
 }
 
-func createReleaseTestOp(rel *release.LazyRelease, status OperationStatus) *Operation {
+func createReleaseTestOp(rel *release.Release, status OperationStatus) *Operation {
 	return &Operation{
 		Type:     OperationTypeCreateRelease,
 		Version:  OperationVersionCreateRelease,
@@ -235,7 +235,7 @@ func trackReadinessTestOp(name string, status OperationStatus) *Operation {
 	}
 }
 
-func updateReleaseTestOp(rel *release.LazyRelease, status OperationStatus) *Operation {
+func updateReleaseTestOp(rel *release.Release, status OperationStatus) *Operation {
 	return &Operation{
 		Type:     OperationTypeUpdateRelease,
 		Version:  OperationVersionUpdateRelease,

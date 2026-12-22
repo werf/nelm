@@ -16,7 +16,7 @@ import (
 
 func TestUpdateReleaseConfigRoundTripAndFailurePlan(t *testing.T) {
 	revision := release.Revision{Name: "app", Namespace: "test-namespace", Version: 7}
-	config := &OperationConfigUpdateRelease{Release: release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+	config := &OperationConfigUpdateRelease{Release: release.NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
 		Name: revision.Name, Namespace: revision.Namespace, Version: revision.Version,
 		Info: &helmrelease.Info{Status: helmreleasecommon.StatusPendingInstall},
 	})))}
@@ -40,7 +40,7 @@ func TestUpdateReleaseConfigRoundTripAndFailurePlan(t *testing.T) {
 	for _, status := range []OperationStatus{OperationStatusCompleted, OperationStatusPending} {
 		t.Run(string(status), func(t *testing.T) {
 			op := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Status: status, Config: config}
-			failurePlan, err := BuildFailurePlan(buildTestPlan([]*Operation{op}, nil), nil, []*ReleaseInfo{info}, BuildFailurePlanOptions{})
+			failurePlan, err := BuildFailurePlan(t.Context(), buildTestPlan([]*Operation{op}, nil), nil, []*ReleaseInfo{info}, BuildFailurePlanOptions{})
 			require.NoError(t, err)
 
 			if status != OperationStatusCompleted {

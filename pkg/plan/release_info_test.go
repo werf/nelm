@@ -43,7 +43,7 @@ func TestBuildPlan_DeleteReleaseUsesRevisionWithoutReleaseBody(t *testing.T) {
 func TestBuildPlan_FailsStuckPendingRevisionOnlyInFinalStage(t *testing.T) {
 	newRel := newTestReleaseForPlan(t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade)
 
-	infos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []*release.LazyRelease{
+	infos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []*release.Release{
 		newTestReleaseForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusDeployed),
 		newTestReleaseForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusPendingUpgrade),
 	}, newRel)
@@ -67,7 +67,7 @@ func TestBuildPlan_FailsStuckPendingRevisionOnlyInFinalStage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{stageOperationID(common.StageFinal, common.StageStartSuffix)}, lo.Keys(predMap[failOpID]), "the stuck revision is marked failed only after every resource stage completed")
 
-	failurePlan, err := BuildFailurePlan(builtPlan, nil, infos, BuildFailurePlanOptions{})
+	failurePlan, err := BuildFailurePlan(t.Context(), builtPlan, nil, infos, BuildFailurePlanOptions{})
 	require.NoError(t, err)
 
 	_, found = failurePlan.Operation(failOpID)
@@ -75,7 +75,7 @@ func TestBuildPlan_FailsStuckPendingRevisionOnlyInFinalStage(t *testing.T) {
 }
 
 func TestBuildPlan_SupersedeIgnoresRevisionPrunedByHistoryLimit(t *testing.T) {
-	infos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []*release.LazyRelease{
+	infos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []*release.Release{
 		newTestReleaseForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusDeployed),
 		newTestReleaseForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusDeployed),
 	}, newTestReleaseForPlan(t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade))
@@ -105,7 +105,7 @@ func TestBuildReleaseInfos_FailsStuckPendingRevisions(t *testing.T) {
 		{deployType: common.DeployTypeRollback, newMust: ReleaseTypeRollback},
 	} {
 		t.Run(string(tt.deployType), func(t *testing.T) {
-			prevReleases := []*release.LazyRelease{
+			prevReleases := []*release.Release{
 				newTestReleaseForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusSuperseded),
 				newTestReleaseForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusPendingInstall),
 				newTestReleaseForPlan(t, "myrelease", "test-ns", 3, helmreleasecommon.StatusFailed),
@@ -142,7 +142,7 @@ func TestBuildReleaseInfos_FailsStuckPendingRevisions(t *testing.T) {
 }
 
 func TestBuildReleaseInfos_FillsRevisionAndKeepsDeployedOnlySupersedes(t *testing.T) {
-	prevReleases := []*release.LazyRelease{
+	prevReleases := []*release.Release{
 		newTestReleaseForPlan(t, "myrelease", "test-ns", 1, helmreleasecommon.StatusSuperseded),
 		newTestReleaseForPlan(t, "myrelease", "test-ns", 2, helmreleasecommon.StatusDeployed),
 	}
@@ -189,7 +189,7 @@ func TestBuildUninstallReleaseInfos_UsesProjectedReleaseForLastRevision(t *testi
 	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}, {Name: "myrelease", Namespace: "test-ns", Version: 3}}
 	revisions[2].Status = helmreleasecommon.StatusDeployed.String()
 	loader := &resourcesOnlyLoader{}
-	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, release.NewLazyReleaseFromRevision(revisions[2], loader))
+	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, release.NewReleaseFromRevision(revisions[2], loader))
 	require.NoError(t, err)
 	require.Len(t, infos, 3)
 

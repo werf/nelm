@@ -271,7 +271,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return nil
 		}
 
-		projection, err := lastRelease.Data(ctx, release.LoadRevisionOptions{Resources: true})
+		prevRelResSpecs, err := lastRelease.ResourceSpecs(ctx)
 		if err != nil {
 			if stderrors.Is(err, release.ErrReleaseUndecodable) {
 				return fmt.Errorf("get last release: %w; its resources cannot be determined; check the stored revision before retrying", err)
@@ -290,14 +290,9 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Convert previous release to resource specs")
 
-		prevRelResSpecs, err := release.RevisionDataToResourceSpecs(ctx, projection, releaseNamespace)
-		if err != nil {
-			return fmt.Errorf("convert previous resources: %w", err)
-		}
-
 		log.Default.Debug(ctx, "Build last deployed only resource specs")
 
-		lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, lastRelease, prevRelResSpecs, lastDeployedRelease, releaseNamespace)
+		lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, lastRelease, prevRelResSpecs, lastDeployedRelease)
 		if err != nil {
 			return fmt.Errorf("build last deployed only resource specs: %w", err)
 		}
@@ -323,7 +318,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build resource infos")
 
-		patches, err := resolveSavedDiffPatches(ctx, projection, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches)
+		patches, err := resolveSavedDiffPatches(ctx, lastRelease, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches)
 		if err != nil {
 			return fmt.Errorf("resolve patches: %w", err)
 		}

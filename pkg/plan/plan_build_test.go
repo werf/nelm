@@ -1,7 +1,9 @@
 package plan_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -37,11 +39,11 @@ func (s *BuildPlanSuite) SetupSuite() {
 	s.cmpOpts = cmp.Options{
 		cmpopts.EquateEmpty(),
 		test.IgnoreEdgeOption(),
-		cmp.Comparer(func(a, b *release.LazyRelease) bool {
-			aRel, aErr := a.Release(context.Background())
-			bRel, bErr := b.Release(context.Background())
+		cmp.Comparer(func(a, b *release.Release) bool {
+			aData, aErr := json.Marshal(a)
+			bData, bErr := json.Marshal(b)
 
-			return aErr == nil && bErr == nil && cmp.Equal(aRel.Releaser(), bRel.Releaser())
+			return aErr == nil && bErr == nil && bytes.Equal(aData, bData)
 		}),
 		cmpopts.SortSlices(func(a, b *plan.Operation) bool {
 			return a.ID() < b.ID()
@@ -239,7 +241,7 @@ func (s *BuildPlanSuite) TestBuildPlan() {
 					Version:  plan.OperationVersionUpdateRelease,
 					Category: plan.OperationCategoryRelease,
 					Config: &plan.OperationConfigUpdateRelease{
-						Release: releaseInfos[0].Release.WithStatus(helmreleasestatus.StatusDeployed),
+						Release: releaseInfos[0].Release.WithStatus(s.T().Context(), helmreleasestatus.StatusDeployed),
 					},
 				}
 
@@ -1415,7 +1417,7 @@ func defaultReleaseInfo(releaseName, releaseNamespace string) *plan.ReleaseInfo 
 			Status:    rel.Info.Status.String(),
 			Version:   rel.Version,
 		},
-		Release:                release.NewLazyRelease(lo.Must(helmrel.NewAccessor(rel))),
+		Release:                release.NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(rel))),
 		Must:                   plan.ReleaseTypeInstall,
 		MustFailOnFailedDeploy: true,
 	}

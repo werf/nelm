@@ -204,7 +204,7 @@ func TestReleaseGetNumericValues(t *testing.T) {
 
 		chart.Values = map[string]any{"number": 3, "string": "3"}
 		acc.Config()["nested"] = []any{json.Number("1.25"), json.Number("9007199254740993"), json.Number("1e3"), json.Number("2E-3")}
-		require.NoError(t, history.CreateRelease(ctx, release.NewLazyRelease(acc)))
+		require.NoError(t, history.CreateRelease(ctx, release.NewReleaseFromAccessor(acc)))
 	}
 
 	colorEnabled := color.Enable

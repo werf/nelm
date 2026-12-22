@@ -13,8 +13,8 @@ import (
 var _ Historier = (*History)(nil)
 
 type Historier interface {
-	CreateRelease(ctx context.Context, rel *LazyRelease) error
-	UpdateReleaseState(ctx context.Context, rel *LazyRelease, opts UpdateReleaseStateOptions) error
+	CreateRelease(ctx context.Context, rel *Release) error
+	UpdateReleaseState(ctx context.Context, rel *Release, opts UpdateReleaseStateOptions) error
 	DeleteRelease(ctx context.Context, name string, revision int) error
 }
 
@@ -31,8 +31,9 @@ type History struct {
 	updateLock          sync.Mutex
 }
 
-func (h *History) CreateRelease(ctx context.Context, lazyRel *LazyRelease) error {
-	if h.releaseName != lazyRel.Name() {
+// CreateRelease records a revision held in memory as a whole; it does not read the storage for it.
+func (h *History) CreateRelease(ctx context.Context, rel *Release) error {
+	if h.releaseName != rel.Name() {
 		return errors.New("release name differs from history")
 	}
 
@@ -45,22 +46,24 @@ func (h *History) CreateRelease(ctx context.Context, lazyRel *LazyRelease) error
 		return fmt.Errorf("load history before creating revision: %w", err)
 	}
 
-	// The lock is held, so a body that was not read yet is read through the snapshot directly.
-	rel, err := lazyRel.release(writeCtx, func(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
-		return h.storage.loadRevision(ctx, revision, &h.snapshot, opts)
-	})
+	full, err := rel.loadedRelease()
 	if err != nil {
 		return fmt.Errorf("get release to create: %w", err)
 	}
 
-	now := time.Now()
-	rel.SetFirstDeployed(now)
-	rel.SetLastDeployed(now)
+	full, err = full.Copy()
+	if err != nil {
+		return fmt.Errorf("copy release to create: %w", err)
+	}
 
-	if err := h.storage.createRevision(writeCtx, rel, &h.snapshot); err != nil {
+	now := time.Now()
+	full.SetFirstDeployed(now)
+	full.SetLastDeployed(now)
+
+	if err := h.storage.createRevision(writeCtx, full, &h.snapshot); err != nil {
 		h.snapshot.stale = true
 
-		return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", rel.Name(), rel.Namespace(), rel.Version(), err)
+		return fmt.Errorf("create release %q (namespace: %q, revision: %d): %w", full.Name(), full.Namespace(), full.Version(), err)
 	}
 
 	return nil
@@ -148,7 +151,7 @@ func (h *History) RollbackRevision(ctx context.Context, version int) (Revision, 
 	return Revision{}, fmt.Errorf("%w: no previous successfully deployed revision for release %q", ErrReleaseNotFound, h.releaseName)
 }
 
-func (h *History) UpdateReleaseState(ctx context.Context, rel *LazyRelease, opts UpdateReleaseStateOptions) error {
+func (h *History) UpdateReleaseState(ctx context.Context, rel *Release, opts UpdateReleaseStateOptions) error {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 

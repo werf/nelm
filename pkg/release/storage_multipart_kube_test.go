@@ -136,7 +136,7 @@ func TestMultipartDelayedPlaceholder(t *testing.T) {
 			h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{})
 			require.NoError(t, err)
 			require.Empty(t, historyRevisions(t, h))
-			require.NoError(t, h.CreateRelease(ctx, NewLazyRelease(multipartTestAccessor(t, rel))))
+			require.NoError(t, h.CreateRelease(ctx, NewReleaseFromAccessor(multipartTestAccessor(t, rel))))
 			got, err := getTestRelease(ctx, s.storage, rel.Name, 1)
 			require.NoError(t, err)
 			require.Equal(t, rel.Config, got.Config())
@@ -689,11 +689,11 @@ func TestMultipartRevisionKeepsPartsAcrossStateUpdates(t *testing.T) {
 			history, err := BuildHistory(ctx, promoted.Name, s.storage, BuildHistoryOptions{})
 			require.NoError(t, err)
 			full := multipartTestAccessor(t, promoted)
-			require.NoError(t, history.CreateRelease(ctx, NewLazyRelease(full)))
+			require.NoError(t, history.CreateRelease(ctx, NewReleaseFromAccessor(full)))
 
 			promoted.Info.Description = payload[900000:1150000]
 
-			require.NoError(t, history.UpdateReleaseState(ctx, NewLazyRelease(full), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+			require.NoError(t, history.UpdateReleaseState(ctx, NewReleaseFromAccessor(full), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 
 			for _, rls := range []*helmrelease.Release{created, promoted} {
 				written := multipartTestPartIdentities(ctx, t, s.backend, rls.Name, rls.Version)

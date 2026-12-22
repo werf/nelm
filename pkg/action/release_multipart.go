@@ -8,15 +8,23 @@ import (
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
-func resolveSavedDiffPatches(ctx context.Context, data *release.RevisionData, defaultDisable bool, files []string, legacy spec.Patches) (spec.CompiledPatches, error) {
+func resolveSavedDiffPatches(ctx context.Context, rel *release.Release, defaultDisable bool, files []string, legacy spec.Patches) (spec.CompiledPatches, error) {
 	var rules []spec.Patch
-	if !defaultDisable && data.Resources.Patches != nil {
-		var chartScope string
-		if data.Chart != nil {
-			chartScope = data.Chart.Name
-		}
 
-		patches, err := spec.ParseChartPatchesData(ctx, data.Resources.Patches, chartScope)
+	savedPatches, err := rel.Patches(ctx)
+	if err != nil {
+		return spec.CompiledPatches{}, fmt.Errorf("get saved patches: %w", err)
+	}
+
+	chartScope := ""
+	if summary, err := rel.ChartSummary(ctx); err != nil {
+		return spec.CompiledPatches{}, fmt.Errorf("get chart of saved patches: %w", err)
+	} else if summary != nil {
+		chartScope = summary.Name
+	}
+
+	if !defaultDisable && savedPatches != nil {
+		patches, err := spec.ParseChartPatchesData(ctx, savedPatches, chartScope)
 		if err != nil {
 			return spec.CompiledPatches{}, fmt.Errorf("parse saved patches: %w", err)
 		}
