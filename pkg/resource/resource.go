@@ -86,7 +86,7 @@ func NewInstallableResource(ctx context.Context, res *spec.ResourceSpec, otherRe
 		return nil, fmt.Errorf("validate deploy dependencies: %w", err)
 	}
 
-	if err := validateDeleteDependencies(res.ResourceMeta, otherResourceMetaList); err != nil {
+	if err := validateDeleteDependencies(res.ResourceMeta, otherResourceMetaList, releaseNamespace); err != nil {
 		return nil, fmt.Errorf("validate delete dependencies: %w", err)
 	}
 
@@ -208,7 +208,7 @@ func NewDeletableResource(ctx context.Context, resourceSpec *spec.ResourceSpec, 
 		return resSpec.ResourceMeta
 	})
 
-	if err := validateDeleteDependencies(resourceSpec.ResourceMeta, otherResourceMetaList); err != nil {
+	if err := validateDeleteDependencies(resourceSpec.ResourceMeta, otherResourceMetaList, releaseNamespace); err != nil {
 		return nil, fmt.Errorf("validate delete dependencies: %w", err)
 	}
 
@@ -221,7 +221,7 @@ func NewDeletableResource(ctx context.Context, resourceSpec *spec.ResourceSpec, 
 		AutoInternalDependencies: internalDeleteDependencies(resourceSpec.Unstruct, unstructList),
 		DeletePropagation:        delPropagation,
 		DeleteStages:             delStages,
-		ManualDependencies:       manualDeleteDependencies(resourceSpec.ResourceMeta, otherResourceMetaList),
+		ManualDependencies:       manualDeleteDependencies(resourceSpec.ResourceMeta, otherResourceMetaList, releaseNamespace),
 		Ownership:                owner,
 		ResourcePolicies:         policies,
 	}, nil

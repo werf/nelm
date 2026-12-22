@@ -166,7 +166,7 @@ func deployConditions(meta *spec.ResourceMeta, hasManualInternalDeps bool) map[c
 	}
 }
 
-func manualDeleteDependencies(meta *spec.ResourceMeta, otherResMeta []*spec.ResourceMeta) []*Dependency {
+func manualDeleteDependencies(meta *spec.ResourceMeta, otherResMeta []*spec.ResourceMeta, releaseNamespace string) []*Dependency {
 	deps := map[string]*Dependency{}
 
 	if annotations, found := spec.FindAnnotationsOrLabelsByKeyPattern(meta.Annotations, common.AnnotationKeyPatternDeleteDependency); found {
@@ -184,7 +184,7 @@ func manualDeleteDependencies(meta *spec.ResourceMeta, otherResMeta []*spec.Reso
 			}
 
 			dep := &Dependency{
-				ResourceMatcher: dependencyMatcher(properties, ""),
+				ResourceMatcher: dependencyMatcher(properties, releaseNamespace),
 				ResourceState:   depState,
 			}
 
@@ -254,7 +254,7 @@ func recreateOnImmutable(meta *spec.ResourceMeta) bool {
 	return lo.Contains(deletePolicies, common.DeletePolicyBeforeCreationIfImmutable)
 }
 
-func validateDeleteDependencies(meta *spec.ResourceMeta, otherResMeta []*spec.ResourceMeta) error {
+func validateDeleteDependencies(meta *spec.ResourceMeta, otherResMeta []*spec.ResourceMeta, releaseNamespace string) error {
 	if annotations, found := spec.FindAnnotationsOrLabelsByKeyPattern(meta.Annotations, common.AnnotationKeyPatternDeleteDependency); found {
 		for key, value := range annotations {
 			keyMatches := common.AnnotationKeyPatternDeleteDependency.FindStringSubmatch(key)
@@ -334,7 +334,7 @@ func validateDeleteDependencies(meta *spec.ResourceMeta, otherResMeta []*spec.Re
 				}
 			}
 
-			matcher := dependencyMatcher(properties, "")
+			matcher := dependencyMatcher(properties, releaseNamespace)
 
 			if isExternalDependency(matcher, otherResMeta, dependencyExternal(properties)) {
 				depID := keyMatches[idSubexpIndex]
@@ -497,13 +497,10 @@ func warnDependencyFallbacks(ctx context.Context, resSpecs []*spec.ResourceSpec,
 		var otherResMeta []*spec.ResourceMeta
 
 		for _, pattern := range []*regexp.Regexp{common.AnnotationKeyPatternDeployDependency, common.AnnotationKeyPatternDeleteDependency} {
-			namespace := ""
 			if pattern == common.AnnotationKeyPatternDeployDependency {
 				if _, willDeploy := deployResourceIDs[resSpec.ID()]; !willDeploy || spec.IsCRD(resSpec.GroupVersionKind.GroupKind()) {
 					continue
 				}
-
-				namespace = releaseNamespace
 			}
 
 			annotations, _ := spec.FindAnnotationsOrLabelsByKeyPattern(resSpec.Annotations, pattern)
@@ -519,7 +516,7 @@ func warnDependencyFallbacks(ctx context.Context, resSpecs []*spec.ResourceSpec,
 					})
 				}
 
-				if !isExternalDependency(dependencyMatcher(properties, namespace), otherResMeta, common.DependencyExternalAuto) {
+				if !isExternalDependency(dependencyMatcher(properties, releaseNamespace), otherResMeta, common.DependencyExternalAuto) {
 					continue
 				}
 
