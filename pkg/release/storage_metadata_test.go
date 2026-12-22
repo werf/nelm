@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -175,7 +176,15 @@ func TestReleaseStorage_VersionReadsDoNotKeepAnnotations(t *testing.T) {
 }
 
 func withoutTestAnnotations(revision Revision) Revision {
-	revision.Annotations = nil
+	revision.Annotations, revision.Labels = nil, nil
 
 	return revision
+}
+
+func withoutTestLabels(revisions []Revision) []Revision {
+	return lo.Map(revisions, func(revision Revision, _ int) Revision {
+		revision.Labels = nil
+
+		return revision
+	})
 }

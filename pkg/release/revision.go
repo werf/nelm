@@ -15,10 +15,12 @@ type Revision struct {
 	Deleting bool `json:"deleting,omitempty"`
 	// Annotations is nil when they must be read from the body.
 	Annotations map[string]string `json:"annotations,omitempty"`
-	Name        string            `json:"name"`
-	Namespace   string            `json:"namespace"`
-	Status      string            `json:"status"`
-	Version     int               `json:"version"`
+	// Labels are the storage labels of the revision, read from its metadata.
+	Labels    map[string]string `json:"-"`
+	Name      string            `json:"name"`
+	Namespace string            `json:"namespace"`
+	Status    string            `json:"status"`
+	Version   int               `json:"version"`
 
 	deletingObject string
 }

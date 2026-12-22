@@ -592,7 +592,7 @@ func TestReleaseStorage_LatestRevisionsPaginates(t *testing.T) {
 	assert.Equal(t, []Revision{
 		{Name: "a", Namespace: testNamespace, Status: "deployed", Version: 2},
 		{Name: "b", Namespace: testNamespace, Status: "failed", Version: 1},
-	}, revisions)
+	}, withoutTestLabels(revisions))
 	assert.Equal(t, []string{"", "page-1", "page-2"}, lo.Map(client.requests, func(opts metav1.ListOptions, _ int) string { return opts.Continue }))
 
 	for _, opts := range client.requests {
@@ -654,7 +654,7 @@ func TestReleaseStorage_LatestRevisionsSkipsObjectsThatAreNotRevisions(t *testin
 
 	revisions, err := s.storage.LatestRevisions(context.Background(), LatestRevisionsOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, []Revision{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "myrel", Namespace: testNamespace, Status: "deployed", Version: 1}}, revisions)
+	assert.Equal(t, []Revision{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "myrel", Namespace: testNamespace, Status: "deployed", Version: 1}}, withoutTestLabels(revisions))
 }
 
 func TestReleaseStorage_ListRevisionSummariesPaginates(t *testing.T) {
@@ -840,7 +840,7 @@ func TestReleaseStorage_PruningIgnoresObjectsOutsideTheirStorageKey(t *testing.T
 
 	latest, err := s.LatestRevisions(ctx, LatestRevisionsOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, []Revision{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "app", Namespace: testNamespace, Status: "pending-upgrade", Version: 3}}, latest)
+	assert.Equal(t, []Revision{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "app", Namespace: testNamespace, Status: "pending-upgrade", Version: 3}}, withoutTestLabels(latest))
 }
 
 func TestReleaseStorage_RevisionsAreSortedAndUnparseableVersionIsAnError(t *testing.T) {

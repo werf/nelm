@@ -362,7 +362,7 @@ func TestSQLStorageBackend_LatestRevisionsCanSkipAnnotations(t *testing.T) {
 	revisions, err := newReleaseStorage(testNamespace, backend, 0).LatestRevisions(context.Background(), LatestRevisionsOptions{LabelSelector: "packageChecksum", SkipAnnotations: true})
 	require.NoError(t, err)
 	require.Len(t, revisions, 1)
-	assert.Equal(t, Revision{Name: "myrel", Namespace: testNamespace, Version: 2, Status: "deployed"}, revisions[0])
+	assert.Equal(t, Revision{Name: "myrel", Namespace: testNamespace, Version: 2, Status: "deployed"}, withoutTestLabels(revisions)[0])
 }
 
 func TestSQLStorageBackend_LatestRevisionsReadNoBodies(t *testing.T) {
@@ -381,7 +381,7 @@ func TestSQLStorageBackend_LatestRevisionsReadNoBodies(t *testing.T) {
 	assert.Equal(t, []Revision{
 		{Name: "a", Namespace: "ns-1", Status: "superseded", Version: 1},
 		{Name: "a", Namespace: "ns-2", Status: "deployed", Version: 2},
-	}, revisions)
+	}, withoutTestLabels(revisions))
 }
 
 func TestSQLStorageBackend_LimitedHistoryAggregatesAnnotationsOnlyWithBodies(t *testing.T) {
@@ -721,7 +721,7 @@ func TestSQLStorageBackend_RevisionsOfRelease(t *testing.T) {
 	assert.Equal(t, []Revision{
 		{Name: "a", Namespace: testNamespace, Status: "superseded", Version: 9},
 		{Name: "a", Namespace: testNamespace, Status: "deployed", Version: 10},
-	}, revisions)
+	}, withoutTestLabels(revisions))
 }
 
 func TestSQLStorageBackend_UpdateLabelsOfMissingRelease(t *testing.T) {

@@ -261,6 +261,35 @@ func TestRelease_StoredChartSummaryAndPatchesNeedNoArchive(t *testing.T) {
 	assert.Empty(t, groupPartReads(s, "archive"))
 }
 
+func TestRelease_StoredLabelsNeedNoHeadRead(t *testing.T) {
+	ctx := t.Context()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	rel := multipartTestRelease(t, 1)
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+
+	history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	require.NoError(t, err)
+
+	revision, found := lo.Last(historyRevisions(t, history))
+	require.True(t, found)
+
+	s.client.ClearActions()
+	s.metadataClient.ClearActions()
+
+	stored := NewReleaseFromRevision(revision, history)
+	labels, err := stored.Labels(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "helm", labels["owner"], "the storage labels are kept")
+	assert.NotContains(t, labels, multipartRoleLabel, "the multipart markers are not release labels")
+	assert.Zero(t, countActions(s.client.Actions(), "get"), "labels come from the history metadata, not from the head")
+	assert.Zero(t, countActions(s.metadataClient.Actions(), "list"))
+
+	require.NoError(t, stored.LoadFull(ctx))
+	loaded, err := stored.Labels(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, labels, loaded)
+}
+
 func TestRelease_StoredMetadataIsNotShared(t *testing.T) {
 	data := testFakeRevisionData("app", 1)
 	data.Revision.Annotations = map[string]string{"user": "annotation"}

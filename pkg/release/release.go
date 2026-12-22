@@ -162,37 +162,37 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 	switch chartObj := chrt.Charter().(type) {
 	case *helmchart.Chart:
 		releaser = &helmrelease.Release{
-			Manifest:  strings.Join(regularResources, "\n---\n"),
-			Hooks:     v1HookResources,
-			Namespace: namespace,
-			Version:   revision,
+			Chart:            chartObj,
+			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
+			Namespace:        namespace,
+			Version:          revision,
+			Config:           releaseConfig,
+			Name:             name,
+			Manifest:         strings.Join(regularResources, "\n---\n"),
+			Hooks:            v1HookResources,
 			Info: &helmrelease.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Labels:           opts.Labels,
-			Config:           releaseConfig,
-			Chart:            chartObj,
-			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
-			Name:             name,
+			Labels: opts.Labels,
 		}
 	case *v3chart.Chart:
 		releaser = &v2release.Release{
-			Version:          revision,
-			Labels:           opts.Labels,
-			Chart:            chartObj,
-			Config:           releaseConfig,
-			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
-			Name:             name,
-			Manifest:         strings.Join(regularResources, "\n---\n"),
-			Namespace:        namespace,
+			Config:   releaseConfig,
+			Name:     name,
+			Manifest: strings.Join(regularResources, "\n---\n"),
 			Info: &v2release.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Hooks: v2HookResources,
+			Hooks:            v2HookResources,
+			Labels:           opts.Labels,
+			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
+			Namespace:        namespace,
+			Version:          revision,
+			Chart:            chartObj,
 		}
 	default:
 		return nil, fmt.Errorf("unexpected chart type: %T", chrt.Charter())
@@ -287,9 +287,13 @@ func (r *Release) Config(ctx context.Context) (map[string]any, error) {
 	return config.(map[string]any), nil
 }
 
-// Labels returns a copy of the labels saved in the release, reading the head of a stored revision
-// if needed.
+// Labels returns a copy of the storage labels of the revision. A revision that was not read yet
+// takes them from the history metadata, without reading its head.
 func (r *Release) Labels(ctx context.Context) (map[string]string, error) {
+	if r.body.data == nil && r.body.loader != nil {
+		return maps.Clone(r.body.revision.Labels), nil
+	}
+
 	acc, err := r.accessor(ctx, LoadRevisionOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("get release labels: %w", err)
