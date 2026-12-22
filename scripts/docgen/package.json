@@ -1,0 +1,16 @@
+{
+  "name": "nelm-cookbook",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "node cookbook.ts",
+    "check": "tsc --noEmit && node --test cookbook.test.ts && node cookbook.ts --check"
+  },
+  "dependencies": {
+    "@markdoc/markdoc": "0.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "~6.0.3"
+  }
+}
