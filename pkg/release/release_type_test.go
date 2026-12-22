@@ -233,6 +233,36 @@ func TestRelease_RoundTripV2PreservesNativeType(t *testing.T) {
 	assert.Equal(t, v3chart.APIVersionV3, rel.Chart.Metadata.APIVersion)
 }
 
+func TestRelease_StoredAnnotationsReadHeadOnlyWithoutMetadata(t *testing.T) {
+	ctx := t.Context()
+	s := newTestMultipartStorage(t, kubeStorageKindSecret)
+	rel := multipartTestRelease(t, 1)
+	rel.Info.Annotations = map[string]string{"owner": "team"}
+	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
+
+	history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+	require.NoError(t, err)
+
+	revision, found := lo.Last(historyRevisions(t, history))
+	require.True(t, found)
+
+	s.client.ClearActions()
+	s.metadataClient.ClearActions()
+
+	stored := NewReleaseFromRevision(revision, history)
+	annotations, err := stored.Annotations(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"owner": "team", storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, annotations)
+	assert.Zero(t, countActions(s.client.Actions(), "get"), "annotations of a Nelm release come from the history metadata")
+
+	legacy := NewReleaseFromRevision(Revision{Name: rel.Name, Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String()}, history)
+	legacy.body.revision.Annotations = nil
+	annotations, err = legacy.Annotations(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"owner": "team", storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, annotations)
+	assert.Equal(t, 1, countActions(s.client.Actions(), "get"), "a release that keeps annotations only in its body is read")
+}
+
 func TestRelease_StoredChartSummaryAndPatchesNeedNoArchive(t *testing.T) {
 	ctx := t.Context()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)

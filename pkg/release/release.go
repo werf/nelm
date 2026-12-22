@@ -164,9 +164,7 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 		releaser = &helmrelease.Release{
 			Chart:            chartObj,
 			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
-			Namespace:        namespace,
 			Version:          revision,
-			Config:           releaseConfig,
 			Name:             name,
 			Manifest:         strings.Join(regularResources, "\n---\n"),
 			Hooks:            v1HookResources,
@@ -175,24 +173,26 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Labels: opts.Labels,
+			Labels:    opts.Labels,
+			Namespace: namespace,
+			Config:    releaseConfig,
 		}
 	case *v3chart.Chart:
 		releaser = &v2release.Release{
-			Config:   releaseConfig,
-			Name:     name,
-			Manifest: strings.Join(regularResources, "\n---\n"),
+			Manifest:         strings.Join(regularResources, "\n---\n"),
+			Labels:           opts.Labels,
+			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
+			Version:          revision,
+			Config:           releaseConfig,
 			Info: &v2release.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Hooks:            v2HookResources,
-			Labels:           opts.Labels,
-			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
-			Namespace:        namespace,
-			Version:          revision,
-			Chart:            chartObj,
+			Hooks:     v2HookResources,
+			Namespace: namespace,
+			Chart:     chartObj,
+			Name:      name,
 		}
 	default:
 		return nil, fmt.Errorf("unexpected chart type: %T", chrt.Charter())
@@ -230,9 +230,14 @@ func NewReleaseFromRevision(revision Revision, loader RevisionLoader) *Release {
 	}
 }
 
-// Annotations returns a copy of the annotations of the release, reading the head of a stored
-// revision if needed.
+// Annotations returns a copy of the annotations of the release. A revision that was not read yet
+// takes them from the history metadata when they are there; a release stored by Helm keeps them
+// only in its body, which is read then.
 func (r *Release) Annotations(ctx context.Context) (map[string]string, error) {
+	if r.body.data == nil && r.body.loader != nil && r.body.revision.Annotations != nil {
+		return maps.Clone(r.body.revision.Annotations), nil
+	}
+
 	acc, err := r.accessor(ctx, LoadRevisionOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("get release annotations: %w", err)
