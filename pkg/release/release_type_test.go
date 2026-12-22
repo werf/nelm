@@ -36,6 +36,26 @@ func TestRelease_InMemoryLoadAndResourceSpecsDoNotConvertTheRelease(t *testing.T
 	assert.Nil(t, rel.body.data, "a release held in memory is used as is")
 }
 
+func TestRelease_InMemoryMetadataIsFilledFromAccessor(t *testing.T) {
+	rls := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+	rls.Info.Annotations = map[string]string{"owner": "team"}
+	rls.Labels = map[string]string{"team": "one"}
+
+	acc, err := helmrel.NewAccessor(rls)
+	require.NoError(t, err)
+
+	rel := NewReleaseFromAccessor(acc)
+
+	annotations, err := rel.Annotations(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"owner": "team"}, annotations)
+	assert.Equal(t, rls.Labels, rel.body.revision.Labels)
+
+	labels, err := rel.Labels(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, acc.Labels(), labels)
+}
+
 func TestRelease_LatestSelectorReadsGroupsOfOneRevision(t *testing.T) {
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("app", 1)}}
 	rel := NewReleaseFromRevision(Revision{Name: "app", Namespace: testNamespace}, loader)

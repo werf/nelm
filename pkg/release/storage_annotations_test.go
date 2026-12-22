@@ -346,11 +346,7 @@ func TestStoredObject_ReleaseVersionControlsMetadataAnnotations(t *testing.T) {
 			require.NoError(t, err)
 
 			revision = NewRevisionFromAccessor(accessor)
-			if tt.known {
-				assert.Equal(t, tt.annotations, revision.Annotations)
-			} else {
-				assert.Nil(t, revision.Annotations)
-			}
+			assert.Equal(t, rls.Info.Annotations, revision.Annotations)
 		})
 	}
 }

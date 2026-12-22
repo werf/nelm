@@ -162,9 +162,12 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 	switch chartObj := chrt.Charter().(type) {
 	case *helmchart.Chart:
 		releaser = &helmrelease.Release{
+			Labels:           opts.Labels,
+			Namespace:        namespace,
 			Chart:            chartObj,
 			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
 			Version:          revision,
+			Config:           releaseConfig,
 			Name:             name,
 			Manifest:         strings.Join(regularResources, "\n---\n"),
 			Hooks:            v1HookResources,
@@ -173,26 +176,23 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Labels:    opts.Labels,
-			Namespace: namespace,
-			Config:    releaseConfig,
 		}
 	case *v3chart.Chart:
 		releaser = &v2release.Release{
-			Manifest:         strings.Join(regularResources, "\n---\n"),
 			Labels:           opts.Labels,
 			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
-			Version:          revision,
 			Config:           releaseConfig,
+			Hooks:            v2HookResources,
+			Namespace:        namespace,
+			Name:             name,
+			Version:          revision,
 			Info: &v2release.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Hooks:     v2HookResources,
-			Namespace: namespace,
-			Chart:     chartObj,
-			Name:      name,
+			Chart:    chartObj,
+			Manifest: strings.Join(regularResources, "\n---\n"),
 		}
 	default:
 		return nil, fmt.Errorf("unexpected chart type: %T", chrt.Charter())
@@ -234,7 +234,7 @@ func NewReleaseFromRevision(revision Revision, loader RevisionLoader) *Release {
 // takes them from the history metadata when they are there; a release stored by Helm keeps them
 // only in its body, which is read then.
 func (r *Release) Annotations(ctx context.Context) (map[string]string, error) {
-	if r.body.data == nil && r.body.loader != nil && r.body.revision.Annotations != nil {
+	if r.body.data == nil && r.body.revision.Annotations != nil {
 		return maps.Clone(r.body.revision.Annotations), nil
 	}
 
@@ -293,9 +293,9 @@ func (r *Release) Config(ctx context.Context) (map[string]any, error) {
 }
 
 // Labels returns a copy of the storage labels of the revision. A revision that was not read yet
-// takes them from the history metadata, without reading its head.
+// takes them from its metadata, without reading its head.
 func (r *Release) Labels(ctx context.Context) (map[string]string, error) {
-	if r.body.data == nil && r.body.loader != nil {
+	if r.body.data == nil {
 		return maps.Clone(r.body.revision.Labels), nil
 	}
 
