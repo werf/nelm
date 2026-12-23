@@ -213,10 +213,14 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 	return newReleaseFromAccessor(acc), nil
 }
 
-// NewReleaseFromRevision returns a stored revision without reading its body. A revision selected
-// by version zero is the latest one; it is resolved by the first read, and the remaining groups are
-// read from the revision that was selected.
+// NewReleaseFromRevision returns a stored revision without reading its body. The revision is a
+// concrete row of the history metadata: its number and labels are known at once, and the latest
+// revision is selected by the caller before.
 func NewReleaseFromRevision(ctx context.Context, revision Revision, loader RevisionLoader) *Release {
+	if revision.Version <= 0 {
+		panic(fmt.Sprintf("release revision %q of release %q has no version: select a concrete revision", revision.Name, revision.Namespace))
+	}
+
 	return &Release{
 		body: &releaseBody{
 			loader:   loader,
@@ -339,19 +343,10 @@ func (r *Release) Config(ctx context.Context) (map[string]any, error) {
 	return acc.Config(), nil
 }
 
-// Labels returns a copy of the storage labels of the revision. A revision that was not read yet
-// takes them from its metadata, without reading its head.
-func (r *Release) Labels(ctx context.Context) (map[string]string, error) {
-	if r.body.data == nil {
-		return maps.Clone(r.body.revision.Labels), nil
-	}
-
-	acc, err := r.accessor(ctx, LoadRevisionOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("get release labels: %w", err)
-	}
-
-	return maps.Clone(acc.Labels()), nil
+// Labels returns a copy of the storage labels of the revision as they were read with its metadata,
+// without reading the storage: the labels of the snapshot the revision was selected from.
+func (r *Release) Labels(_ context.Context) (map[string]string, error) {
+	return maps.Clone(r.body.revision.Labels), nil
 }
 
 // LoadFull reads the groups of a stored revision that were not read yet, so the whole revision is
@@ -586,13 +581,10 @@ func (r *Release) data(ctx context.Context, opts LoadRevisionOptions, load loadR
 		}
 
 		want, got := body.revision, data.Revision
-		if got.Name != want.Name || got.Namespace != want.Namespace || want.Version != 0 && got.Version != want.Version {
+		if got.Name != want.Name || got.Namespace != want.Namespace || got.Version != want.Version {
 			return nil, fmt.Errorf("%w: loaded revision %d of release %q (namespace: %q) instead of revision %d of release %q (namespace: %q)", ErrReleaseUndecodable, got.Version, got.Name, got.Namespace, want.Version, want.Name, want.Namespace)
 		}
 
-		// The latest revision is selected by version zero, and the remaining groups must be read
-		// from the revision that was selected.
-		body.revision.Version = got.Version
 		body.data = data
 
 		return data, nil
