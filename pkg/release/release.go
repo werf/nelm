@@ -55,9 +55,11 @@ type ReleaseOutdatedReason string
 
 type loadRevisionFunc func(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
 
-// The aliases keep the keyed literals of the Helm releases apart from release.Release: the
-// formatter orders the fields of a keyed literal by the bare name of its type, taking the order
-// from a type declared in the same file, and would order these ones by the fields of Release.
+// The aliases keep the keyed literals of the Helm releases in NewRelease apart from
+// release.Release: wormatter orders the fields of a keyed literal by the bare name of its type
+// and takes the order from a type of that name declared in the same file, so these literals get
+// the order of Release and the rest of their fields in random order. They are needed until
+// wormatter tells qualified type names apart from local ones.
 type helmReleaseV1 = helmrelease.Release
 
 type helmReleaseV2 = v2release.Release
@@ -218,7 +220,7 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 // revision is selected by the caller before.
 func NewReleaseFromRevision(ctx context.Context, revision Revision, loader RevisionLoader) *Release {
 	if revision.Version <= 0 {
-		panic(fmt.Sprintf("release revision %q of release %q has no version: select a concrete revision", revision.Name, revision.Namespace))
+		panic(fmt.Sprintf("revision of release %q in namespace %q has no version: select a concrete revision", revision.Name, revision.Namespace))
 	}
 
 	return &Release{
@@ -344,7 +346,8 @@ func (r *Release) Config(ctx context.Context) (map[string]any, error) {
 }
 
 // Labels returns a copy of the storage labels of the revision as they were read with its metadata,
-// without reading the storage: the labels of the snapshot the revision was selected from.
+// without reading the storage: the labels of the history snapshot the revision was selected from,
+// or those the release was built with. Labels written after the snapshot are seen by the next one.
 func (r *Release) Labels(_ context.Context) (map[string]string, error) {
 	return maps.Clone(r.body.revision.Labels), nil
 }

@@ -49,8 +49,10 @@ func TestRelease_InMemoryChartPatchesOfChartWithoutMetadata(t *testing.T) {
 
 	rls.Chart = nil
 	rel = NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(rls)))
-	_, err = rel.ChartPatches(t.Context())
+
+	patches, err = rel.ChartPatches(t.Context())
 	require.NoError(t, err, "a release without a chart has no patches")
+	assert.Equal(t, spec.Patches{}, patches)
 }
 
 func TestRelease_InMemoryLoadAndResourceSpecsDoNotConvertTheRelease(t *testing.T) {
@@ -147,11 +149,26 @@ func TestRelease_ReadsGroupsOfOneRevision(t *testing.T) {
 }
 
 func TestRelease_RejectsLoadedRevisionOfAnotherIdentity(t *testing.T) {
-	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("other", 1)}}
-	rel := NewReleaseFromRevision(t.Context(), Revision{Name: "app", Namespace: testNamespace, Version: 1}, loader)
+	for name, tc := range map[string]struct{ stored, requested Revision }{
+		"other name": {
+			stored:    Revision{Name: "other", Namespace: testNamespace, Version: 1},
+			requested: Revision{Name: "app", Namespace: testNamespace, Version: 1},
+		},
+		"other version": {
+			stored:    Revision{Name: "app", Namespace: testNamespace, Version: 2},
+			requested: Revision{Name: "app", Namespace: testNamespace, Version: 1},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := testFakeRevisionData(tc.stored.Name, tc.stored.Version)
+			data.Revision = tc.stored
+			loader := &fakeRevisionLoader{data: map[int]*RevisionData{tc.requested.Version: data}}
+			rel := NewReleaseFromRevision(t.Context(), tc.requested, loader)
 
-	_, err := rel.ResourceSpecs(t.Context())
-	require.ErrorIs(t, err, ErrReleaseUndecodable)
+			_, err := rel.ResourceSpecs(t.Context())
+			require.ErrorIs(t, err, ErrReleaseUndecodable)
+		})
+	}
 }
 
 func TestRelease_RejectsReleaseWithoutStatus(t *testing.T) {

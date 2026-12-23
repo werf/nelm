@@ -981,7 +981,22 @@ func encryptSecretValuesTypesFile(t *testing.T, outputPath string) {
 }
 
 // getTestRelease reads a stored revision whole through the public release codec.
+// getTestRelease reads a stored revision whole through the public release codec; version 0 is the
+// latest revision.
 func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namespace, name string, version int) (helmrelease.Accessor, error) {
+	if version == 0 {
+		revisions, err := storage.Revisions(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("read release revisions: %w", err)
+		}
+
+		if len(revisions) == 0 {
+			return nil, fmt.Errorf("release %q has no revisions", name)
+		}
+
+		version = revisions[len(revisions)-1].Version
+	}
+
 	rel := release.NewReleaseFromRevision(ctx, release.Revision{Name: name, Namespace: namespace, Version: version}, storage)
 	if err := rel.LoadFull(ctx); err != nil {
 		return nil, fmt.Errorf("load release: %w", err)

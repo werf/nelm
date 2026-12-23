@@ -323,12 +323,7 @@ type fakeRevisionLoader struct {
 func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
 	l.loads = append(l.loads, opts)
 
-	version := revision.Version
-	if version == 0 {
-		version = len(l.data)
-	}
-
-	data, found := l.data[version]
+	data, found := l.data[revision.Version]
 	if !found {
 		return nil, ErrReleaseNotFound
 	}
