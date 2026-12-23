@@ -1,0 +1,4 @@
+{
+  "symptom": "Chart.yaml file is missing",
+  "topics": ["Helm lint", "helm package", ".helmignore", "Nelm chart lint"]
+}

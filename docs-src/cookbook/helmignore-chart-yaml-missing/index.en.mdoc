@@ -1,0 +1,63 @@
+# Helm says “Chart.yaml file is missing” for a chart that has one
+
+`helm lint` reports `[ERROR] templates/: Chart.yaml file is missing`. You can see `Chart.yaml` in the chart root and `helm template` and `helm package` fail too. Before moving or recreating the file, check `.helmignore` in that directory.
+
+## Check for a Git-style exception
+
+These rules look like a way to exclude Markdown files except `README.md`:
+
+```text
+*.md
+!README.md
+```
+
+In Helm 4.3.3, the first rule excludes `README.md` along with other Markdown files. The second excludes paths that **don't** match `README.md`, including `Chart.yaml`. Even `!README.md` by itself excludes `Chart.yaml`. Helm doesn't load the file just because it's on disk. See [the matching rules](https://github.com/helm/helm/blob/v4.3.3/pkg/ignore/rules.go#L102-L129) and [Helm issue #31939](https://github.com/helm/helm/issues/31939).
+
+**Replace both rules with explicit exclusions.** For example, to keep the root README and exclude notes directly under `docs`, use `docs/*.md`. Check the rest of the rules for patterns that match required files or their parent directories. If you have an archive, inspect its contents: editing `.helmignore` in the source directory won't repair a package you already built.
+
+Make a local copy before experimenting. Don't publish the result until you've checked the archive for files that must stay private. A successful lint alone doesn't tell you what else went into the package.
+
+Nelm can report the same problem as `chart.metadata.apiVersion is required`. In this case, changing the ignore rules fixes it without editing the `apiVersion` field.
+
+{% details title="Try it locally: reproduce the error and inspect the fixed archive" %}
+
+Use a new empty directory, a POSIX shell, Helm 4 and `tar` with gzip support. The Nelm lint checks are optional. No cluster is needed. The commands below overwrite the example's `.helmignore`.
+
+{% chart src="./examples/demo" /%}
+
+Check that the chart loads and renders a ConfigMap with `greeting: "hello"`:
+
+{% example src="./examples/helm-lint.sh" /%}
+
+{% example src="./examples/helm-template.sh" /%}
+
+Add the two rules. Run the following checks separately because each is expected to fail:
+
+{% example src="./examples/broken-ignore.sh" /%}
+
+{% example src="./examples/helm-lint.sh" /%}
+
+{% example src="./examples/helm-template.sh" /%}
+
+Helm reports that `Chart.yaml` is missing. Nelm reports the missing API version:
+
+{% example src="./examples/nelm-lint.sh" /%}
+
+Replace both patterns with one explicit exclusion and repeat the checks. The ConfigMap should render exactly as before.
+
+{% example src="./examples/explicit-ignore.sh" /%}
+
+{% example src="./examples/helm-lint.sh" /%}
+
+{% example src="./examples/helm-template.sh" /%}
+
+{% example src="./examples/nelm-lint.sh" /%}
+
+Build and inspect the archive:
+
+{% example src="./examples/helm-package.sh" /%}
+
+{% example src="./examples/archive-contents.sh" /%}
+
+Expect `demo/Chart.yaml`, `demo/values.yaml`, `demo/templates/configmap.yaml`, `demo/.helmignore` and `demo/README.md`. `demo/docs/notes.md` should be absent.
+{% /details %}

@@ -1,0 +1,4 @@
+{
+  "symptom": "helm uninstall --cascade orphan deleted resources I expected to keep",
+  "topics": ["Helm uninstall", "Kubernetes ownerReferences", "resource policies", "Nelm delete propagation"]
+}

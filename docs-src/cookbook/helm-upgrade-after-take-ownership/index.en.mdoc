@@ -1,0 +1,133 @@
+# Helm upgrade deletes a resource after --take-ownership
+
+You moved a ConfigMap from release `first` to `second` with `--take-ownership`. Its live annotations now say `second`. Then you upgraded `first` to stop rendering the ConfigMap. The upgrade succeeded and both releases still show `deployed`, but the ConfigMap is gone.
+
+**Adoption changes the live object, not the manifest stored for `first`.** In Helm 4.3.3, the [upgrade deletion loop](https://github.com/helm/helm/blob/v4.3.3/pkg/kube/client.go#L657-L685) compares the old and new manifests. For an object dropped from the chart, it checks the live `helm.sh/resource-policy: keep` annotation but not the new release name. This is [Helm issue #32218](https://github.com/helm/helm/issues/32218). [Uninstall checks ownership separately](https://github.com/helm/helm/blob/v4.3.3/pkg/action/uninstall.go#L356-L402), so a successful uninstall test does not tell you what upgrade will do.
+
+## Check the handover
+
+Compare the previous manifest of `first` with the one that dropped the resource. Check the kind, namespace and name against the manifest of `second`. Keep manifest output private: it can include Secrets. Check the live object too. The release list alone cannot tell you whether it survived.
+
+If the object is already missing, `keep` cannot bring it back. Stop further changes and determine what needs restoring from the intended chart, a backup or another source of truth. A recreated object has a different Kubernetes UID, even if its name is the same.
+
+{% warning %}
+Coordinate both releases before adopting anything. Pause competing deployments and reconcilers, and review **all** objects the receiving chart would adopt. Ownership overrides can take objects from unrelated releases. Rehearse on a disposable cluster first. Don't roll either release back across the handover without checking what the old revision would manage.
+{% /warning %}
+## Keep the object during a Helm upgrade
+
+1. Have `second` render the object with `helm.sh/resource-policy: keep` in `metadata.annotations` when it adopts it. If `second` has already adopted the object, add the annotation with an upgrade of `second` **before** upgrading `first`.
+2. Verify the live release name and namespace, the `keep` annotation, the intended contents and the original UID. Stop if anything differs.
+3. Upgrade `first` so it no longer renders the object. Confirm the new revision omitted it and the same live object still belongs to `second`.
+4. If `second` should delete the object on normal removal, take `keep` out of its chart and upgrade `second`. Verify the live annotation is gone. Leaving `keep` in place can leave resources behind when the new owner is removed.
+
+**With Nelm**, the old release checks live ownership before deleting a removed resource. In the same ConfigMap test, `nelm release install` preserved the object after `second` adopted it with `--force-adoption`, without `keep`. Like `--take-ownership`, `--force-adoption` applies to the whole deployment. Use it only for the reviewed transfer. These are separate client workflows, not instructions for switching clients mid-transfer.
+
+{% details title="Try it: compare unprotected Helm, temporary keep and Nelm" %}
+## Create the fixture
+
+Use an empty directory, a POSIX shell, `kubectl` and a **disposable cluster**. Set `CONTEXT` to its exact kubeconfig context name, for example `CONTEXT=kind-lab` for a disposable kind cluster named `lab`. Use Helm 4.3.3 for the Helm cases and Nelm 2 for the Nelm case. Each case needs a fresh namespace. Discard the cluster when you finish, even if you only run one case. Run the blocks one at a time and stop on any unexpected result.
+
+The chart creates `shared` when `own=true` and a marker for each release. The `owner` data field is only a way to see which chart last wrote the contents.
+
+{% chart src="./examples/transfer" /%}
+
+## A. Reproduce the deletion
+
+Set `NS=transfer-unprotected` in this shell. Stop if namespace creation fails.
+
+{% example src="./examples/namespace.sh" /%}
+
+{% example src="./examples/helm-install.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+Note the UID before the first colon. The remaining fields are the release name, release namespace, data value and resource policy. Expect `UID:first:transfer-unprotected:first:` with an empty last field.
+
+{% example src="./examples/helm-adopt.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+The UID should match and both `first` fields should now say `second`. Remove `shared` from the old chart:
+
+{% example src="./examples/helm-drop.sh" /%}
+
+{% example src="./examples/list.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+Both releases are listed, but the last command should report `NotFound` for `shared`. If the object survives, your setup did not reproduce the deletion.
+
+## B. Repeat with temporary protection
+
+Set `NS=transfer-protected`. Start from a new copy, not the missing object from case A.
+
+{% example src="./examples/namespace.sh" /%}
+
+{% example src="./examples/helm-install.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+Choose **one** of the following two paths. For a new transfer, have `second` add the annotation as part of adoption:
+
+{% example src="./examples/helm-protect.sh" /%}
+
+Alternatively, to simulate an object already adopted without protection, run these two commands **instead** of the preceding install:
+
+{% example src="./examples/helm-adopt.sh" /%}
+
+{% example src="./examples/helm-add-keep.sh" /%}
+
+For either path, check the object:
+
+{% example src="./examples/inspect.sh" /%}
+
+Expect the same UID followed by `:second:transfer-protected:second:keep`. Only then proceed:
+
+{% example src="./examples/helm-drop.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+The full line should be unchanged. Restore ordinary cleanup by removing the policy through `second`:
+
+{% example src="./examples/helm-unprotect.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+Only `keep` should disappear. To prove `second` can now remove the lab object, uninstall it:
+
+{% example src="./examples/helm-remove.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+This time `NotFound` for `shared` is expected because you removed its current owner.
+
+## C. Repeat with Nelm, without keep
+
+Set `NS=transfer-nelm`. Use Nelm for both releases in this namespace.
+
+{% example src="./examples/namespace.sh" /%}
+
+{% example src="./examples/nelm-install.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+{% example src="./examples/nelm-adopt.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+Expect the original UID followed by `:second:transfer-nelm:second:`. Now drop `shared` from `first`:
+
+{% example src="./examples/nelm-drop.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+The line should be unchanged. Remove the object through its new owner:
+
+{% example src="./examples/nelm-remove.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+Expect `NotFound` for `shared` after uninstalling `second`.
+
+Discard the disposable cluster and working directory when done. These cases cover ordinary ConfigMaps in one namespace, not persistent data, hooks, rollbacks or controller-managed releases.
+{% /details %}

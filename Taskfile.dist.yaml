@@ -272,11 +272,15 @@ tasks:
       - npm run check
 
   cookbook:test:
-    desc: "Run a cookbook scenario on a disposable kind cluster. Required: problem."
+    desc: "Run a cookbook scenario. Required: problem."
     requires:
       vars:
         - name: problem
-          enum: [helm-release-size-limit]
+          enum:
+            - helm-release-size-limit
+            - helm-uninstall-cascade-orphan
+            - helm-upgrade-after-take-ownership
+            - helmignore-chart-yaml-missing
     cmds:
       - task: cookbook:check
       - task: build
