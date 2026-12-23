@@ -62,6 +62,7 @@ type loadRevisionFunc func(ctx context.Context, revision Revision, opts LoadRevi
 // wormatter tells qualified type names apart from local ones.
 type helmReleaseV1 = helmrelease.Release
 
+// helmReleaseV2 is the same alias for the API version 2 releases.
 type helmReleaseV2 = v2release.Release
 
 type RevisionLoader interface {

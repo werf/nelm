@@ -980,7 +980,6 @@ func encryptSecretValuesTypesFile(t *testing.T, outputPath string) {
 	}))
 }
 
-// getTestRelease reads a stored revision whole through the public release codec.
 // getTestRelease reads a stored revision whole through the public release codec; version 0 is the
 // latest revision.
 func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namespace, name string, version int) (helmrelease.Accessor, error) {

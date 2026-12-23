@@ -161,7 +161,6 @@ func TestRelease_RejectsLoadedRevisionOfAnotherIdentity(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			data := testFakeRevisionData(tc.stored.Name, tc.stored.Version)
-			data.Revision = tc.stored
 			loader := &fakeRevisionLoader{data: map[int]*RevisionData{tc.requested.Version: data}}
 			rel := NewReleaseFromRevision(t.Context(), tc.requested, loader)
 
