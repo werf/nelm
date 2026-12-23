@@ -1,2 +1,2 @@
-kubectl --context "${CONTEXT:?}" -n "${NS:?}" get configmaps -o name
-kubectl --context "$CONTEXT" -n "$NS" get secrets -l name=example -L version,status,werf.io/release-role,werf.io/release-group
+kubectl --context "$CONTEXT" -n "$NS" get secrets -l name=example \
+  -o custom-columns=NAME:.metadata.name,STATUS:.metadata.labels.status

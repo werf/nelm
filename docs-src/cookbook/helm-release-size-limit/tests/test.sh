@@ -98,13 +98,15 @@ assert_payloads_absent 1 2
 revision=$(k get secrets -l name=example,version=2 -o name)
 [ -z "$revision" ] || fail "the failed Helm upgrade left a revision 2"
 live_payloads_match_render 0
-example inspect >"$TMP/inspect.out"
+example configmaps
+example inspect | tee "$TMP/inspect.out"
 awk 'length > 400 { exit 1 }' "$TMP/inspect.out" || fail "inspect.sh printed more than metadata"
 echo "inspect.sh printed metadata only"
 example multipart
 assert_head 2 deployed multipart-head
 assert_parts 2
 live_payloads_match_render 0 1 2
+example configmaps
 example inspect
 in_lab nelm release history -r example -n "$NS" --kube-context "$CONTEXT" --release-storage secret
 helm_lab history example | grep -F 'Manage it with Nelm.'
@@ -114,6 +116,7 @@ assert_head 3
 live_payloads_match_render 0
 assert_payloads_absent 1 2
 assert_parts 2
+example configmaps
 example inspect
 helm_lab history example
 example cleanup

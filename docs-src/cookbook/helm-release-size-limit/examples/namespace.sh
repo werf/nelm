@@ -1,1 +1,1 @@
-kubectl --context "${CONTEXT:?choose a disposable context}" create namespace "${NS:?choose a new namespace}"
+kubectl --context "$CONTEXT" create namespace "$NS"
