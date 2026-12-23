@@ -55,6 +55,13 @@ type ReleaseOutdatedReason string
 
 type loadRevisionFunc func(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
 
+// The aliases keep the keyed literals of the Helm releases apart from release.Release: the
+// formatter orders keyed literals by the bare name of their type and sorts these ones at random
+// when a type called Release is declared in the same run.
+type helmRelease = helmrelease.Release
+
+type v2Release = v2release.Release
+
 type RevisionLoader interface {
 	LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
 }
@@ -161,7 +168,7 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 	var releaser helmrel.Releaser
 	switch chartObj := chrt.Charter().(type) {
 	case *helmchart.Chart:
-		releaser = &helmrelease.Release{
+		releaser = &helmRelease{
 			Namespace: namespace,
 			Manifest:  strings.Join(regularResources, "\n---\n"),
 			Config:    releaseConfig,
@@ -178,7 +185,7 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 			Chart:            chartObj,
 		}
 	case *v3chart.Chart:
-		releaser = &v2release.Release{
+		releaser = &v2Release{
 			Version:          revision,
 			Namespace:        namespace,
 			Config:           releaseConfig,
