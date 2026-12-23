@@ -616,6 +616,8 @@ Moving a resource between releases? See [why Helm upgrade can delete it after `-
 
 Set the deletion propagation policy for the resource. `Foreground` means delete the resource after deleting all of its dependents, `Background` means delete the resource immediately, and delete all of its dependents in the background, and `Orphan` means delete the resource, but leave all of its dependents untouched.
 
+See [why `--cascade orphan` still deletes chart resources](cookbook/helm-uninstall-cascade-orphan/README.md) for a comparison of propagation and resource policies in Helm and Nelm.
+
 Example:
 ```yaml
 werf.io/delete-propagation: Background

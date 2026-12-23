@@ -1,0 +1,75 @@
+# Why helm uninstall --cascade orphan still deletes chart resources
+
+`helm uninstall --cascade orphan` still asks Kubernetes to delete objects managed by the release. **`orphan` tells Kubernetes what to do with their dependents. It does not tell Helm to keep the objects in the release.**
+
+For example, if a chart creates a ConfigMap and another process creates a second ConfigMap with an `ownerReferences` entry pointing to the first, the first is deleted. The second survives without that owner reference. If both were ordinary resources in the chart, Helm could request deletion of both directly. This distinction also applies to Nelm's `--delete-propagation Orphan`.
+
+## Choose what needs to survive
+
+| Goal | What to check before uninstalling |
+| --- | --- |
+| Keep a dependent that is not itself a release resource | Inspect its Kubernetes `metadata.ownerReferences`. `orphan` stops garbage collection through the owner being deleted. A matching label, a Helm annotation or a reference in application configuration isn't an owner reference. |
+| Keep a specific chart resource | Add `helm.sh/resource-policy: keep` under that resource's `metadata.annotations` in the chart. Deploy the change and verify that it appears in the stored release manifest before uninstalling. |
+| Keep everything while changing who manages it | Stop before uninstall. Inventory the release, check the intended new owner and plan the handover. `--cascade orphan` is not a release transfer. |
+
+**A live annotation alone is not enough for Helm uninstall.** Helm 4.3.3 [reads the stored manifest](https://github.com/helm/helm/blob/v4.3.3/pkg/action/uninstall.go#L323-L338) to [filter out resources with `keep`](https://github.com/helm/helm/blob/v4.3.3/pkg/action/resource_policy.go#L26-L44). Inspect it with `helm get manifest` for the intended release and namespace. Keep the output private because it can contain Secrets. In the ConfigMap test below, **Nelm also honored a live-only `keep`**. For a repeatable deployment, put the policy in the chart rather than relying on a manual edit.
+
+{% warning %}
+A retained object still needs an owner and a cleanup plan. `keep` does not protect it from namespace deletion, other controllers or direct deletion. It cannot restore an object that is already gone. Verify backups separately before changing anything that holds data.
+{% /warning %}
+See [Kubernetes garbage collection](https://kubernetes.io/docs/concepts/architecture/garbage-collection/) and the [Helm maintainer's explanation](https://github.com/helm/helm/issues/13279#issuecomment-7844954923).
+
+{% details title="Try it: compare orphan propagation with two ways of setting keep" %}
+
+Use a new empty directory, a POSIX shell, `kubectl` and a **disposable cluster**. Set `CONTEXT` to its exact kubeconfig context name. Run each case in a fresh namespace and stop on any unexpected result. Discard the cluster after testing, even if you only run one case.
+
+The chart creates three ConfigMaps: `parent` has no policy, `kept` has a policy in the chart, and `patched` will get the same policy only on the cluster. A fourth ConfigMap, `child`, is created outside the chart.
+
+{% chart src="./examples/orphan" /%}
+
+## A. Helm
+
+Set `NS=example-helm-orphan` in the same shell. Stop if namespace creation fails.
+
+{% example src="./examples/namespace.sh" /%}
+
+{% example src="./examples/helm-install.sh" /%}
+
+Create the dependent using the actual UID of `parent`, then annotate `patched` and inspect all four objects:
+
+{% example src="./examples/child.sh" /%}
+
+{% example src="./examples/annotate.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+Note the UIDs. The owner of `child` should be `parent`. Both `kept` and `patched` should show `keep`. If not, stop.
+
+{% example src="./examples/helm-uninstall.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+Once deletion finishes, only `child` and `kept` should remain with their original UIDs. `child` should have no owner. Helm removed `patched` despite its live annotation.
+
+## B. Nelm
+
+Set `NS=example-nelm-orphan`. Use Nelm for both operations in this fresh namespace.
+
+{% example src="./examples/namespace.sh" /%}
+
+{% example src="./examples/nelm-install.sh" /%}
+
+{% example src="./examples/child.sh" /%}
+
+{% example src="./examples/annotate.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+Check for the same initial conditions as in case A. Note the UIDs in this namespace before uninstalling.
+
+{% example src="./examples/nelm-uninstall.sh" /%}
+
+{% example src="./examples/inspect.sh" /%}
+
+Only `parent` should disappear. `child`, `kept` and `patched` retain their UIDs, and `child` loses its owner reference. This comparison covers ordinary namespaced ConfigMaps, not hooks, persistent volumes or deletion by another controller.
+{% /details %}

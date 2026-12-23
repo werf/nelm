@@ -1,33 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO=$(git rev-parse --show-toplevel)
-readonly PAGE=$REPO/cookbook/helm-release-size-limit/README.md
-readonly EXAMPLES=$REPO/docs-src/cookbook/helm-release-size-limit/examples
-TMP=$(mktemp -d)
-CLUSTER=nelm-size-$(basename "$TMP" | tr -dc '[:alnum:]' | tr '[:upper:]' '[:lower:]')
-readonly CLUSTER CONTEXT=kind-$CLUSTER TMP WORK=$TMP/work KUBECONFIG=$TMP/kubeconfig
-NS=
-created=
-
-mkdir -p "$TMP/home" "$WORK"
-
-cleanup() {
-  [ -z "$created" ] || kind delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG"
-  rm -rf "$TMP"
-}
-trap cleanup EXIT
-
-fail() { echo "FAIL: $*" >&2; exit 1; }
-step() { echo; echo "=== $* ==="; }
-
-in_lab() {
-  env -i PATH="$PATH" HOME="$TMP/home" KUBECONFIG="$KUBECONFIG" CONTEXT="$CONTEXT" NS="$NS" "$@"
-}
-
-k() { in_lab kubectl --context "$CONTEXT" -n "$NS" "$@"; }
-helm_lab() { in_lab env HELM_DRIVER=secret helm --kube-context "$CONTEXT" -n "$NS" "$@"; }
-example() { in_lab sh -e "$EXAMPLES/$1.sh"; }
+source scripts/docgen/kind-lab.sh helm-release-size-limit demo
 
 must_fail() {
   local what=$1
@@ -109,36 +83,6 @@ assert_release_gone() {
 }
 
 new_namespace() { NS=$1; example namespace; }
-
-for tool in kind docker kubectl helm nelm node; do
-  command -v "$tool" >/dev/null || fail "$tool is not on PATH"
-done
-
-step "Versions"
-kind version
-helm_version=$(helm version --short)
-[[ "$helm_version" = v4.* ]] || fail "the cookbook test requires Helm 4"
-echo "$helm_version"
-nelm version
-docker version --format 'docker {{.Server.Version}}'
-
-step "Disposable cluster $CLUSTER"
-image=()
-[ -n "${KIND_NODE_IMAGE:-}" ] && image=(--image "$KIND_NODE_IMAGE")
-kind create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" --wait 120s "${image[@]}"
-created=1
-echo "node image: ${KIND_NODE_IMAGE:-kind default}"
-
-step "Published setup block"
-# Prints the body of the first sh code block of the published page.
-awk '/^```sh$/ && !started { started = 1; next } started && /^```$/ { exit } started' "$PAGE" >"$TMP/setup.sh"
-[ -s "$TMP/setup.sh" ] || fail "$PAGE has no sh code block"
-(cd "$WORK" && in_lab sh "$TMP/setup.sh")
-for file in Chart.yaml templates/pieces.yaml; do
-  cmp "$WORK/demo/$file" "$EXAMPLES/demo/$file" || fail "the setup block creates demo/$file that differs from examples/demo"
-done
-echo "setup block created a chart byte-identical to examples/demo"
-cd "$WORK"
 
 step "Tutorial: render, small Helm release, failed large upgrade, Nelm, rollback, cleanup"
 new_namespace release-size

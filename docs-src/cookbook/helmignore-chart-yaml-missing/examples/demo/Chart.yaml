@@ -1,0 +1,4 @@
+apiVersion: v2
+name: demo
+version: 0.1.0
+description: A chart whose documentation lives next to the templates
