@@ -278,7 +278,7 @@ func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, h
 }
 
 // updateRevisionHeadState sets deployment times to deployedAt unless it is zero.
-func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *historyEntry, rel *LazyRelease, deployedAt time.Time, metadata *historyMetadata) error {
+func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *historyEntry, rel *Release, deployedAt time.Time, metadata *historyMetadata) error {
 	if entry.revision.Deleting {
 		return deletingRevisionError(entry.revision)
 	}
@@ -298,7 +298,7 @@ func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *his
 	}
 
 	// The history lock is held, so the body is read through the snapshot directly.
-	full, err := rel.release(ctx, func(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+	full, err := rel.fullAccessor(ctx, func(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
 		return s.loadRevision(ctx, revision, metadata, opts)
 	})
 	if err != nil {

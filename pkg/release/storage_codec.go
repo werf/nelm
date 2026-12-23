@@ -288,9 +288,16 @@ func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
 		annotations = maps.Clone(obj.Annotations)
 	}
 
+	// The multipart markers locate the parts of a revision and are not labels of the release.
+	labels := maps.Clone(obj.Labels)
+	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartPlaceholderLabel} {
+		delete(labels, key)
+	}
+
 	return Revision{
 		Annotations: annotations,
 		Deleting:    obj.deleting,
+		Labels:      labels,
 		Name:        name,
 		Namespace:   obj.Namespace,
 		Status:      obj.Labels[storageLabelStatus],

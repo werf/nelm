@@ -34,8 +34,8 @@ type ReleaseType string
 // Data class, which stores all info to make a decision on what to do with the release revision
 // in the plan.
 type ReleaseInfo struct {
-	Revision release.Revision     `json:"revision"`
-	Release  *release.LazyRelease `json:"release"`
+	Revision release.Revision `json:"revision"`
+	Release  *release.Release `json:"release"`
 
 	Must                   ReleaseType `json:"must"`
 	MustFailOnFailedDeploy bool        `json:"mustFailOnFailedDeploy"`
@@ -45,7 +45,7 @@ type ReleaseInfo struct {
 // do with each release revision. Compute here as much as you can: Release shouldn't be used for
 // decision making (its just a JSON representation of a Helm release) and BuildPlan is complex
 // enough already.
-func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevReleases []*release.LazyRelease, newRel *release.LazyRelease) ([]*ReleaseInfo, error) {
+func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevReleases []*release.Release, newRel *release.Release) ([]*ReleaseInfo, error) {
 	var infos []*ReleaseInfo
 	switch deployType {
 	case common.DeployTypeInitial, common.DeployTypeInstall:
@@ -96,7 +96,7 @@ func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevRe
 
 // BuildUninstallReleaseInfos requires the release only for the last revision, whose status
 // is updated during uninstall. Older revisions are deleted by name and version.
-func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Revision, lastRel *release.LazyRelease) ([]*ReleaseInfo, error) {
+func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Revision, lastRel *release.Release) ([]*ReleaseInfo, error) {
 	if len(revisions) == 0 {
 		return nil, nil
 	}

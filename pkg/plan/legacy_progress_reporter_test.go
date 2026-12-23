@@ -15,10 +15,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/legacy/progrep"
-	"github.com/werf/nelm/v2/pkg/release"
+	"github.com/werf/nelm/v2/pkg/test"
 )
 
 func TestBuildResolvedNamespaces(t *testing.T) {
@@ -752,12 +751,12 @@ func TestStartPlan_OperationNamespaceResolution(t *testing.T) {
 }
 
 func TestStartPlan_OperationTypesAndCategories(t *testing.T) {
-	rel := release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+	rel := test.NewRelease(t.Context(), t, &helmrelease.Release{
 		Name:      "rel",
 		Namespace: "default",
 		Version:   1,
 		Info:      &helmrelease.Info{},
-	})))
+	})
 
 	tests := []struct {
 		name         string
@@ -906,12 +905,12 @@ func TestStartPlan_RealPlansFormSingleChainedGraph(t *testing.T) {
 	infos := []*InstallableResourceInfo{preInstall, install, untouched}
 
 	relInfos := []*ReleaseInfo{{
-		Release: release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+		Release: test.NewRelease(t.Context(), t, &helmrelease.Release{
 			Name:      "rel",
 			Namespace: "default",
 			Version:   1,
 			Info:      &helmrelease.Info{},
-		}))),
+		}),
 		Must:                   ReleaseTypeInstall,
 		MustFailOnFailedDeploy: true,
 	}}
@@ -957,7 +956,7 @@ func TestStartPlan_RealPlansFormSingleChainedGraph(t *testing.T) {
 	reportOperationStatus(lo.Must(installPlan.Operation(mainTrackID)), OperationStatusFailed, reporter)
 	drainChannel(ch)
 
-	failurePlan, err := BuildFailurePlan(installPlan, infos, relInfos, BuildFailurePlanOptions{})
+	failurePlan, err := BuildFailurePlan(t.Context(), installPlan, infos, relInfos, BuildFailurePlanOptions{})
 	require.NoError(t, err)
 	require.NotEmpty(t, failurePlan.Operations())
 

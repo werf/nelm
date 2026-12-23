@@ -323,12 +323,7 @@ type fakeRevisionLoader struct {
 func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
 	l.loads = append(l.loads, opts)
 
-	version := revision.Version
-	if version == 0 {
-		version = len(l.data)
-	}
-
-	data, found := l.data[version]
+	data, found := l.data[revision.Version]
 	if !found {
 		return nil, ErrReleaseNotFound
 	}
@@ -644,6 +639,29 @@ func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, v
 	return testRevisionAccessor(data)
 }
 
+func historyTestRelease(ctx context.Context, history *History, version int) (helmrel.Accessor, error) {
+	revisions, err := history.Revisions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get test revisions: %w", err)
+	}
+
+	if version == 0 && len(revisions) > 0 {
+		version = revisions[len(revisions)-1].Version
+	}
+
+	revision, found := lo.Find(revisions, func(r Revision) bool { return r.Version == version })
+	if !found {
+		return nil, ErrReleaseNotFound
+	}
+
+	rel, err := testFullRelease(ctx, NewReleaseFromRevision(ctx, revision, history))
+	if err != nil {
+		return nil, fmt.Errorf("load test revision %d: %w", version, err)
+	}
+
+	return rel, nil
+}
+
 func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, bool, error) {
 	last, found, err := loadLastTestRevision(ctx, history, LoadRevisionOptions{Resources: true, Archive: true})
 	if err != nil {
@@ -654,7 +672,7 @@ func lastTestRelease(ctx context.Context, history *History) (helmrel.Accessor, b
 		return nil, false, nil
 	}
 
-	rel, err := last.Release(ctx)
+	rel, err := testFullRelease(ctx, last)
 	if err != nil {
 		return nil, false, fmt.Errorf("assemble latest test release: %w", err)
 	}
@@ -935,29 +953,6 @@ func historyRevisions(t *testing.T, history *History) []Revision {
 	return revisions
 }
 
-func historyTestRelease(ctx context.Context, history *History, version int) (helmrel.Accessor, error) {
-	revisions, err := history.Revisions(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("get test revisions: %w", err)
-	}
-
-	if version == 0 && len(revisions) > 0 {
-		version = revisions[len(revisions)-1].Version
-	}
-
-	revision, found := lo.Find(revisions, func(r Revision) bool { return r.Version == version })
-	if !found {
-		return nil, ErrReleaseNotFound
-	}
-
-	rel, err := NewLazyReleaseFromRevision(revision, history).Release(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("load test revision %d: %w", version, err)
-	}
-
-	return rel, nil
-}
-
 func listTestKubeSecrets(t *testing.T, s *testKubeStorage, namespace string) []corev1.Secret {
 	t.Helper()
 
@@ -986,7 +981,7 @@ func listTestMultipartMetadata(t *testing.T, s *testKubeStorage, name string) []
 	return objects
 }
 
-func loadLastTestRevision(ctx context.Context, history *History, opts LoadRevisionOptions) (*LazyRelease, bool, error) {
+func loadLastTestRevision(ctx context.Context, history *History, opts LoadRevisionOptions) (*Release, bool, error) {
 	revisions, err := history.Revisions(ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("get test revisions: %w", err)
@@ -997,8 +992,8 @@ func loadLastTestRevision(ctx context.Context, history *History, opts LoadRevisi
 		return nil, false, nil
 	}
 
-	rel := NewLazyReleaseFromRevision(revision, history)
-	if _, err := rel.Data(ctx, opts); err != nil {
+	rel := NewReleaseFromRevision(ctx, revision, history)
+	if _, err := rel.data(ctx, opts, rel.loadRevision); err != nil {
 		return nil, false, fmt.Errorf("load latest test revision: %w", err)
 	}
 
@@ -1318,6 +1313,17 @@ func summaryVersions(t *testing.T, summaries []RevisionSummary) []int {
 	return versions
 }
 
+// testFullRelease returns the whole release of rel with the status of the value, reading the
+// groups that were not read yet.
+func testFullRelease(ctx context.Context, rel *Release) (helmrel.Accessor, error) {
+	acc, err := rel.fullAccessor(ctx, rel.loadRevision)
+	if err != nil {
+		return nil, fmt.Errorf("assemble test release %q revision %d: %w", rel.Name(), rel.Version(), err)
+	}
+
+	return acc, nil
+}
+
 func testGetNames(actions []k8stesting.Action) []string {
 	var names []string
 	for _, action := range actions {
@@ -1411,7 +1417,7 @@ func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage *Release
 	history, err := BuildHistory(ctx, rel.Name(), storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
-	return history.UpdateReleaseState(ctx, NewLazyRelease(rel), UpdateReleaseStateOptions{KeepDeployedTimestamps: true})
+	return history.UpdateReleaseState(ctx, NewReleaseFromAccessor(rel), UpdateReleaseStateOptions{KeepDeployedTimestamps: true})
 }
 
 func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state revisionState) error {
@@ -1420,7 +1426,7 @@ func updateTestRevisionState(ctx context.Context, t *testing.T, storage *Release
 	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
-	rel := NewLazyReleaseFromRevision(revision, history).WithStatus(state.Status)
+	rel := NewReleaseFromRevision(t.Context(), revision, history).WithStatus(ctx, state.Status)
 	if err := history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}); err != nil {
 		return fmt.Errorf("update test revision: %w", err)
 	}

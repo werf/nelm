@@ -34,7 +34,7 @@ func TestHistoryStatusUpdateChangesOnlyTargetStatus(t *testing.T) {
 				s.client.ClearActions()
 				s.metadataClient.ClearActions()
 
-				target := NewLazyReleaseFromRevision(revision, h).WithStatus(helmreleasecommon.StatusSuperseded)
+				target := NewReleaseFromRevision(t.Context(), revision, h).WithStatus(ctx, helmreleasecommon.StatusSuperseded)
 				require.NoError(t, h.UpdateReleaseState(ctx, target, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 
 				assert.Equal(t, []string{head.Key}, testGetNames(s.client.Actions()), "one read of the head and none of the parts")
@@ -82,7 +82,7 @@ func TestHistoryStatusUpdateDeployedTimestamps(t *testing.T) {
 					target.SetStatus(helmreleasecommon.StatusSuperseded)
 
 					started := time.Now()
-					err = h.UpdateReleaseState(ctx, NewLazyRelease(target), UpdateReleaseStateOptions{KeepDeployedTimestamps: keep})
+					err = h.UpdateReleaseState(ctx, NewReleaseFromAccessor(target), UpdateReleaseStateOptions{KeepDeployedTimestamps: keep})
 					finished := time.Now()
 
 					require.NoError(t, err)
@@ -114,7 +114,7 @@ func TestOrdinaryHistoryStatusUpdateTakesStatusFromAccessor(t *testing.T) {
 			full := multipartTestAccessor(t, rel)
 			h, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 			require.NoError(t, err)
-			require.NoError(t, h.CreateRelease(ctx, NewLazyRelease(full)))
+			require.NoError(t, h.CreateRelease(ctx, NewReleaseFromAccessor(full)))
 			require.Nil(t, h.snapshot.entry(rel.Version).helmHead.Body)
 
 			head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
@@ -129,7 +129,7 @@ func TestOrdinaryHistoryStatusUpdateTakesStatusFromAccessor(t *testing.T) {
 
 			started := time.Now()
 
-			require.NoError(t, h.UpdateReleaseState(ctx, NewLazyRelease(target), UpdateReleaseStateOptions{}))
+			require.NoError(t, h.UpdateReleaseState(ctx, NewReleaseFromAccessor(target), UpdateReleaseStateOptions{}))
 
 			finished := time.Now()
 
@@ -149,7 +149,7 @@ func TestOrdinaryHistoryStatusUpdateTakesStatusFromAccessor(t *testing.T) {
 
 			s.client.ClearActions()
 			target.SetStatus(helmreleasecommon.StatusDeployed)
-			require.NoError(t, h.UpdateReleaseState(ctx, NewLazyRelease(target), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
+			require.NoError(t, h.UpdateReleaseState(ctx, NewReleaseFromAccessor(target), UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 			assert.Zero(t, countActions(s.client.Actions(), "get"), "the matching accessor is enough for the next update")
 			require.Nil(t, h.snapshot.entry(rel.Version).helmHead.Body)
 		})

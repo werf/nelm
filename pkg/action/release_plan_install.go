@@ -346,7 +346,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	var prevRelResSpecs []*spec.ResourceSpec
 	if prevRelease != nil {
-		prevRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
+		prevRelResSpecs, err = prevRelease.ResourceSpecs(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("convert previous release to resource specs: %w", err)
 		}
@@ -354,14 +354,14 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build last deployed only resource specs")
 
-	lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, prevRelease, prevRelResSpecs, prevDeployedRelease, releaseNamespace)
+	lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, prevRelease, prevRelResSpecs, prevDeployedRelease)
 	if err != nil {
 		return nil, fmt.Errorf("build last deployed only resource specs: %w", err)
 	}
 
 	log.Default.Debug(ctx, "Convert new release to resource specs")
 
-	newRelResSpecs, err := release.ReleaseToResourceSpecs(ctx, newRelease, releaseNamespace)
+	newRelResSpecs, err := newRelease.ResourceSpecs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("convert new release to resource specs: %w", err)
 	}
@@ -391,7 +391,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 	if lastDeployedOrLastRelease != nil {
-		lastDeployedOrLastRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
+		lastDeployedOrLastRelResSpecs, err = lastDeployedOrLastRelease.ResourceSpecs(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 		}
@@ -417,14 +417,12 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.LazyRelease{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.Release{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("load deployed and pending releases: %w", err)
 	}
 
-	newLazyRelease := release.NewLazyRelease(newRelease)
-
-	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newLazyRelease)
+	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newRelease)
 	if err != nil {
 		return nil, fmt.Errorf("build release infos: %w", err)
 	}
@@ -484,7 +482,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		// The artifact stores whole releases. Each release of the plan shares its body with one of
 		// the release infos, so a revision is read once.
 		for _, info := range relInfos {
-			if err := info.Release.Load(ctx, release.LoadRevisionOptions{Archive: true, Resources: true}); err != nil {
+			if err := info.Release.LoadFull(ctx); err != nil {
 				return nil, fmt.Errorf("load release revision %d for plan artifact: %w", info.Release.Version(), err)
 			}
 		}
@@ -495,7 +493,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		Data: &PlanArtifactData{
 			Options:                  opts.ReleaseInstallRuntimeOptions,
 			RollbackOptions:          &rollbackRuntimeOptions,
-			Release:                  newLazyRelease,
+			Release:                  newRelease,
 			Plan:                     installPlan,
 			Changes:                  changes,
 			InstallableResourceInfos: instResInfos,

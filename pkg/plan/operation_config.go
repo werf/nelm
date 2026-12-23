@@ -162,7 +162,7 @@ func (c *OperationConfigTrackAbsence) IDHuman() string {
 }
 
 type OperationConfigCreateRelease struct {
-	Release *release.LazyRelease `json:"release"`
+	Release *release.Release `json:"release"`
 }
 
 func (c *OperationConfigCreateRelease) ID() string {
@@ -176,9 +176,9 @@ func (c *OperationConfigCreateRelease) IDHuman() string {
 type OperationConfigUpdateRelease struct {
 	// IgnoreNotFound makes a revision deleted meanwhile, e.g. pruned by the history limit when the new
 	// revision was created, not an error.
-	IgnoreNotFound         bool                 `json:"ignoreNotFound,omitempty"`
-	KeepDeployedTimestamps bool                 `json:"keepDeployedTimestamps,omitempty"`
-	Release                *release.LazyRelease `json:"release"`
+	IgnoreNotFound         bool             `json:"ignoreNotFound,omitempty"`
+	KeepDeployedTimestamps bool             `json:"keepDeployedTimestamps,omitempty"`
+	Release                *release.Release `json:"release"`
 }
 
 func (c *OperationConfigUpdateRelease) ID() string {

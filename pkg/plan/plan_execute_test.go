@@ -5,14 +5,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
+	"github.com/werf/nelm/v2/pkg/common"
+	v3chart "github.com/werf/nelm/v2/pkg/helm/intern/chart/v3"
+	chart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
 	status "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
-	v1release "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/release"
+	"github.com/werf/nelm/v2/pkg/test"
 )
 
 func TestExecUpdateReleaseOfMissingRevision(t *testing.T) {
@@ -82,20 +84,19 @@ func TestExecuteFrozenUpdateReleasePlan(t *testing.T) {
 
 			got := storedTestRelease(ctx, t, history, 1)
 
-			rel := got.Releaser().(*v1release.Release)
-			assert.Equal(t, "planned manifest", rel.Manifest)
-			assert.Equal(t, "planned notes", rel.Info.Notes)
-			assert.Equal(t, "planned", rel.Info.Annotations["owner"])
-			assert.Equal(t, status.StatusFailed, rel.Info.Status)
-			assert.Equal(t, "from release", rel.Info.Description)
-			assert.Equal(t, "2003-01-01T00:00:00Z", rel.Info.Deleted.Format(time.RFC3339))
+			assert.Equal(t, "planned manifest", got.Resources.Manifest)
+			assert.Equal(t, "planned notes", got.Resources.Notes)
+			assert.Equal(t, "planned", got.Revision.Annotations["owner"])
+			assert.Equal(t, status.StatusFailed, status.Status(got.Revision.Status))
+			assert.Equal(t, "from release", got.Description)
+			assert.Equal(t, "2003-01-01T00:00:00Z", got.Deleted.Format(time.RFC3339))
 
 			if tt.keepDates {
-				assert.Equal(t, "2001-01-01T00:00:00Z", rel.Info.FirstDeployed.Format(time.RFC3339))
-				assert.Equal(t, "2002-01-01T00:00:00Z", rel.Info.LastDeployed.Format(time.RFC3339))
+				assert.Equal(t, "2001-01-01T00:00:00Z", got.FirstDeployed.Format(time.RFC3339))
+				assert.Equal(t, "2002-01-01T00:00:00Z", got.LastDeployed.Format(time.RFC3339))
 			} else {
-				assert.True(t, rel.Info.FirstDeployed.Equal(rel.Info.LastDeployed), "first deployed %s, last deployed %s", rel.Info.FirstDeployed, rel.Info.LastDeployed)
-				assert.WithinRange(t, rel.Info.LastDeployed, started, time.Now())
+				assert.True(t, got.FirstDeployed.Equal(got.LastDeployed), "first deployed %s, last deployed %s", got.FirstDeployed, got.LastDeployed)
+				assert.WithinRange(t, got.LastDeployed, started, time.Now())
 			}
 		})
 	}
@@ -131,7 +132,7 @@ func TestInvalidSavedUpdateReleasePlan(t *testing.T) {
 			})
 
 			got := storedTestRelease(ctx, t, history, 1)
-			assert.Equal(t, string(status.StatusPendingUpgrade), got.Status())
+			assert.Equal(t, status.StatusPendingUpgrade, status.Status(got.Revision.Status))
 		})
 	}
 }
@@ -169,14 +170,13 @@ func TestReadinessTrackerOptionsIgnoreLogs(t *testing.T) {
 func TestUpdateReleaseRejectsUnserializableV2Release(t *testing.T) {
 	ctx := t.Context()
 	history := newFrozenUpdateReleaseHistory(t)
-	planned := &v2release.Release{Name: "app", Namespace: "ns", Version: 1, Info: &v2release.Info{Status: status.StatusFailed}, Config: map[string]any{"invalid": func() {}}}
-	acc, err := helmrel.NewAccessor(planned)
+	planned, err := release.NewRelease("app", "ns", 1, common.DeployTypeUpgrade, nil, lo.Must(chart.NewAccessor(&v3chart.Chart{Metadata: &v3chart.Metadata{Name: "chart", Version: "1.0.0", APIVersion: v3chart.APIVersionV3}})), map[string]any{"invalid": func() {}}, release.ReleaseOptions{})
 	require.NoError(t, err)
 
-	op := &Operation{Config: &OperationConfigUpdateRelease{Release: release.NewLazyRelease(acc), KeepDeployedTimestamps: true}}
+	op := &Operation{Config: &OperationConfigUpdateRelease{Release: planned.WithStatus(ctx, status.StatusFailed), KeepDeployedTimestamps: true}}
 	require.ErrorContains(t, execOpUpdateRelease(ctx, op, history), "unsupported type")
 
 	got := storedTestRelease(ctx, t, history, 1)
-	assert.Equal(t, status.StatusPendingUpgrade.String(), got.Status())
-	assert.Equal(t, "persisted manifest", got.Manifest())
+	assert.Equal(t, status.StatusPendingUpgrade, status.Status(got.Revision.Status))
+	assert.Equal(t, test.NormalizeManifest(ctx, t, "ns", testConfigMapManifest("persisted")), test.NormalizeManifest(ctx, t, "ns", got.Resources.Manifest))
 }

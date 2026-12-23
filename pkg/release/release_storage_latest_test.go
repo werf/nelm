@@ -54,7 +54,7 @@ func TestReleaseStorage_LatestRevisionsSelectorBeforeMaximum(t *testing.T) {
 	assert.Equal(t, []Revision{
 		{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "other", Namespace: "a-ns", Status: "deployed", Version: 1},
 		{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "myrel", Namespace: "ns", Status: "superseded", Version: 2},
-	}, revisions)
+	}, withoutTestLabels(revisions))
 	assert.False(t, backend.withBodies)
 	assert.Equal(t, "packageChecksum=old", backend.selector.String())
 

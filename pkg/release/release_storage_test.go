@@ -118,7 +118,7 @@ func TestCreateReclaimsHeadlessParts(t *testing.T) {
 				require.NoError(t, err)
 				s.metadataClient.ClearActions()
 
-				require.NoError(t, history.CreateRelease(ctx, NewLazyRelease(newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingUpgrade))))
+				require.NoError(t, history.CreateRelease(ctx, NewReleaseFromAccessor(newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingUpgrade))))
 				assert.Equal(t, 1, countActions(s.metadataClient.Actions(), "list"), "one metadata list finds the leftover parts")
 				assert.Empty(t, multipartTestPartIdentities(ctx, t, s.backend, name, 3))
 
@@ -142,7 +142,7 @@ func TestCreateRejectsNonPositiveRevisionOnEveryDriver(t *testing.T) {
 	history, err := BuildHistory(ctx, "app", storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
-	require.ErrorContains(t, history.CreateRelease(ctx, NewLazyRelease(newTestReleaseAccessor(t, "app", 0, helmreleasecommon.StatusPendingInstall))), "positive revision is required")
+	require.ErrorContains(t, history.CreateRelease(ctx, NewReleaseFromAccessor(newTestReleaseAccessor(t, "app", 0, helmreleasecommon.StatusPendingInstall))), "positive revision is required")
 
 	revisions, err := storage.Revisions(ctx, "app")
 	require.NoError(t, err)
@@ -229,7 +229,7 @@ func TestMultipartCreateRejectsGuardBeforeCleanup(t *testing.T) {
 			s.storage.historyLimit = 1
 			s.client.ClearActions()
 			s.metadataClient.ClearActions()
-			require.ErrorContains(t, history.CreateRelease(ctx, NewLazyRelease(multipartTestAccessor(t, guard))), "diagnostic multipart stub")
+			require.ErrorContains(t, history.CreateRelease(ctx, NewReleaseFromAccessor(multipartTestAccessor(t, guard))), "diagnostic multipart stub")
 			assert.Empty(t, s.client.Actions())
 			assert.Empty(t, s.metadataClient.Actions())
 		})
@@ -592,7 +592,7 @@ func TestReleaseStorage_LatestRevisionsPaginates(t *testing.T) {
 	assert.Equal(t, []Revision{
 		{Name: "a", Namespace: testNamespace, Status: "deployed", Version: 2},
 		{Name: "b", Namespace: testNamespace, Status: "failed", Version: 1},
-	}, revisions)
+	}, withoutTestLabels(revisions))
 	assert.Equal(t, []string{"", "page-1", "page-2"}, lo.Map(client.requests, func(opts metav1.ListOptions, _ int) string { return opts.Continue }))
 
 	for _, opts := range client.requests {
@@ -654,7 +654,7 @@ func TestReleaseStorage_LatestRevisionsSkipsObjectsThatAreNotRevisions(t *testin
 
 	revisions, err := s.storage.LatestRevisions(context.Background(), LatestRevisionsOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, []Revision{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "myrel", Namespace: testNamespace, Status: "deployed", Version: 1}}, revisions)
+	assert.Equal(t, []Revision{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "myrel", Namespace: testNamespace, Status: "deployed", Version: 1}}, withoutTestLabels(revisions))
 }
 
 func TestReleaseStorage_ListRevisionSummariesPaginates(t *testing.T) {
@@ -804,7 +804,7 @@ func TestReleaseStorage_PruneDeletesOrdinaryHeadWithoutReadingIt(t *testing.T) {
 	history, err := BuildHistory(t.Context(), "myrel", s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 	s.client.ClearActions()
-	require.NoError(t, history.CreateRelease(t.Context(), NewLazyRelease(newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade))))
+	require.NoError(t, history.CreateRelease(t.Context(), NewReleaseFromAccessor(newTestReleaseAccessor(t, "myrel", 5, helmreleasecommon.StatusPendingUpgrade))))
 	assert.Zero(t, countActions(s.client.Actions(), "get"), "pruning an ordinary head must not read its body")
 
 	names := lo.Map(listTestKubeSecrets(t, s, testNamespace), func(secret corev1.Secret, _ int) string {
@@ -840,7 +840,7 @@ func TestReleaseStorage_PruningIgnoresObjectsOutsideTheirStorageKey(t *testing.T
 
 	latest, err := s.LatestRevisions(ctx, LatestRevisionsOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, []Revision{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "app", Namespace: testNamespace, Status: "pending-upgrade", Version: 3}}, latest)
+	assert.Equal(t, []Revision{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "app", Namespace: testNamespace, Status: "pending-upgrade", Version: 3}}, withoutTestLabels(latest))
 }
 
 func TestReleaseStorage_RevisionsAreSortedAndUnparseableVersionIsAnError(t *testing.T) {

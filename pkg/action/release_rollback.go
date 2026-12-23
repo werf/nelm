@@ -16,7 +16,6 @@ import (
 	"github.com/werf/kubedog/pkg/dyntracker/statestore"
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/nelm/v2/pkg/common"
-	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -216,16 +215,17 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("select rollback revision: %w", err)
 	}
 
-	rollbackLazyRelease, found := lo.Find([]*release.LazyRelease{prevRelease, prevDeployedRelease}, func(rel *release.LazyRelease) bool {
+	rollbackTarget, found := lo.Find([]*release.Release{prevRelease, prevDeployedRelease}, func(rel *release.Release) bool {
 		return rel != nil && rel.Version() == target.Version
 	})
 	if !found {
-		rollbackLazyRelease = release.NewLazyReleaseFromRevision(target, history)
+		rollbackTarget = release.NewReleaseFromRevision(ctx, target, history)
 	}
 
-	rollbackRelease, err := rollbackLazyRelease.Release(ctx)
-	if err != nil {
-		return fmt.Errorf("get release revision to rollback to: %w", err)
+	// The rollback needs the whole target revision: its chart, configuration and notes make the new
+	// revision.
+	if err := rollbackTarget.LoadFull(ctx); err != nil {
+		return fmt.Errorf("load release revision to rollback to: %w", err)
 	}
 
 	newRevision := prevRelease.Version() + 1
@@ -235,7 +235,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Convert release to resource specs")
 
-	rollbackReleaseResSpecs, err := release.ReleaseToResourceSpecs(ctx, rollbackRelease, releaseNamespace)
+	rollbackReleaseResSpecs, err := rollbackTarget.ResourceSpecs(ctx)
 	if err != nil {
 		return fmt.Errorf("convert release to rollback to resource specs: %w", err)
 	}
@@ -264,15 +264,30 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("build releasable resource specs: %w", err)
 	}
 
-	chartAccessor, err := helmchart.NewAccessor(rollbackRelease.Chart())
+	chartAccessor, err := rollbackTarget.Chart(ctx)
 	if err != nil {
-		return fmt.Errorf("create chart accessor: %w", err)
+		return fmt.Errorf("get chart of release to rollback to: %w", err)
 	}
 
-	newRelease, err := release.NewRelease(releaseName, releaseNamespace, newRevision, deployType, releasableResSpecs, chartAccessor, rollbackRelease.Config(), release.ReleaseOptions{
+	config, err := rollbackTarget.Config(ctx)
+	if err != nil {
+		return fmt.Errorf("get config of release to rollback to: %w", err)
+	}
+
+	labels, err := rollbackTarget.Labels(ctx)
+	if err != nil {
+		return fmt.Errorf("get labels of release to rollback to: %w", err)
+	}
+
+	notes, err := rollbackTarget.Notes(ctx)
+	if err != nil {
+		return fmt.Errorf("get notes of release to rollback to: %w", err)
+	}
+
+	newRelease, err := release.NewRelease(releaseName, releaseNamespace, newRevision, deployType, releasableResSpecs, chartAccessor, config, release.ReleaseOptions{
 		InfoAnnotations: opts.ReleaseInfoAnnotations,
-		Labels:          lo.Assign(rollbackRelease.Labels(), opts.ReleaseLabels),
-		Notes:           rollbackRelease.Notes(),
+		Labels:          lo.Assign(labels, opts.ReleaseLabels),
+		Notes:           notes,
 	})
 	if err != nil {
 		return fmt.Errorf("construct new release: %w", err)
@@ -280,21 +295,21 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Convert previous release to resource specs")
 
-	prevRelResSpecs, err := release.LazyReleaseToResourceSpecs(ctx, prevRelease, releaseNamespace)
+	prevRelResSpecs, err := prevRelease.ResourceSpecs(ctx)
 	if err != nil {
 		return fmt.Errorf("convert previous release to resource specs: %w", err)
 	}
 
 	log.Default.Debug(ctx, "Build last deployed only resource specs")
 
-	lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, prevRelease, prevRelResSpecs, prevDeployedRelease, releaseNamespace)
+	lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, prevRelease, prevRelResSpecs, prevDeployedRelease)
 	if err != nil {
 		return fmt.Errorf("build last deployed only resource specs: %w", err)
 	}
 
 	log.Default.Debug(ctx, "Convert new release to resource specs")
 
-	newRelResSpecs, err := release.ReleaseToResourceSpecs(ctx, newRelease, releaseNamespace)
+	newRelResSpecs, err := newRelease.ResourceSpecs(ctx)
 	if err != nil {
 		return fmt.Errorf("convert new release to resource specs: %w", err)
 	}
@@ -325,7 +340,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	var lastDeployedOrLastRelResSpecs []*spec.ResourceSpec
 	if lastDeployedOrLastRelease != nil {
-		lastDeployedOrLastRelResSpecs, err = release.LazyReleaseToResourceSpecs(ctx, lastDeployedOrLastRelease, releaseNamespace)
+		lastDeployedOrLastRelResSpecs, err = lastDeployedOrLastRelease.ResourceSpecs(ctx)
 		if err != nil {
 			return fmt.Errorf("convert last deployed or last release to resource specs: %w", err)
 		}
@@ -356,12 +371,12 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Build release infos")
 
-	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.LazyRelease{prevRelease, prevDeployedRelease, rollbackLazyRelease}, previousReleaseOptions{})
+	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.Release{prevRelease, prevDeployedRelease, rollbackTarget}, previousReleaseOptions{})
 	if err != nil {
 		return fmt.Errorf("load deployed and pending releases: %w", err)
 	}
 
-	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, release.NewLazyRelease(newRelease))
+	relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newRelease)
 	if err != nil {
 		return fmt.Errorf("build release infos: %w", err)
 	}
@@ -406,7 +421,12 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		}
 
 		if !opts.NoShowNotes {
-			printNotes(ctx, newRelease.Notes())
+			notes, err := newRelease.Notes(ctx)
+			if err != nil {
+				return fmt.Errorf("get release notes: %w", err)
+			}
+
+			printNotes(ctx, notes)
 		}
 
 		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped rollback of release %q (namespace: %q): cluster resources already as desired", releaseName, releaseNamespace)))
@@ -547,7 +567,12 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 	}
 
 	if !criticalErrs.HasErrors() && !opts.NoShowNotes {
-		printNotes(ctx, newRelease.Notes())
+		notes, err := newRelease.Notes(ctx)
+		if err != nil {
+			nonCriticalErrs.Add(fmt.Errorf("get release notes: %w", err))
+		} else {
+			printNotes(ctx, notes)
+		}
 	}
 
 	if criticalErrs.HasErrors() {

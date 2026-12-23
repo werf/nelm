@@ -8,18 +8,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/release"
+	"github.com/werf/nelm/v2/pkg/test"
 )
 
 func TestUpdateReleaseConfigRoundTripAndFailurePlan(t *testing.T) {
 	revision := release.Revision{Name: "app", Namespace: "test-namespace", Version: 7}
-	config := &OperationConfigUpdateRelease{Release: release.NewLazyRelease(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+	config := &OperationConfigUpdateRelease{Release: test.NewRelease(t.Context(), t, &helmrelease.Release{
 		Name: revision.Name, Namespace: revision.Namespace, Version: revision.Version,
 		Info: &helmrelease.Info{Status: helmreleasecommon.StatusPendingInstall},
-	})))}
+	})}
 
 	data, err := json.Marshal(config)
 	require.NoError(t, err)
@@ -40,7 +40,7 @@ func TestUpdateReleaseConfigRoundTripAndFailurePlan(t *testing.T) {
 	for _, status := range []OperationStatus{OperationStatusCompleted, OperationStatusPending} {
 		t.Run(string(status), func(t *testing.T) {
 			op := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Status: status, Config: config}
-			failurePlan, err := BuildFailurePlan(buildTestPlan([]*Operation{op}, nil), nil, []*ReleaseInfo{info}, BuildFailurePlanOptions{})
+			failurePlan, err := BuildFailurePlan(t.Context(), buildTestPlan([]*Operation{op}, nil), nil, []*ReleaseInfo{info}, BuildFailurePlanOptions{})
 			require.NoError(t, err)
 
 			if status != OperationStatusCompleted {

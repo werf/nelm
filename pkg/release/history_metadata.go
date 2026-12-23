@@ -132,6 +132,7 @@ func (m *historyMetadata) revisions() []Revision {
 		if entry.visible {
 			revision := entry.revision
 			revision.Annotations = maps.Clone(revision.Annotations)
+			revision.Labels = maps.Clone(revision.Labels)
 			revisions = append(revisions, revision)
 		}
 	}

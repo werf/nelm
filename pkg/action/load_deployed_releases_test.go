@@ -18,11 +18,10 @@ func TestLoadDeployedAndPendingReleases_FetchesWhatIsNotPreloaded(t *testing.T) 
 		newTestDeployedRevision("myrelease", 2, helmreleasestatus.StatusDeployed),
 	}
 
-	prevRelease, err := newTestReleaseForAction("myrelease", 2, helmreleasestatus.StatusDeployed)
-	require.NoError(t, err)
+	prevRelease := newTestReleaseForAction(t.Context(), t, "myrelease", 2, helmreleasestatus.StatusDeployed)
 
 	storage := &fakeRevisionLoader{revisions: revisions}
-	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []*release.LazyRelease{prevRelease}, previousReleaseOptions{})
+	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []*release.Release{prevRelease}, previousReleaseOptions{})
 	require.NoError(t, err)
 
 	require.Len(t, rels, 2)
@@ -35,11 +34,10 @@ func TestLoadDeployedAndPendingReleases_IgnoresNilAndIrrelevantPreloaded(t *test
 		newTestDeployedRevision("myrelease", 5, helmreleasestatus.StatusDeployed),
 	}
 
-	unrelated, err := newTestReleaseForAction("myrelease", 9, helmreleasestatus.StatusDeployed)
-	require.NoError(t, err)
+	unrelated := newTestReleaseForAction(t.Context(), t, "myrelease", 9, helmreleasestatus.StatusDeployed)
 
 	storage := &fakeRevisionLoader{revisions: revisions}
-	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []*release.LazyRelease{nil, unrelated}, previousReleaseOptions{})
+	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []*release.Release{nil, unrelated}, previousReleaseOptions{})
 	require.NoError(t, err)
 
 	require.Len(t, rels, 1)
@@ -57,16 +55,15 @@ func TestLoadDeployedAndPendingReleases_PreloadingDoesNotChangeTheSet(t *testing
 			require.NoError(t, err)
 
 			lastRevision, _ := lo.Last(revisions)
-			prevRelease, err := newTestReleaseForAction("myrelease", lastRevision.Version, helmreleasestatus.Status(lastRevision.Status))
-			require.NoError(t, err)
+			prevRelease := newTestReleaseForAction(t.Context(), t, "myrelease", lastRevision.Version, helmreleasestatus.Status(lastRevision.Status))
 
 			warmStorage := &fakeRevisionLoader{revisions: revisions}
-			warm, err := loadDeployedAndPendingReleases(context.Background(), warmStorage, []*release.LazyRelease{prevRelease}, previousReleaseOptions{})
+			warm, err := loadDeployedAndPendingReleases(context.Background(), warmStorage, []*release.Release{prevRelease}, previousReleaseOptions{})
 			require.NoError(t, err)
 
 			assert.Equal(t,
-				lo.Map(cold, func(r *release.LazyRelease, _ int) int { return r.Version() }),
-				lo.Map(warm, func(r *release.LazyRelease, _ int) int { return r.Version() }),
+				lo.Map(cold, func(r *release.Release, _ int) int { return r.Version() }),
+				lo.Map(warm, func(r *release.Release, _ int) int { return r.Version() }),
 				"preloading must not change which revisions are returned")
 		})
 	}
@@ -78,11 +75,10 @@ func TestLoadDeployedAndPendingReleases_ReusesPreloadedBodyInsteadOfFetching(t *
 		newTestDeployedRevision("myrelease", 2, helmreleasestatus.StatusDeployed),
 	}
 
-	prevRelease, err := newTestReleaseForAction("myrelease", 2, helmreleasestatus.StatusDeployed)
-	require.NoError(t, err)
+	prevRelease := newTestReleaseForAction(t.Context(), t, "myrelease", 2, helmreleasestatus.StatusDeployed)
 
 	storage := &fakeRevisionLoader{revisions: revisions}
-	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []*release.LazyRelease{prevRelease}, previousReleaseOptions{})
+	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []*release.Release{prevRelease}, previousReleaseOptions{})
 	require.NoError(t, err)
 
 	require.Len(t, rels, 1)
@@ -97,12 +93,12 @@ func TestLoadDeployedAndPendingReleases_SkipsUnreadablePreloadedStuckRevision(t 
 	}
 
 	storage := &fakeRevisionLoader{revisions: revisions, undecodableSet: map[int]bool{2: true}}
-	stuck := release.NewLazyReleaseFromRevision(revisions[1], storage)
+	stuck := release.NewReleaseFromRevision(t.Context(), revisions[1], storage)
 
-	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []*release.LazyRelease{stuck}, previousReleaseOptions{})
+	rels, err := loadDeployedAndPendingReleases(context.Background(), storage, []*release.Release{stuck}, previousReleaseOptions{})
 	require.NoError(t, err)
 
-	assert.Equal(t, []int{1}, lo.Map(rels, func(r *release.LazyRelease, _ int) int { return r.Version() }), "a preloaded stuck revision that cannot be read is skipped like any other")
+	assert.Equal(t, []int{1}, lo.Map(rels, func(r *release.Release, _ int) int { return r.Version() }), "a preloaded stuck revision that cannot be read is skipped like any other")
 }
 
 func loadDeployedAndPendingReleasesTestCases() map[string][]release.Revision {

@@ -375,12 +375,12 @@ data:
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var oldRel *release.LazyRelease
+			var oldRel *release.Release
 			if tt.oldRel != nil {
-				oldRel = release.NewLazyRelease(accessor(t, tt.oldRel))
+				oldRel = release.NewReleaseFromAccessor(accessor(t, tt.oldRel))
 			}
 
-			result, err := release.IsReleaseUpToDate(t.Context(), oldRel, accessor(t, tt.newRel))
+			result, err := release.IsReleaseUpToDate(t.Context(), oldRel, release.NewReleaseFromAccessor(accessor(t, tt.newRel)))
 			require.NoError(t, err)
 			assert.Equal(t, tt.expectedUpToDate, result.UpToDate)
 			assert.Equal(t, tt.expectedReason, result.Reason)
@@ -433,27 +433,35 @@ func TestNewRelease_PreservesInfoAnnotations(t *testing.T) {
 						InfoAnnotations: tt.values,
 					})
 					require.NoError(t, err)
-					assert.Equal(t, tt.values, original.Annotations())
-
-					storageRelease, err := release.ReleaserToV1Release(original.Releaser())
+					annotations, err := original.Annotations(t.Context())
 					require.NoError(t, err)
+					assert.Equal(t, tt.values, annotations)
+
+					data, err := json.Marshal(original)
+					require.NoError(t, err)
+
+					var env struct {
+						Version string          `json:"version"`
+						Release json.RawMessage `json:"release"`
+					}
+					require.NoError(t, json.Unmarshal(data, &env))
+
+					storageRelease := &helmrelease.Release{}
+					require.NoError(t, json.Unmarshal(env.Release, storageRelease))
 					require.NotNil(t, storageRelease.Info)
 
-					data, err := json.Marshal(release.NewLazyRelease(original))
-					require.NoError(t, err)
+					var restored release.Release
+					require.NoError(t, json.Unmarshal(data, &restored))
 
-					var restoredLazy release.LazyRelease
-					require.NoError(t, json.Unmarshal(data, &restoredLazy))
-
-					restored, err := restoredLazy.Release(t.Context())
+					annotations, err = restored.Annotations(t.Context())
 					require.NoError(t, err)
 
 					if len(tt.values) == 0 {
 						assert.NotContains(t, string(data), `"annotations"`)
-						assert.Nil(t, restored.Annotations())
+						assert.Nil(t, annotations)
 						assert.Empty(t, storageRelease.Info.Annotations)
 					} else {
-						assert.Equal(t, tt.values, restored.Annotations())
+						assert.Equal(t, tt.values, annotations)
 						assert.Equal(t, tt.values, storageRelease.Info.Annotations)
 					}
 				})
@@ -534,20 +542,22 @@ data:
 
 			deployedRel, err := release.NewRelease("myrelease", "myns", 1, common.DeployTypeInstall, []*spec.ResourceSpec{res}, chartAccessor, map[string]any{}, release.ReleaseOptions{})
 			require.NoError(t, err)
-			deployedRel.SetStatus(helmreleasecommon.StatusDeployed)
 
-			rollbackResources, err := release.ReleaseToResourceSpecs(ctx, deployedRel, "myns")
+			deployedRel = deployedRel.WithStatus(ctx, helmreleasecommon.StatusDeployed)
+
+			rollbackResources, err := deployedRel.ResourceSpecs(ctx)
 			require.NoError(t, err)
 
 			rollbackRel, err := release.NewRelease("myrelease", "myns", 2, common.DeployTypeRollback, rollbackResources, chartAccessor, map[string]any{}, release.ReleaseOptions{})
 			require.NoError(t, err)
-			rollbackRel.SetStatus(helmreleasecommon.StatusDeployed)
 
-			result, err := release.IsReleaseUpToDate(ctx, release.NewLazyRelease(deployedRel), rollbackRel)
+			rollbackRel = rollbackRel.WithStatus(ctx, helmreleasecommon.StatusDeployed)
+
+			result, err := release.IsReleaseUpToDate(ctx, deployedRel, rollbackRel)
 			require.NoError(t, err)
 			assert.True(t, result.UpToDate, result.Reason)
 
-			result, err = release.IsReleaseUpToDate(ctx, release.NewLazyRelease(rollbackRel), deployedRel)
+			result, err = release.IsReleaseUpToDate(ctx, rollbackRel, deployedRel)
 			require.NoError(t, err)
 			assert.True(t, result.UpToDate, result.Reason)
 		})
