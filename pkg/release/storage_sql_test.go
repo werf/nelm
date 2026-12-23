@@ -71,6 +71,9 @@ func TestSQLHistoryRefreshesAfterUnconfirmedCommit(t *testing.T) {
 		WithArgs("helm", testNamespace, "myrel").
 		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
 			AddRow(storageKey("myrel", 1), testNamespace, "myrel", 1, "pending-install", "helm", 100, 0))
+	mock.ExpectQuery(`SELECT releaseKey, key, value FROM custom_labels_v1 WHERE releaseKey IN ($1) AND releaseNamespace = $2`).
+		WithArgs(storageKey("myrel", 1), testNamespace).
+		WillReturnRows(sqlmock.NewRows([]string{"releasekey", "key", "value"}))
 
 	revisions := historyRevisions(t, history)
 	require.Len(t, revisions, 1)
@@ -92,6 +95,9 @@ func TestSQLHistoryStatusWritesSuppliedReleaseAndLabels(t *testing.T) {
 		WithArgs("helm", testNamespace, "myrel").
 		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
 			AddRow(obj.Key, testNamespace, "myrel", 1, "pending-install", "helm", 100, 0))
+	mock.ExpectQuery(`SELECT releaseKey, key, value FROM custom_labels_v1 WHERE releaseKey IN ($1) AND releaseNamespace = $2`).
+		WithArgs(obj.Key, testNamespace).
+		WillReturnRows(sqlmock.NewRows([]string{"releasekey", "key", "value"}))
 	history, err := BuildHistory(ctx, "myrel", newReleaseStorage(testNamespace, backend, 0), BuildHistoryOptions{})
 	require.NoError(t, err)
 
@@ -279,6 +285,9 @@ func TestSQLStorageBackend_CreateReusesHistory(t *testing.T) {
 		WithArgs("helm", testNamespace, "myrel").
 		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
 			AddRow(storageKey("myrel", 1), testNamespace, "myrel", 1, "deployed", "helm", 100, 0))
+	mock.ExpectQuery(`SELECT releaseKey, key, value FROM custom_labels_v1 WHERE releaseKey IN ($1) AND releaseNamespace = $2`).
+		WithArgs(storageKey("myrel", 1), testNamespace).
+		WillReturnRows(sqlmock.NewRows([]string{"releasekey", "key", "value"}))
 
 	require.ErrorIs(t, createTestRevision(t.Context(), t, newReleaseStorage(testNamespace, backend, 1), newTestReleaseAccessor(t, "myrel", 1, helmreleasecommon.StatusDeployed)), ErrReleaseExists)
 }
@@ -393,6 +402,9 @@ func TestSQLStorageBackend_LimitedHistoryAggregatesAnnotationsOnlyWithBodies(t *
 		WillReturnRows(sqlmock.NewRows(metadataColumns).
 			AddRow(storageKey("myrel", 1), testNamespace, "myrel", 1, "superseded", "helm", 100, 0).
 			AddRow(obj.Key, testNamespace, "myrel", 2, "deployed", "helm", 200, 0))
+	mock.ExpectQuery(`SELECT releaseKey, key, value FROM custom_labels_v1 WHERE releaseKey IN ($1,$2) AND releaseNamespace = $3`).
+		WithArgs(storageKey("myrel", 1), obj.Key, testNamespace).
+		WillReturnRows(sqlmock.NewRows([]string{"releasekey", "key", "value"}))
 	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3 AND version IN ($4)`).
 		WithArgs("helm", testNamespace, "myrel", 2).
 		WillReturnRows(sqlmock.NewRows(metadataColumns).
@@ -698,6 +710,9 @@ func TestSQLStorageBackend_MetadataAnnotations(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat", "annotations"}).
 			AddRow("sh.helm.release.v1.myrel.v1", testNamespace, "myrel", 1, "deployed", "helm", 100, 0, `{"werf.io/release-version":"v1","note":"value"}`).
 			AddRow("sh.helm.release.v1.myrel.v2", testNamespace, "myrel", 2, "deployed", "helm", 100, 200, nil))
+	mock.ExpectQuery(`SELECT releaseKey, key, value FROM custom_labels_v1 WHERE releaseKey IN ($1,$2) AND releaseNamespace = $3`).
+		WithArgs("sh.helm.release.v1.myrel.v1", "sh.helm.release.v1.myrel.v2", testNamespace).
+		WillReturnRows(sqlmock.NewRows([]string{"releasekey", "key", "value"}))
 	objects, err := backend.listMetadata(context.Background(), testNamespace, "myrel", true)
 	require.NoError(t, err)
 	require.Len(t, objects, 2)
@@ -715,6 +730,9 @@ func TestSQLStorageBackend_RevisionsOfRelease(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat"}).
 			AddRow("sh.helm.release.v1.a.v10", testNamespace, "a", 10, "deployed", "helm", 100, 0).
 			AddRow("sh.helm.release.v1.a.v9", testNamespace, "a", 9, "superseded", "helm", 100, 0))
+	mock.ExpectQuery(`SELECT releaseKey, key, value FROM custom_labels_v1 WHERE releaseKey IN ($1,$2) AND releaseNamespace = $3`).
+		WithArgs("sh.helm.release.v1.a.v10", "sh.helm.release.v1.a.v9", testNamespace).
+		WillReturnRows(sqlmock.NewRows([]string{"releasekey", "key", "value"}))
 
 	revisions, err := newReleaseStorage(testNamespace, backend, 0).Revisions(context.Background(), "a")
 	require.NoError(t, err)
@@ -722,6 +740,33 @@ func TestSQLStorageBackend_RevisionsOfRelease(t *testing.T) {
 		{Name: "a", Namespace: testNamespace, Status: "superseded", Version: 9},
 		{Name: "a", Namespace: testNamespace, Status: "deployed", Version: 10},
 	}, withoutTestLabels(revisions))
+}
+
+func TestSQLStorageBackend_RevisionsReadCustomLabelsWithoutBodies(t *testing.T) {
+	backend, mock := newTestSQLBackend(t)
+
+	mock.ExpectQuery(`SELECT key, namespace, name, version, status, owner, createdAt, modifiedAt, `+testSQLAnnotationsColumn+` FROM releases_v1 WHERE owner = $1 AND namespace = $2 AND name = $3`).
+		WithArgs("helm", testNamespace, "myrel").
+		WillReturnRows(sqlmock.NewRows([]string{"key", "namespace", "name", "version", "status", "owner", "createdat", "modifiedat", "annotations"}).
+			AddRow(storageKey("myrel", 1), testNamespace, "myrel", 1, "deployed", "helm", 100, 0, `{"werf.io/release-version":"v1"}`))
+	mock.ExpectQuery(`SELECT releaseKey, key, value FROM custom_labels_v1 WHERE releaseKey IN ($1) AND releaseNamespace = $2`).
+		WithArgs(storageKey("myrel", 1), testNamespace).
+		WillReturnRows(sqlmock.NewRows([]string{"releasekey", "key", "value"}).
+			AddRow(storageKey("myrel", 1), "packageChecksum", "abc").
+			AddRow(storageKey("myrel", 1), "status", "bogus"))
+
+	revisions, err := newReleaseStorage(testNamespace, backend, 0).Revisions(context.Background(), "myrel")
+	require.NoError(t, err)
+	require.Len(t, revisions, 1)
+	assert.Equal(t, map[string]string{
+		"createdAt": "100",
+		"name":      "myrel",
+		"owner":     "helm",
+		"status":    "deployed",
+		"version":   "1",
+
+		"packageChecksum": "abc",
+	}, revisions[0].Labels, "a revision read without its body keeps its custom labels; a custom label cannot shadow a system one")
 }
 
 func TestSQLStorageBackend_UpdateLabelsOfMissingRelease(t *testing.T) {

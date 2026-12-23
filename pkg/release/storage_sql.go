@@ -234,36 +234,13 @@ func (b *sqlStorageBackend) listWithBodies(ctx context.Context, namespace, relea
 		return nil
 	}
 
-	keys := make([]string, 0, len(objects))
+	// The bodies are read as separate objects; the labels read with the metadata are kept for them.
+	customLabels := make(map[string]map[string]string, len(objects))
 	for _, obj := range objects {
-		keys = append(keys, obj.Key)
+		customLabels[obj.Key] = withoutSystemLabels(obj.Labels)
 	}
 
-	// Read labels first so only one query is in flight.
-	query, args, err := b.statementBuilder.
-		Select(sqlCustomLabelsReleaseKeyColumn, sqlCustomLabelsKeyColumn, sqlCustomLabelsValueColumn).
-		From(sqlCustomLabelsTable).
-		Where(sq.Eq{sqlCustomLabelsReleaseNamespaceColumn: namespace, sqlCustomLabelsReleaseKeyColumn: keys}).
-		ToSql()
-	if err != nil {
-		return fmt.Errorf("build select custom labels query: %w", err)
-	}
-
-	var labelRecords []sqlCustomLabelRecord
-	if err := b.db.SelectContext(ctx, &labelRecords, query, args...); err != nil {
-		return fmt.Errorf("select custom labels: %w", err)
-	}
-
-	customLabels := map[string]map[string]string{}
-	for _, labelRecord := range labelRecords {
-		if customLabels[labelRecord.ReleaseKey] == nil {
-			customLabels[labelRecord.ReleaseKey] = map[string]string{}
-		}
-
-		customLabels[labelRecord.ReleaseKey][labelRecord.Key] = labelRecord.Value
-	}
-
-	query, args, err = filterSQLReleases(b.selectReleases(true).Column(sqlAnnotationsColumn), namespace, releaseName, versions).
+	query, args, err := filterSQLReleases(b.selectReleases(true).Column(sqlAnnotationsColumn), namespace, releaseName, versions).
 		OrderBy(sqlReleaseVersionColumn + " ASC").
 		ToSql()
 	if err != nil {
@@ -465,6 +442,43 @@ func (b *sqlStorageBackend) selectMetadata(ctx context.Context, namespace, relea
 		}
 
 		objects = append(objects, obj)
+	}
+
+	if len(objects) == 0 {
+		return objects, nil
+	}
+
+	keys := make([]string, 0, len(objects))
+	for _, obj := range objects {
+		keys = append(keys, obj.Key)
+	}
+
+	// Custom labels are kept in their own table; a revision read without its body still has them.
+	query, args, err = b.statementBuilder.
+		Select(sqlCustomLabelsReleaseKeyColumn, sqlCustomLabelsKeyColumn, sqlCustomLabelsValueColumn).
+		From(sqlCustomLabelsTable).
+		Where(sq.Eq{sqlCustomLabelsReleaseNamespaceColumn: namespace, sqlCustomLabelsReleaseKeyColumn: keys}).
+		ToSql()
+	if err != nil {
+		return nil, fmt.Errorf("build select custom labels query: %w", err)
+	}
+
+	var labelRecords []sqlCustomLabelRecord
+	if err := b.db.SelectContext(ctx, &labelRecords, query, args...); err != nil {
+		return nil, fmt.Errorf("select custom labels: %w", err)
+	}
+
+	customLabels := map[string]map[string]string{}
+	for _, labelRecord := range labelRecords {
+		if customLabels[labelRecord.ReleaseKey] == nil {
+			customLabels[labelRecord.ReleaseKey] = map[string]string{}
+		}
+
+		customLabels[labelRecord.ReleaseKey][labelRecord.Key] = labelRecord.Value
+	}
+
+	for _, obj := range objects {
+		maps.Copy(obj.Labels, withoutSystemLabels(customLabels[obj.Key]))
 	}
 
 	return objects, nil
