@@ -24,15 +24,17 @@ import (
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
-func TestRelease_InMemoryChartDiffPatches(t *testing.T) {
+func TestRelease_InMemoryChartPatches(t *testing.T) {
 	rls := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
 	rls.Chart = &v2chart.Chart{Metadata: &v2chart.Metadata{Name: "chart", Version: "1.0.0", APIVersion: v2chart.APIVersionV2}}
-	rls.Chart.Files = []*chartcommon.File{{Name: "patches.yaml", Data: []byte("diffPatches:\n- patch: '.data.value += \"R\"'\n")}}
+	rls.Chart.Files = []*chartcommon.File{{Name: "patches.yaml", Data: []byte("diffPatches:\n- patch: '.data.value += \"R\"'\nrenderPatches:\n- patch: '.metadata.name = \"renamed\"'\n")}}
 
-	patches, err := NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(rls))).ChartDiffPatches(t.Context())
+	patches, err := NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(rls))).ChartPatches(t.Context())
 	require.NoError(t, err)
-	require.Len(t, patches, 1)
-	assert.Equal(t, `.data.value += "R"`, patches[0].Patch)
+	require.Len(t, patches.Diff, 1)
+	assert.Equal(t, `.data.value += "R"`, patches.Diff[0].Patch)
+	require.Len(t, patches.Render, 1)
+	assert.Equal(t, `.metadata.name = "renamed"`, patches.Render[0].Patch)
 }
 
 func TestRelease_InMemoryLoadAndResourceSpecsDoNotConvertTheRelease(t *testing.T) {
@@ -295,11 +297,11 @@ func TestRelease_StoredAnnotationsReadHeadOnlyWithoutMetadata(t *testing.T) {
 	assert.Equal(t, 1, countActions(s.client.Actions(), "get"), "a release that keeps annotations only in its body is read")
 }
 
-func TestRelease_StoredChartDiffPatchesNeedNoArchive(t *testing.T) {
+func TestRelease_StoredChartPatchesNeedNoArchive(t *testing.T) {
 	ctx := t.Context()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rel := multipartTestRelease(t, 1)
-	rel.Chart.Files = []*chartcommon.File{{Name: "patches.yaml", Data: []byte("diffPatches:\n- patch: '.data.value += \"R\"'\n")}}
+	rel.Chart.Files = []*chartcommon.File{{Name: "patches.yaml", Data: []byte("diffPatches:\n- patch: '.data.value += \"R\"'\nrenderPatches:\n- patch: '.metadata.name = \"renamed\"'\n")}}
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
 	history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
@@ -312,10 +314,12 @@ func TestRelease_StoredChartDiffPatchesNeedNoArchive(t *testing.T) {
 
 	s.client.ClearActions()
 
-	patches, err := stored.ChartDiffPatches(ctx)
+	patches, err := stored.ChartPatches(ctx)
 	require.NoError(t, err)
-	require.Len(t, patches, 1)
-	assert.Equal(t, `.data.value += "R"`, patches[0].Patch)
+	require.Len(t, patches.Diff, 1)
+	assert.Equal(t, `.data.value += "R"`, patches.Diff[0].Patch)
+	require.Len(t, patches.Render, 1)
+	assert.Equal(t, `.metadata.name = "renamed"`, patches.Render[0].Patch)
 	assert.Empty(t, groupPartReads(s, "archive"))
 }
 

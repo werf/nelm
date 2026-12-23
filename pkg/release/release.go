@@ -163,34 +163,34 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 		releaser = &helmrelease.Release{
 			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
 			Manifest:         strings.Join(regularResources, "\n---\n"),
-			Namespace:        namespace,
-			Name:             name,
-			Hooks:            v1HookResources,
-			Version:          revision,
 			Config:           releaseConfig,
+			Chart:            chartObj,
+			Namespace:        namespace,
+			Hooks:            v1HookResources,
 			Info: &helmrelease.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Labels: opts.Labels,
-			Chart:  chartObj,
+			Name:    name,
+			Version: revision,
+			Labels:  opts.Labels,
 		}
 	case *v3chart.Chart:
 		releaser = &v2release.Release{
-			Hooks:     v2HookResources,
-			Namespace: namespace,
-			Chart:     chartObj,
-			Name:      name,
+			Name:     name,
+			Version:  revision,
+			Chart:    chartObj,
+			Manifest: strings.Join(regularResources, "\n---\n"),
+			Labels:   opts.Labels,
 			Info: &v2release.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Manifest:         strings.Join(regularResources, "\n---\n"),
-			Labels:           opts.Labels,
+			Hooks:            v2HookResources,
+			Namespace:        namespace,
 			Config:           releaseConfig,
-			Version:          revision,
 			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
 		}
 	default:
@@ -260,15 +260,15 @@ func (r *Release) Chart(ctx context.Context) (chart.Accessor, error) {
 	return accessor, nil
 }
 
-// ChartDiffPatches returns the diff patches of the patches.yaml of the root chart saved in the
-// release, or nil without the file. Reading them never needs the archive group.
-func (r *Release) ChartDiffPatches(ctx context.Context) ([]spec.Patch, error) {
+// ChartPatches returns the patches of the patches.yaml of the root chart saved in the release, or
+// the zero value without the file. Reading them never needs the archive group.
+func (r *Release) ChartPatches(ctx context.Context) (spec.Patches, error) {
 	saved, chartScope := []byte(nil), ""
 
 	if r.body.loader == nil {
 		acc, err := chart.NewAccessor(r.body.full.Chart())
 		if err != nil {
-			return nil, fmt.Errorf("access release chart: %w", err)
+			return spec.Patches{}, fmt.Errorf("access release chart: %w", err)
 		}
 
 		chartScope = acc.Name()
@@ -278,7 +278,7 @@ func (r *Release) ChartDiffPatches(ctx context.Context) ([]spec.Patch, error) {
 	} else {
 		data, err := r.data(ctx, LoadRevisionOptions{Resources: true}, r.loadRevision)
 		if err != nil {
-			return nil, fmt.Errorf("get release chart diff patches: %w", err)
+			return spec.Patches{}, fmt.Errorf("get release chart patches: %w", err)
 		}
 
 		saved = data.Resources.Patches
@@ -288,15 +288,15 @@ func (r *Release) ChartDiffPatches(ctx context.Context) ([]spec.Patch, error) {
 	}
 
 	if saved == nil {
-		return nil, nil
+		return spec.Patches{}, nil
 	}
 
 	patches, err := spec.ParseChartPatchesData(ctx, saved, chartScope)
 	if err != nil {
-		return nil, fmt.Errorf("parse release chart diff patches: %w", err)
+		return spec.Patches{}, fmt.Errorf("parse release chart patches: %w", err)
 	}
 
-	return patches.Diff, nil
+	return patches, nil
 }
 
 // Config returns the configuration saved in the release, reading the resources group of a stored

@@ -12,12 +12,12 @@ func resolveSavedDiffPatches(ctx context.Context, rel *release.Release, defaultD
 	var rules []spec.Patch
 
 	if !defaultDisable {
-		saved, err := rel.ChartDiffPatches(ctx)
+		saved, err := rel.ChartPatches(ctx)
 		if err != nil {
 			return spec.CompiledPatches{}, fmt.Errorf("get saved chart patches: %w", err)
 		}
 
-		rules = append(rules, saved...)
+		rules = append(rules, saved.Diff...)
 	}
 
 	supplied, err := spec.LoadPatchesFiles(files)
