@@ -1,0 +1,9 @@
+{{ range $i := until (int .Values.pieces) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: piece-{{ $i }}
+data:
+  payload: '{{ range $j := until 8192 }}{{ printf "%d:%d" $i $j | sha256sum }}{{ end }}'
+{{ end }}
