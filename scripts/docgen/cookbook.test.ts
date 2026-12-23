@@ -78,3 +78,16 @@ test('stale files inside generated recipe directories do not pass validation', t
   writeFileSync(join(root, 'cookbook/test/obsolete.md'), 'Old article');
   assert.throws(() => generate(root, true), /stale/i);
 });
+
+test('STYLE.md is for contributors, not a recipe', t => {
+  const { root } = fixture(t, 'Text');
+  const sources = join(root, 'docs-src/cookbook');
+  const style = join(sources, 'STYLE.md');
+  writeFileSync(style, '# Writing guides\n');
+  generate(root, false);
+  generate(root, true);
+  assert.doesNotMatch(readFileSync(join(root, 'cookbook/README.md'), 'utf8'), /STYLE|Writing guides/);
+  rmSync(style);
+  mkdirSync(style);
+  assert.throws(() => generate(root, true), /Invalid recipe ID: STYLE.md/);
+});

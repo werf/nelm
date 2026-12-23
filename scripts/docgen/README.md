@@ -1,5 +1,7 @@
 # Editing the cookbook
 
+Read the [cookbook style guide](../../docs-src/cookbook/STYLE.md) before drafting or reviewing a recipe.
+
 Use Node.js 26, npm and Task. From the repository root, edit `docs-src/cookbook/<id>/index.en.mdoc`, not the generated `cookbook/<id>/README.md`. The directory name is the stable ID. `problem.json` supplies the symptom and topics for the index.
 
 Use a single `# Title` at the start, ordinary Markdown and HTTPS links. Write each Markdoc directive on its own line. Fenced code stays literal. The [first recipe](../../docs-src/cookbook/helm-release-size-limit/index.en.mdoc) shows warnings, collapsible details and executable examples.

@@ -110,6 +110,7 @@ export function generate(repo: string, check: boolean) {
   const pages = new Map<string, string>();
   const index = ['# Kubernetes deployment cookbook', ''];
   for (const id of readdirSync(sources).sort()) {
+    if (id === 'STYLE.md' && lstatSync(join(sources, id)).isFile()) continue;
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id)) throw new Error(`Invalid recipe ID: ${id}`);
     const dir = localPath(sources, sources, id);
     const meta = JSON.parse(readFileSync(localPath(dir, dir, 'problem.json'), 'utf8'));
