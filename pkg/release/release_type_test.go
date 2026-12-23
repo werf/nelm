@@ -183,6 +183,30 @@ func TestRelease_ResourceSpecsKeepClassificationAndAreIsolated(t *testing.T) {
 	assert.NotContains(t, lo.Map(again, func(res *spec.ResourceSpec, _ int) any { return res.Unstruct.GetName() }), "changed")
 }
 
+func TestRelease_RevisionMapsAreNotShared(t *testing.T) {
+	ctx := t.Context()
+	rls := newTestReleaseWithStatus("app", 2, helmreleasecommon.StatusDeployed)
+	rls.Info.Annotations = map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "owner": "team"}
+	rls.Labels = map[string]string{"owner": "team"}
+
+	acc, err := helmrel.NewAccessor(rls)
+	require.NoError(t, err)
+
+	deployed := NewReleaseFromAccessor(acc)
+	superseded := deployed.WithStatus(ctx, helmreleasecommon.StatusSuperseded)
+
+	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), deployed.Revision().Status)
+	assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), superseded.Revision().Status, "the revision carries the status of the view")
+
+	revision := superseded.Revision()
+	revision.Annotations["owner"] = "changed"
+	revision.Labels["owner"] = "changed"
+
+	assert.NotContains(t, superseded.Revision().Annotations, "changed")
+	assert.NotContains(t, deployed.Revision().Labels, "changed")
+	assert.Equal(t, acc.Labels(), deployed.Revision().Labels)
+}
+
 func TestRelease_RoundTripV1PreservesNativeType(t *testing.T) {
 	original := &helmrelease.Release{
 		Name: "myrelease",

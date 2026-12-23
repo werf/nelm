@@ -271,6 +271,8 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return nil
 		}
 
+		log.Default.Debug(ctx, "Convert previous release to resource specs")
+
 		prevRelResSpecs, err := lastRelease.ResourceSpecs(ctx)
 		if err != nil {
 			if stderrors.Is(err, release.ErrReleaseUndecodable) {
@@ -287,8 +289,6 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		prevReleaseFailed := lastRelease.Status() == helmreleasestatus.StatusFailed
 		deployType := common.DeployTypeUninstall
-
-		log.Default.Debug(ctx, "Convert previous release to resource specs")
 
 		log.Default.Debug(ctx, "Build last deployed only resource specs")
 

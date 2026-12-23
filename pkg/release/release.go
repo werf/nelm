@@ -72,8 +72,9 @@ type IsReleaseUpToDateResult struct {
 
 // Release is one revision of a release. A candidate built in memory is held as a whole; a revision
 // taken from the history reads its stored groups on first use. Values made by WithStatus share the
-// body and the groups read so far, but each keeps its own status. Maps and specs returned to the
-// caller are copies; the chart is shared and must not be modified. Not safe for concurrent use.
+// body and the groups read so far, but each keeps its own status. Labels, annotations and resource
+// specs returned to the caller are copies; the chart and the configuration are shared and must not
+// be modified. Not safe for concurrent use.
 type Release struct {
 	body   *releaseBody
 	status helmreleasecommon.Status
@@ -161,37 +162,37 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 	switch chartObj := chrt.Charter().(type) {
 	case *helmchart.Chart:
 		releaser = &helmrelease.Release{
-			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
-			Manifest:         strings.Join(regularResources, "\n---\n"),
-			Config:           releaseConfig,
-			Chart:            chartObj,
-			Namespace:        namespace,
-			Hooks:            v1HookResources,
+			Version:  revision,
+			Manifest: strings.Join(regularResources, "\n---\n"),
+			Config:   releaseConfig,
+			Hooks:    v1HookResources,
 			Info: &helmrelease.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Name:    name,
-			Version: revision,
-			Labels:  opts.Labels,
+			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
+			Name:             name,
+			Labels:           opts.Labels,
+			Chart:            chartObj,
+			Namespace:        namespace,
 		}
 	case *v3chart.Chart:
 		releaser = &v2release.Release{
-			Name:     name,
-			Version:  revision,
-			Chart:    chartObj,
-			Manifest: strings.Join(regularResources, "\n---\n"),
-			Labels:   opts.Labels,
+			Version:          revision,
+			Manifest:         strings.Join(regularResources, "\n---\n"),
+			Name:             name,
+			Chart:            chartObj,
+			Namespace:        namespace,
+			Config:           releaseConfig,
+			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
+			Labels:           opts.Labels,
 			Info: &v2release.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Hooks:            v2HookResources,
-			Namespace:        namespace,
-			Config:           releaseConfig,
-			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
+			Hooks: v2HookResources,
 		}
 	default:
 		return nil, fmt.Errorf("unexpected chart type: %T", chrt.Charter())
@@ -271,7 +272,13 @@ func (r *Release) ChartPatches(ctx context.Context) (spec.Patches, error) {
 			return spec.Patches{}, fmt.Errorf("access release chart: %w", err)
 		}
 
-		chartScope = acc.Name()
+		switch chrt := acc.Charter().(type) {
+		case *helmchart.Chart:
+			chartScope = lo.Ternary(chrt.Metadata != nil, acc.Name(), "")
+		case *v3chart.Chart:
+			chartScope = lo.Ternary(chrt.Metadata != nil, acc.Name(), "")
+		}
+
 		if file, found := lo.Find(acc.Files(), func(file *chartcommon.File) bool { return file != nil && file.Name == "patches.yaml" }); found {
 			saved = file.Data
 		}
@@ -281,7 +288,10 @@ func (r *Release) ChartPatches(ctx context.Context) (spec.Patches, error) {
 			return spec.Patches{}, fmt.Errorf("get release chart patches: %w", err)
 		}
 
-		saved = data.Resources.Patches
+		if data.Resources != nil {
+			saved = data.Resources.Patches
+		}
+
 		if data.Chart != nil {
 			chartScope = data.Chart.Name
 		}
@@ -432,9 +442,25 @@ func (r *Release) ResourceSpecs(ctx context.Context) ([]*spec.ResourceSpec, erro
 	return specs, nil
 }
 
-// Revision is the storage metadata of the revision, read without the storage.
+// Revision is the storage metadata of the revision with the status of this value, read without the
+// storage. The maps of the result are copies.
 func (r *Release) Revision() Revision {
-	return r.body.revision
+	body := r.body
+	revision := body.revision
+
+	if body.loader != nil && body.data != nil {
+		// A release stored by Helm keeps its annotations only in its body.
+		revision.Annotations = nil
+		if annotations := body.data.Revision.Annotations; annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+			revision.Annotations = annotations
+		}
+	}
+
+	revision.Annotations = maps.Clone(revision.Annotations)
+	revision.Labels = maps.Clone(revision.Labels)
+	revision.Status = r.Status().String()
+
+	return revision
 }
 
 // Status is the status of this value or, until one is known, the stored one.
@@ -516,7 +542,7 @@ func (r *Release) accessorWith(ctx context.Context, opts LoadRevisionOptions, lo
 
 	data, err := r.data(ctx, opts, load)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read release groups: %w", err)
 	}
 
 	if r.body.full != nil {

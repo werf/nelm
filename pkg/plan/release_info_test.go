@@ -163,12 +163,10 @@ func TestBuildReleaseInfos_FillsRevisionAndKeepsDeployedOnlySupersedes(t *testin
 
 	assert.Equal(t, ReleaseTypeSupersede, infos[1].Must)
 
-	// A release held in memory is built as pending, and its revision keeps that status; the
-	// superseded view changes only the status of the view.
 	assert.Equal(t, release.Revision{
 		Name:      "myrelease",
 		Namespace: "test-ns",
-		Status:    helmreleasecommon.StatusPendingUpgrade.String(),
+		Status:    helmreleasecommon.StatusDeployed.String(),
 		Version:   2,
 	}, infos[1].Revision)
 	require.NotNil(t, infos[1].Release)
