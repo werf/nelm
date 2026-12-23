@@ -56,7 +56,6 @@ func TestLoadDeployedAndPendingReleases_PreloadingDoesNotChangeTheSet(t *testing
 
 			lastRevision, _ := lo.Last(revisions)
 			prevRelease := newTestReleaseForAction(t.Context(), t, "myrelease", lastRevision.Version, helmreleasestatus.Status(lastRevision.Status))
-			require.NoError(t, err)
 
 			warmStorage := &fakeRevisionLoader{revisions: revisions}
 			warm, err := loadDeployedAndPendingReleases(context.Background(), warmStorage, []*release.Release{prevRelease}, previousReleaseOptions{})

@@ -199,12 +199,61 @@ func TestRelease_RevisionMapsAreNotShared(t *testing.T) {
 	assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), superseded.Revision().Status, "the revision carries the status of the view")
 
 	revision := superseded.Revision()
+	assert.Equal(t, "team", revision.Annotations["owner"])
 	revision.Annotations["owner"] = "changed"
 	revision.Labels["owner"] = "changed"
 
-	assert.NotContains(t, superseded.Revision().Annotations, "changed")
-	assert.NotContains(t, deployed.Revision().Labels, "changed")
-	assert.Equal(t, acc.Labels(), deployed.Revision().Labels)
+	assert.Equal(t, "team", superseded.Revision().Annotations["owner"], "the annotations of the view are not changed")
+	assert.Equal(t, "team", deployed.Revision().Labels["owner"], "the labels of the release are not changed")
+	assert.Equal(t, "team", acc.Annotations()["owner"], "the release itself is not changed")
+}
+
+func TestRelease_RevisionOfStoredRevision(t *testing.T) {
+	ctx := t.Context()
+	listing := Revision{Name: "app", Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String(), Labels: map[string]string{"owner": "listing"}}
+
+	t.Run("unread revision keeps the listing metadata and the status of the view", func(t *testing.T) {
+		loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("app", 1)}}
+		rel := NewReleaseFromRevision(ctx, listing, loader)
+		superseded := rel.WithStatus(ctx, helmreleasecommon.StatusSuperseded)
+
+		revision := superseded.Revision()
+		assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), revision.Status)
+		assert.Equal(t, "listing", revision.Labels["owner"])
+		assert.Nil(t, revision.Annotations, "annotations of a revision that must be read from its body are not reported")
+		assert.Empty(t, loader.loads, "the revision metadata is read without the storage")
+	})
+
+	for _, tc := range []struct {
+		name        string
+		annotations map[string]string
+		want        map[string]string
+	}{
+		{name: "release of Nelm", annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "owner": "team"}, want: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "owner": "team"}},
+		{name: "release of Helm", annotations: map[string]string{"owner": "team"}, want: nil},
+	} {
+		t.Run("read revision with "+tc.name+" annotations", func(t *testing.T) {
+			data := testFakeRevisionData("app", 1)
+			data.Revision.Annotations = tc.annotations
+			data.Labels = map[string]string{"owner": "head"}
+			loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: data}}
+			rel := NewReleaseFromRevision(ctx, listing, loader)
+			require.NoError(t, rel.LoadHead(ctx))
+
+			revision := rel.Revision()
+			assert.Equal(t, tc.want, revision.Annotations)
+			assert.Equal(t, "listing", revision.Labels["owner"], "labels stay those of the listing")
+
+			if tc.want != nil {
+				revision.Annotations["owner"] = "changed"
+				assert.Equal(t, "team", rel.Revision().Annotations["owner"], "the annotations of the read revision are not changed")
+				assert.Equal(t, "team", data.Revision.Annotations["owner"])
+			}
+
+			revision.Labels["owner"] = "changed"
+			assert.Equal(t, "listing", rel.Revision().Labels["owner"], "the labels of the read revision are not changed")
+		})
+	}
 }
 
 func TestRelease_RoundTripV1PreservesNativeType(t *testing.T) {

@@ -162,37 +162,37 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 	switch chartObj := chrt.Charter().(type) {
 	case *helmchart.Chart:
 		releaser = &helmrelease.Release{
-			Version:  revision,
-			Manifest: strings.Join(regularResources, "\n---\n"),
-			Config:   releaseConfig,
-			Hooks:    v1HookResources,
+			Namespace: namespace,
+			Manifest:  strings.Join(regularResources, "\n---\n"),
+			Config:    releaseConfig,
 			Info: &helmrelease.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
+			Version:          revision,
+			Hooks:            v1HookResources,
 			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
 			Name:             name,
 			Labels:           opts.Labels,
 			Chart:            chartObj,
-			Namespace:        namespace,
 		}
 	case *v3chart.Chart:
 		releaser = &v2release.Release{
 			Version:          revision,
-			Manifest:         strings.Join(regularResources, "\n---\n"),
-			Name:             name,
-			Chart:            chartObj,
 			Namespace:        namespace,
 			Config:           releaseConfig,
 			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
 			Labels:           opts.Labels,
+			Hooks:            v2HookResources,
+			Manifest:         strings.Join(regularResources, "\n---\n"),
+			Name:             name,
+			Chart:            chartObj,
 			Info: &v2release.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Hooks: v2HookResources,
 		}
 	default:
 		return nil, fmt.Errorf("unexpected chart type: %T", chrt.Charter())
@@ -285,7 +285,7 @@ func (r *Release) ChartPatches(ctx context.Context) (spec.Patches, error) {
 	} else {
 		data, err := r.data(ctx, LoadRevisionOptions{Resources: true}, r.loadRevision)
 		if err != nil {
-			return spec.Patches{}, fmt.Errorf("get release chart patches: %w", err)
+			return spec.Patches{}, fmt.Errorf("get release chart patches: read release groups: %w", err)
 		}
 
 		if data.Resources != nil {

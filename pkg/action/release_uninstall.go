@@ -276,10 +276,10 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 		prevRelResSpecs, err := lastRelease.ResourceSpecs(ctx)
 		if err != nil {
 			if stderrors.Is(err, release.ErrReleaseUndecodable) {
-				return fmt.Errorf("get last release: %w; its resources cannot be determined; check the stored revision before retrying", err)
+				return fmt.Errorf("get last release resources: %w; they cannot be determined; check the stored revision before retrying", err)
 			}
 
-			return fmt.Errorf("get last release: %w", err)
+			return fmt.Errorf("get last release resources: %w", err)
 		}
 
 		revisions, err := history.Revisions(ctx)
