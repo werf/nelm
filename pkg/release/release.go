@@ -281,9 +281,21 @@ func (r *Release) ChartPatches(ctx context.Context) (spec.Patches, error) {
 
 		switch chrt := acc.Charter().(type) {
 		case *helmchart.Chart:
-			chartScope = lo.Ternary(chrt.Metadata != nil, acc.Name(), "")
+			if chrt == nil {
+				return spec.Patches{}, nil
+			}
+
+			if chrt.Metadata != nil {
+				chartScope = acc.Name()
+			}
 		case *v3chart.Chart:
-			chartScope = lo.Ternary(chrt.Metadata != nil, acc.Name(), "")
+			if chrt == nil {
+				return spec.Patches{}, nil
+			}
+
+			if chrt.Metadata != nil {
+				chartScope = acc.Name()
+			}
 		}
 
 		if file, found := lo.Find(acc.Files(), func(file *chartcommon.File) bool { return file != nil && file.Name == "patches.yaml" }); found {

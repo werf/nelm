@@ -37,6 +37,22 @@ func TestRelease_InMemoryChartPatches(t *testing.T) {
 	assert.Equal(t, `.metadata.name = "renamed"`, patches.Render[0].Patch)
 }
 
+func TestRelease_InMemoryChartPatchesOfChartWithoutMetadata(t *testing.T) {
+	rls := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+	rls.Chart = &v2chart.Chart{}
+
+	rel := NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(rls)))
+
+	patches, err := rel.ChartPatches(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, spec.Patches{}, patches)
+
+	rls.Chart = nil
+	rel = NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(rls)))
+	_, err = rel.ChartPatches(t.Context())
+	require.NoError(t, err, "a release without a chart has no patches")
+}
+
 func TestRelease_InMemoryLoadAndResourceSpecsDoNotConvertTheRelease(t *testing.T) {
 	acc, err := helmrel.NewAccessor(newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed))
 	require.NoError(t, err)
