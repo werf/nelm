@@ -1,0 +1,19 @@
+{{- if .Values.own }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shared
+  {{- if .Values.keep }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+data:
+  owner: {{ .Release.Name }}
+---
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: marker-{{ .Release.Name }}
+data:
+  revision: {{ .Release.Revision | quote }}

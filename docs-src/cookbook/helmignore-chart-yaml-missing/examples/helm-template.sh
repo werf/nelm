@@ -1,0 +1,1 @@
+helm template demo ./demo

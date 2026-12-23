@@ -215,11 +215,11 @@ The full list of options of every command is in the [CLI reference](docs/referen
    
 ## Helm compatibility
 
-Nelm is built upon the Helm codebase with some parts of Helm reimplemented. It is backward-compatible with Helm Charts and Helm Releases.
+Nelm is built upon the Helm codebase with some parts of Helm reimplemented. It supports Helm charts and the standard Helm release format.
 
 Helm Charts can be deployed by Nelm with no changes. All the obscure Helm Chart features, such as `lookup` functions, are supported.
 
-To store release information, Nelm uses Helm Releases. You can deploy the same release with Helm and Nelm interchangeably, and it will work just fine. No migration needed from/to Helm.
+Nelm can update an existing Helm release without converting its storage. Supply the intended values explicitly. [Multipart revisions](#releases-larger-than-1-mib) are an exception to Helm interoperability.
 
 Nelm has a different CLI layout, flags and environment variables, but we largely support all the same features as Helm.
 
@@ -320,7 +320,9 @@ Charts can render manifests with TypeScript code from the `ts/` directory of the
 
 Helm's Secret/ConfigMap-based release storage has a size limit of 1 MiB. But Nelm automatically stores a release in multipart format if its encoded size exceeds 1 MiB. Releases that fit within the limit use the standard Helm format.
 
-Multipart releases are **partially compatible with Helm**. They appear in `helm list` and `helm history`, but `helm upgrade` or `helm rollback` will fail. So you can't use Helm and Nelm interchangeably with big Release.
+Multipart releases appear in `helm list` and `helm history`, but use **Nelm for upgrades, rollbacks and uninstall**. `helm uninstall` can overwrite the release metadata and leave a running workload that Nelm can no longer manage.
+
+See the [Kubernetes deployment cookbook](cookbook/README.md): [diagnose a release Secret exceeding 1 MiB and reproduce the upgrade](cookbook/helm-release-size-limit/README.md).
 
 ## Usage
 
@@ -608,9 +610,13 @@ Default:
 nothing for general resources, "skip-delete" for the release Namespace, mapped from "helm.sh/resource-policy" if set
 ```
 
+Moving a resource between releases? See [why Helm upgrade can delete it after `--take-ownership` and how to keep it](cookbook/helm-upgrade-after-take-ownership/README.md).
+
 ### `werf.io/delete-propagation` annotation
 
 Set the deletion propagation policy for the resource. `Foreground` means delete the resource after deleting all of its dependents, `Background` means delete the resource immediately, and delete all of its dependents in the background, and `Orphan` means delete the resource, but leave all of its dependents untouched.
+
+See [why `--cascade orphan` still deletes chart resources](cookbook/helm-uninstall-cascade-orphan/README.md) for a comparison of propagation and resource policies in Helm and Nelm.
 
 Example:
 ```yaml

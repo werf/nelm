@@ -250,6 +250,44 @@ tasks:
           skipPackage: "{{.skipPackage}}"
           parallel: "{{.parallel}}"
 
+  cookbook:deps:
+    internal: true
+    run: once
+    dir: scripts/docgen
+    cmds:
+      - npm ci --ignore-scripts --no-audit --no-fund
+
+  cookbook:generate:
+    desc: "Generate the GitHub cookbook from docs-src/cookbook."
+    dir: scripts/docgen
+    deps: [cookbook:deps]
+    cmds:
+      - npm run generate
+
+  cookbook:check:
+    desc: "Test the cookbook generator and check committed Markdown."
+    dir: scripts/docgen
+    deps: [cookbook:deps]
+    cmds:
+      - npm run check
+
+  cookbook:test:
+    desc: "Run a cookbook scenario. Required: problem."
+    requires:
+      vars:
+        - name: problem
+          enum:
+            - helm-release-size-limit
+            - helm-uninstall-cascade-orphan
+            - helm-upgrade-after-take-ownership
+            - helmignore-chart-yaml-missing
+    cmds:
+      - task: cookbook:check
+      - task: build
+        vars:
+          outputDir: ./build/cookbook
+      - PATH="$PWD/build/cookbook:$PATH" bash docs-src/cookbook/{{.problem}}/tests/test.sh
+
   test:ts-scaffold:
     desc: 'Install dependencies, typecheck, test and render the TypeScript scaffold. Important vars: "dir".'
     dir: '{{.dir | default "pkg/ts/scaffold"}}'
