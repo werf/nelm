@@ -10,19 +10,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/release"
+	"github.com/werf/nelm/v2/pkg/test"
 )
 
 func TestBuildFailurePlan(t *testing.T) {
-	failedRelease := release.NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(&helmrelease.Release{
+	failedRelease := test.NewRelease(t.Context(), t, &helmrelease.Release{
 		Name:      "test-release",
 		Namespace: "test-namespace",
 		Version:   1,
 		Info:      &helmrelease.Info{Status: helmreleasestatus.StatusPendingInstall},
-	})))
+	})
 	failedReleaseID := releaseID("test-namespace", "test-release", 1)
 
 	for _, tt := range []struct {
@@ -155,7 +155,7 @@ func TestBuildFailurePlanAfterPlanWithoutFinalTracking(t *testing.T) {
 func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
 	revision := release.Revision{Name: "app", Namespace: "test-ns", Version: 2, Status: helmreleasestatus.StatusDeployed.String()}
 	loader := &resourcesOnlyLoader{}
-	stored := release.NewReleaseFromRevision(revision, loader)
+	stored := release.NewReleaseFromRevision(t.Context(), revision, loader)
 	_, err := stored.ResourceSpecs(context.Background())
 	require.NoError(t, err)
 

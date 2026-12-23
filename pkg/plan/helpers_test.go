@@ -18,7 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/kube"
@@ -26,6 +25,7 @@ import (
 	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
+	"github.com/werf/nelm/v2/pkg/test"
 )
 
 var (
@@ -219,6 +219,27 @@ func makeUntouchedInfo(name, namespace string, gvk schema.GroupVersionKind) *Ins
 	}
 }
 
+func newFrozenUpdateReleaseHistory(t *testing.T) *release.History {
+	t.Helper()
+
+	ctx := t.Context()
+	store, err := release.NewReleaseStorage(ctx, "ns", "memory", nil, release.ReleaseStorageOptions{})
+	require.NoError(t, err)
+	history, err := release.BuildHistory(ctx, "app", store, release.BuildHistoryOptions{})
+	require.NoError(t, err)
+
+	persisted := &helmrelease.Release{Name: "app", Namespace: "ns", Version: 1, Manifest: testConfigMapManifest("persisted"), Info: &helmrelease.Info{
+		Status:      helmreleasecommon.StatusPendingUpgrade,
+		Description: "persisted",
+		Deleted:     time.Unix(50, 0).UTC(),
+		Notes:       "persisted notes",
+		Annotations: map[string]string{"owner": "persisted"},
+	}}
+	require.NoError(t, history.CreateRelease(ctx, test.NewRelease(ctx, t, persisted)))
+
+	return history
+}
+
 func buildTestPlan(ops []*Operation, deps map[int][]int) *Plan {
 	p := NewPlan()
 
@@ -297,41 +318,15 @@ func makeResourceMeta(name, namespace string, gvk schema.GroupVersionKind) *spec
 	}
 }
 
-func newFrozenUpdateReleaseHistory(t *testing.T) *release.History {
+func newTestReleaseForPlan(ctx context.Context, t *testing.T, name, namespace string, version int, status helmreleasecommon.Status) *release.Release {
 	t.Helper()
 
-	ctx := t.Context()
-	store, err := release.NewReleaseStorage(ctx, "ns", "memory", nil, release.ReleaseStorageOptions{})
-	require.NoError(t, err)
-	history, err := release.BuildHistory(ctx, "app", store, release.BuildHistoryOptions{})
-	require.NoError(t, err)
-
-	persisted := &helmrelease.Release{Name: "app", Namespace: "ns", Version: 1, Manifest: "persisted manifest", Info: &helmrelease.Info{
-		Status:      helmreleasecommon.StatusPendingUpgrade,
-		Description: "persisted",
-		Deleted:     time.Unix(50, 0).UTC(),
-		Notes:       "persisted notes",
-		Annotations: map[string]string{"owner": "persisted"},
-	}}
-	acc, err := helmrel.NewAccessor(persisted)
-	require.NoError(t, err)
-	require.NoError(t, history.CreateRelease(ctx, release.NewReleaseFromAccessor(acc)))
-
-	return history
-}
-
-func newTestReleaseForPlan(t *testing.T, name, namespace string, version int, status helmreleasecommon.Status) *release.Release {
-	t.Helper()
-
-	acc, err := helmrel.NewAccessor(&helmrelease.Release{
+	return test.NewRelease(ctx, t, &helmrelease.Release{
 		Name:      name,
 		Namespace: namespace,
 		Version:   version,
 		Info:      &helmrelease.Info{Status: status},
 	})
-	require.NoError(t, err)
-
-	return release.NewReleaseFromAccessor(acc)
 }
 
 func operationIDs(ops []progrep.Operation) []string {
@@ -440,6 +435,10 @@ func storedTestRelease(ctx context.Context, t *testing.T, history *release.Histo
 	require.NoError(t, err)
 
 	return data
+}
+
+func testConfigMapManifest(name string) string {
+	return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + name + "\n  namespace: ns\ndata:\n  key: value\n"
 }
 
 func trackingTestOperations(categories []OperationCategory) []*Operation {

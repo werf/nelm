@@ -13,7 +13,8 @@ import (
 
 type Revision struct {
 	Deleting bool `json:"deleting,omitempty"`
-	// Annotations is nil when a stored revision keeps them only in its body.
+	// Annotations is nil when they must be read from the body: a release held in memory has no
+	// storage annotations, and a release stored by Helm keeps them only in its body.
 	Annotations map[string]string `json:"annotations,omitempty"`
 	// Labels are the storage labels of the revision. A release held in memory has the labels
 	// it was built with.
@@ -27,8 +28,13 @@ type Revision struct {
 }
 
 func NewRevisionFromAccessor(rel helmrel.Accessor) Revision {
+	var annotations map[string]string
+	if rel.Annotations()[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+		annotations = maps.Clone(rel.Annotations())
+	}
+
 	return Revision{
-		Annotations: maps.Clone(rel.Annotations()),
+		Annotations: annotations,
 		Labels:      maps.Clone(rel.Labels()),
 		Name:        rel.Name(),
 		Namespace:   rel.Namespace(),

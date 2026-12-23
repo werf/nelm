@@ -53,21 +53,21 @@ func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevRe
 			Must:                   ReleaseTypeInstall,
 			MustFailOnFailedDeploy: true,
 			Release:                newRel,
-			Revision:               releaseRevision(newRel),
+			Revision:               newRel.Revision(),
 		})
 	case common.DeployTypeUpgrade:
 		infos = append(infos, &ReleaseInfo{
 			Must:                   ReleaseTypeUpgrade,
 			MustFailOnFailedDeploy: true,
 			Release:                newRel,
-			Revision:               releaseRevision(newRel),
+			Revision:               newRel.Revision(),
 		})
 	case common.DeployTypeRollback:
 		infos = append(infos, &ReleaseInfo{
 			Must:                   ReleaseTypeRollback,
 			MustFailOnFailedDeploy: true,
 			Release:                newRel,
-			Revision:               releaseRevision(newRel),
+			Revision:               newRel.Revision(),
 		})
 	default:
 		panic("unexpected deploy type")
@@ -87,7 +87,7 @@ func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevRe
 		infos = append(infos, &ReleaseInfo{
 			Must:     must,
 			Release:  rel,
-			Revision: releaseRevision(rel),
+			Revision: rel.Revision(),
 		})
 	}
 
@@ -131,14 +131,4 @@ func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Revisio
 	})
 
 	return infos, nil
-}
-
-// releaseRevision is the metadata of a revision, read without the storage.
-func releaseRevision(rel *release.Release) release.Revision {
-	return release.Revision{
-		Name:      rel.Name(),
-		Namespace: rel.Namespace(),
-		Status:    rel.Status().String(),
-		Version:   rel.Version(),
-	}
 }

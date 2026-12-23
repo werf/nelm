@@ -358,7 +358,7 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 			return r != nil && r.Version() == revision.Version
 		})
 		if !found {
-			rel = release.NewReleaseFromRevision(revision, history)
+			rel = release.NewReleaseFromRevision(ctx, revision, history)
 		}
 
 		if err := rel.LoadHead(ctx); err != nil {
@@ -578,7 +578,7 @@ func selectLastReleases(ctx context.Context, history *release.History) (*release
 		return nil, nil, nil
 	}
 
-	last := release.NewReleaseFromRevision(lastRevision, history)
+	last := release.NewReleaseFromRevision(ctx, lastRevision, history)
 
 	deployedRevision, found := lo.Last(release.DeployedRevisions(revisions))
 	if !found {
@@ -589,7 +589,7 @@ func selectLastReleases(ctx context.Context, history *release.History) (*release
 		return last, last, nil
 	}
 
-	return last, release.NewReleaseFromRevision(deployedRevision, history), nil
+	return last, release.NewReleaseFromRevision(ctx, deployedRevision, history), nil
 }
 
 func setEnvUntilRestore(name, value string) func() {

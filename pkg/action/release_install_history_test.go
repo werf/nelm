@@ -2,17 +2,17 @@ package action
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
+	chartv2 "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/release"
+	"github.com/werf/nelm/v2/pkg/test"
 )
 
 func TestLoadDeployedAndPendingReleases_KeepsOnlyDeployedAndPendingStatuses(t *testing.T) {
@@ -136,16 +136,14 @@ func newTestDeployedRevision(name string, version int, status helmreleasestatus.
 	}
 }
 
-func newTestReleaseForAction(name string, version int, status helmreleasestatus.Status) (*release.Release, error) {
-	acc, err := helmrel.NewAccessor(&helmrelease.Release{
+func newTestReleaseForAction(ctx context.Context, t *testing.T, name string, version int, status helmreleasestatus.Status) *release.Release {
+	t.Helper()
+
+	return test.NewRelease(ctx, t, &helmrelease.Release{
 		Name:      name,
 		Namespace: "mynamespace",
 		Version:   version,
 		Info:      &helmrelease.Info{Status: status},
+		Chart:     &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "chart", Version: "1.0.0", APIVersion: chartv2.APIVersionV2}},
 	})
-	if err != nil {
-		return nil, fmt.Errorf("new release accessor: %w", err)
-	}
-
-	return release.NewReleaseFromAccessor(acc), nil
 }

@@ -89,7 +89,7 @@ func TestHistoryCreateRequiresWholeRelease(t *testing.T) {
 	s.client.ClearActions()
 	s.metadataClient.ClearActions()
 
-	stored := NewReleaseFromRevision(revisions[0], h)
+	stored := NewReleaseFromRevision(t.Context(), revisions[0], h)
 	require.ErrorContains(t, h.CreateRelease(ctx, stored), "not loaded as a whole", "a revision that was not read as a whole is rejected without reading the storage")
 	assert.Zero(t, countActions(s.client.Actions(), "get"))
 	assert.Zero(t, countActions(s.metadataClient.Actions(), "list"))

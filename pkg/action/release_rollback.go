@@ -219,7 +219,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return rel != nil && rel.Version() == target.Version
 	})
 	if !found {
-		rollbackTarget = release.NewReleaseFromRevision(target, history)
+		rollbackTarget = release.NewReleaseFromRevision(ctx, target, history)
 	}
 
 	// The rollback needs the whole target revision: its chart, configuration and notes make the new

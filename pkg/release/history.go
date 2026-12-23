@@ -31,7 +31,7 @@ type History struct {
 	updateLock          sync.Mutex
 }
 
-// CreateRelease records a revision held in memory as a whole; it does not read the storage for it.
+// CreateRelease records a revision held in memory as a whole. It does not read the storage for it.
 func (h *History) CreateRelease(ctx context.Context, rel *Release) error {
 	if h.releaseName != rel.Name() {
 		return errors.New("release name differs from history")
@@ -54,6 +54,10 @@ func (h *History) CreateRelease(ctx context.Context, rel *Release) error {
 	full, err = full.Copy()
 	if err != nil {
 		return fmt.Errorf("copy release to create: %w", err)
+	}
+
+	if status := rel.Status(); status != "" {
+		full.SetStatus(status)
 	}
 
 	now := time.Now()

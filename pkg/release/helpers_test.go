@@ -659,7 +659,7 @@ func historyTestRelease(ctx context.Context, history *History, version int) (hel
 		return nil, ErrReleaseNotFound
 	}
 
-	rel, err := testFullRelease(ctx, NewReleaseFromRevision(revision, history))
+	rel, err := testFullRelease(ctx, NewReleaseFromRevision(ctx, revision, history))
 	if err != nil {
 		return nil, fmt.Errorf("load test revision %d: %w", version, err)
 	}
@@ -997,7 +997,7 @@ func loadLastTestRevision(ctx context.Context, history *History, opts LoadRevisi
 		return nil, false, nil
 	}
 
-	rel := NewReleaseFromRevision(revision, history)
+	rel := NewReleaseFromRevision(ctx, revision, history)
 	if _, err := rel.data(ctx, opts, rel.loadRevision); err != nil {
 		return nil, false, fmt.Errorf("load latest test revision: %w", err)
 	}
@@ -1431,7 +1431,7 @@ func updateTestRevisionState(ctx context.Context, t *testing.T, storage *Release
 	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
 	require.NoError(t, err)
 
-	rel := NewReleaseFromRevision(revision, history).WithStatus(ctx, state.Status)
+	rel := NewReleaseFromRevision(t.Context(), revision, history).WithStatus(ctx, state.Status)
 	if err := history.UpdateReleaseState(ctx, rel, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}); err != nil {
 		return fmt.Errorf("update test revision: %w", err)
 	}

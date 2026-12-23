@@ -3,6 +3,7 @@ package release
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -22,6 +23,17 @@ import (
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
+
+func TestRelease_InMemoryChartDiffPatches(t *testing.T) {
+	rls := newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed)
+	rls.Chart = &v2chart.Chart{Metadata: &v2chart.Metadata{Name: "chart", Version: "1.0.0", APIVersion: v2chart.APIVersionV2}}
+	rls.Chart.Files = []*chartcommon.File{{Name: "patches.yaml", Data: []byte("diffPatches:\n- patch: '.data.value += \"R\"'\n")}}
+
+	patches, err := NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(rls))).ChartDiffPatches(t.Context())
+	require.NoError(t, err)
+	require.Len(t, patches, 1)
+	assert.Equal(t, `.data.value += "R"`, patches[0].Patch)
+}
 
 func TestRelease_InMemoryLoadAndResourceSpecsDoNotConvertTheRelease(t *testing.T) {
 	acc, err := helmrel.NewAccessor(newTestReleaseWithStatus("app", 1, helmreleasecommon.StatusDeployed))
@@ -58,7 +70,7 @@ func TestRelease_InMemoryMetadataIsFilledFromAccessor(t *testing.T) {
 
 func TestRelease_LatestSelectorReadsGroupsOfOneRevision(t *testing.T) {
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("app", 1)}}
-	rel := NewReleaseFromRevision(Revision{Name: "app", Namespace: testNamespace}, loader)
+	rel := NewReleaseFromRevision(t.Context(), Revision{Name: "app", Namespace: testNamespace}, loader)
 
 	_, err := rel.Notes(t.Context())
 	require.NoError(t, err)
@@ -75,7 +87,7 @@ func TestRelease_LatestSelectorReadsGroupsOfOneRevision(t *testing.T) {
 
 func TestRelease_LoadHeadReadsNoGroups(t *testing.T) {
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("app", 1)}}
-	rel := NewReleaseFromRevision(Revision{Name: "app", Namespace: testNamespace, Version: 1}, loader)
+	rel := NewReleaseFromRevision(t.Context(), Revision{Name: "app", Namespace: testNamespace, Version: 1}, loader)
 
 	require.NoError(t, rel.LoadHead(t.Context()))
 	assert.Equal(t, []LoadRevisionOptions{{}}, loader.loads)
@@ -93,7 +105,7 @@ func TestRelease_LoadHeadReadsNoGroups(t *testing.T) {
 
 func TestRelease_MarshalDoesNotReadGroups(t *testing.T) {
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("app", 1)}}
-	rel := NewReleaseFromRevision(Revision{Name: "app", Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String()}, loader)
+	rel := NewReleaseFromRevision(t.Context(), Revision{Name: "app", Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String()}, loader)
 
 	_, err := rel.ResourceSpecs(t.Context())
 	require.NoError(t, err)
@@ -120,7 +132,7 @@ func TestRelease_NilRoundTrip(t *testing.T) {
 
 func TestRelease_RejectsLoadedRevisionOfAnotherIdentity(t *testing.T) {
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("other", 1)}}
-	rel := NewReleaseFromRevision(Revision{Name: "app", Namespace: testNamespace, Version: 1}, loader)
+	rel := NewReleaseFromRevision(t.Context(), Revision{Name: "app", Namespace: testNamespace, Version: 1}, loader)
 
 	_, err := rel.ResourceSpecs(t.Context())
 	require.ErrorIs(t, err, ErrReleaseUndecodable)
@@ -269,13 +281,13 @@ func TestRelease_StoredAnnotationsReadHeadOnlyWithoutMetadata(t *testing.T) {
 	s.client.ClearActions()
 	s.metadataClient.ClearActions()
 
-	stored := NewReleaseFromRevision(revision, history)
+	stored := NewReleaseFromRevision(ctx, revision, history)
 	annotations, err := stored.Annotations(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"owner": "team", storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, annotations)
 	assert.Zero(t, countActions(s.client.Actions(), "get"), "annotations of a Nelm release come from the history metadata")
 
-	legacy := NewReleaseFromRevision(Revision{Name: rel.Name, Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String()}, history)
+	legacy := NewReleaseFromRevision(t.Context(), Revision{Name: rel.Name, Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String()}, history)
 	legacy.body.revision.Annotations = nil
 	annotations, err = legacy.Annotations(ctx)
 	require.NoError(t, err)
@@ -283,11 +295,11 @@ func TestRelease_StoredAnnotationsReadHeadOnlyWithoutMetadata(t *testing.T) {
 	assert.Equal(t, 1, countActions(s.client.Actions(), "get"), "a release that keeps annotations only in its body is read")
 }
 
-func TestRelease_StoredChartSummaryAndPatchesNeedNoArchive(t *testing.T) {
+func TestRelease_StoredChartDiffPatchesNeedNoArchive(t *testing.T) {
 	ctx := t.Context()
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rel := multipartTestRelease(t, 1)
-	rel.Chart.Files = []*chartcommon.File{{Name: "patches.yaml", Data: []byte("diffPatches: []\n")}}
+	rel.Chart.Files = []*chartcommon.File{{Name: "patches.yaml", Data: []byte("diffPatches:\n- patch: '.data.value += \"R\"'\n")}}
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
 	history, err := BuildHistory(ctx, rel.Name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
@@ -296,18 +308,14 @@ func TestRelease_StoredChartSummaryAndPatchesNeedNoArchive(t *testing.T) {
 	revision, found := lo.Last(historyRevisions(t, history))
 	require.True(t, found)
 
-	stored := NewReleaseFromRevision(revision, history)
+	stored := NewReleaseFromRevision(ctx, revision, history)
 
 	s.client.ClearActions()
 
-	summary, err := stored.ChartSummary(ctx)
+	patches, err := stored.ChartDiffPatches(ctx)
 	require.NoError(t, err)
-	require.NotNil(t, summary)
-	assert.Equal(t, "chart", summary.Name)
-
-	patches, err := stored.Patches(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, "diffPatches: []\n", string(patches))
+	require.Len(t, patches, 1)
+	assert.Equal(t, `.data.value += "R"`, patches[0].Patch)
 	assert.Empty(t, groupPartReads(s, "archive"))
 }
 
@@ -326,7 +334,7 @@ func TestRelease_StoredLabelsNeedNoHeadRead(t *testing.T) {
 	s.client.ClearActions()
 	s.metadataClient.ClearActions()
 
-	stored := NewReleaseFromRevision(revision, history)
+	stored := NewReleaseFromRevision(ctx, revision, history)
 	labels, err := stored.Labels(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, "helm", labels["owner"], "the storage labels are kept")
@@ -346,7 +354,7 @@ func TestRelease_StoredMetadataIsNotShared(t *testing.T) {
 	data.Labels = map[string]string{"user": "label"}
 	data.Config = map[string]any{"nested": map[string]any{"user": "config"}}
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: data}}
-	rel := NewReleaseFromRevision(Revision{Name: "app", Namespace: testNamespace, Version: 1}, loader)
+	rel := NewReleaseFromRevision(t.Context(), Revision{Name: "app", Namespace: testNamespace, Version: 1}, loader)
 
 	annotations, err := rel.Annotations(t.Context())
 	require.NoError(t, err)
@@ -365,9 +373,9 @@ func TestRelease_StoredMetadataIsNotShared(t *testing.T) {
 	config, err := rel.Config(t.Context())
 	require.NoError(t, err)
 
-	config["nested"].(map[string]any)["user"] = "changed"
-
-	assert.Equal(t, "config", data.Config["nested"].(map[string]any)["user"])
+	nested, err := rel.Config(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, reflect.ValueOf(config["nested"]).Pointer(), reflect.ValueOf(nested["nested"]).Pointer(), "the configuration of the revision is returned as is and must not be modified")
 }
 
 func TestRelease_StoredMultipartReadsEachGroupOnce(t *testing.T) {
@@ -382,7 +390,7 @@ func TestRelease_StoredMultipartReadsEachGroupOnce(t *testing.T) {
 	revision, found := lo.Last(historyRevisions(t, history))
 	require.True(t, found)
 
-	stored := NewReleaseFromRevision(revision, history)
+	stored := NewReleaseFromRevision(ctx, revision, history)
 	superseded := stored.WithStatus(ctx, helmreleasecommon.StatusSuperseded)
 
 	s.client.ClearActions()

@@ -5,13 +5,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	v2release "github.com/werf/nelm/v2/pkg/helm/intern/release/v2"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
+	"github.com/werf/nelm/v2/pkg/common"
+	v3chart "github.com/werf/nelm/v2/pkg/helm/intern/chart/v3"
+	chart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
 	status "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/release"
+	"github.com/werf/nelm/v2/pkg/test"
 )
 
 func TestExecUpdateReleaseOfMissingRevision(t *testing.T) {
@@ -167,14 +170,13 @@ func TestReadinessTrackerOptionsIgnoreLogs(t *testing.T) {
 func TestUpdateReleaseRejectsUnserializableV2Release(t *testing.T) {
 	ctx := t.Context()
 	history := newFrozenUpdateReleaseHistory(t)
-	planned := &v2release.Release{Name: "app", Namespace: "ns", Version: 1, Info: &v2release.Info{Status: status.StatusFailed}, Config: map[string]any{"invalid": func() {}}}
-	acc, err := helmrel.NewAccessor(planned)
+	planned, err := release.NewRelease("app", "ns", 1, common.DeployTypeUpgrade, nil, lo.Must(chart.NewAccessor(&v3chart.Chart{Metadata: &v3chart.Metadata{Name: "chart", Version: "1.0.0", APIVersion: v3chart.APIVersionV3}})), map[string]any{"invalid": func() {}}, release.ReleaseOptions{})
 	require.NoError(t, err)
 
-	op := &Operation{Config: &OperationConfigUpdateRelease{Release: release.NewReleaseFromAccessor(acc), KeepDeployedTimestamps: true}}
+	op := &Operation{Config: &OperationConfigUpdateRelease{Release: planned.WithStatus(ctx, status.StatusFailed), KeepDeployedTimestamps: true}}
 	require.ErrorContains(t, execOpUpdateRelease(ctx, op, history), "unsupported type")
 
 	got := storedTestRelease(ctx, t, history, 1)
 	assert.Equal(t, status.StatusPendingUpgrade, status.Status(got.Revision.Status))
-	assert.Equal(t, "persisted manifest", got.Resources.Manifest)
+	assert.Equal(t, test.NormalizeManifest(ctx, t, "ns", testConfigMapManifest("persisted")), test.NormalizeManifest(ctx, t, "ns", got.Resources.Manifest))
 }

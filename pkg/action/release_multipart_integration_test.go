@@ -39,6 +39,7 @@ import (
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/release"
+	"github.com/werf/nelm/v2/pkg/test"
 )
 
 func TestMultipartProxyAuthentication(t *testing.T) {
@@ -472,7 +473,7 @@ func TestMultipartUninstallKubernetesAPI(t *testing.T) {
 					prev.Version = i + 2
 					prev.Info.Status = status
 
-					require.NoError(t, history.CreateRelease(ctx, release.NewReleaseFromAccessor(original)))
+					require.NoError(t, history.CreateRelease(ctx, test.NewRelease(ctx, t, prev)))
 				}
 
 				for _, autoRollback := range []bool{false, true} {

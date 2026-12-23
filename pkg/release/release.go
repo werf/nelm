@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	"github.com/mitchellh/copystructure"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -162,37 +161,37 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 	switch chartObj := chrt.Charter().(type) {
 	case *helmchart.Chart:
 		releaser = &helmrelease.Release{
-			Labels:           opts.Labels,
-			Namespace:        namespace,
-			Chart:            chartObj,
 			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
+			Manifest:         strings.Join(regularResources, "\n---\n"),
+			Namespace:        namespace,
+			Name:             name,
+			Hooks:            v1HookResources,
 			Version:          revision,
 			Config:           releaseConfig,
-			Name:             name,
-			Manifest:         strings.Join(regularResources, "\n---\n"),
-			Hooks:            v1HookResources,
 			Info: &helmrelease.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
+			Labels: opts.Labels,
+			Chart:  chartObj,
 		}
 	case *v3chart.Chart:
 		releaser = &v2release.Release{
-			Labels:           opts.Labels,
-			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
-			Config:           releaseConfig,
-			Hooks:            v2HookResources,
-			Namespace:        namespace,
-			Name:             name,
-			Version:          revision,
+			Hooks:     v2HookResources,
+			Namespace: namespace,
+			Chart:     chartObj,
+			Name:      name,
 			Info: &v2release.Info{
 				Status:      status,
 				Notes:       opts.Notes,
 				Annotations: opts.InfoAnnotations,
 			},
-			Chart:    chartObj,
-			Manifest: strings.Join(regularResources, "\n---\n"),
+			Manifest:         strings.Join(regularResources, "\n---\n"),
+			Labels:           opts.Labels,
+			Config:           releaseConfig,
+			Version:          revision,
+			UnstoredManifest: strings.Join(unstoredResources, "\n---\n"),
 		}
 	default:
 		return nil, fmt.Errorf("unexpected chart type: %T", chrt.Charter())
@@ -203,30 +202,29 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 		return nil, fmt.Errorf("wrap release: %w", err)
 	}
 
-	return NewReleaseFromAccessor(acc), nil
-}
-
-// NewReleaseFromAccessor wraps a whole release held in memory.
-func NewReleaseFromAccessor(acc helmrel.Accessor) *Release {
-	return &Release{
-		body: &releaseBody{
-			full:     acc,
-			revision: NewRevisionFromAccessor(acc),
-		},
-		status: helmreleasecommon.Status(acc.Status()),
-	}
+	return newReleaseFromAccessor(acc), nil
 }
 
 // NewReleaseFromRevision returns a stored revision without reading its body. A revision selected
 // by version zero is the latest one; it is resolved by the first read, and the remaining groups are
 // read from the revision that was selected.
-func NewReleaseFromRevision(revision Revision, loader RevisionLoader) *Release {
+func NewReleaseFromRevision(ctx context.Context, revision Revision, loader RevisionLoader) *Release {
 	return &Release{
 		body: &releaseBody{
 			loader:   loader,
 			revision: revision,
 		},
 		status: helmreleasecommon.Status(revision.Status),
+	}
+}
+
+func newReleaseFromAccessor(acc helmrel.Accessor) *Release {
+	return &Release{
+		body: &releaseBody{
+			full:     acc,
+			revision: NewRevisionFromAccessor(acc),
+		},
+		status: helmreleasecommon.Status(acc.Status()),
 	}
 }
 
@@ -262,34 +260,54 @@ func (r *Release) Chart(ctx context.Context) (chart.Accessor, error) {
 	return accessor, nil
 }
 
-// ChartSummary returns the chart metadata without reading the archive group.
-func (r *Release) ChartSummary(ctx context.Context) (*ReleaseSummaryChart, error) {
+// ChartDiffPatches returns the diff patches of the patches.yaml of the root chart saved in the
+// release, or nil without the file. Reading them never needs the archive group.
+func (r *Release) ChartDiffPatches(ctx context.Context) ([]spec.Patch, error) {
+	saved, chartScope := []byte(nil), ""
+
 	if r.body.loader == nil {
-		return chartSummary(r.body.full.Chart()), nil
+		acc, err := chart.NewAccessor(r.body.full.Chart())
+		if err != nil {
+			return nil, fmt.Errorf("access release chart: %w", err)
+		}
+
+		chartScope = acc.Name()
+		if file, found := lo.Find(acc.Files(), func(file *chartcommon.File) bool { return file != nil && file.Name == "patches.yaml" }); found {
+			saved = file.Data
+		}
+	} else {
+		data, err := r.data(ctx, LoadRevisionOptions{Resources: true}, r.loadRevision)
+		if err != nil {
+			return nil, fmt.Errorf("get release chart diff patches: %w", err)
+		}
+
+		saved = data.Resources.Patches
+		if data.Chart != nil {
+			chartScope = data.Chart.Name
+		}
 	}
 
-	data, err := r.data(ctx, LoadRevisionOptions{}, r.loadRevision)
+	if saved == nil {
+		return nil, nil
+	}
+
+	patches, err := spec.ParseChartPatchesData(ctx, saved, chartScope)
 	if err != nil {
-		return nil, fmt.Errorf("get release chart summary: %w", err)
+		return nil, fmt.Errorf("parse release chart diff patches: %w", err)
 	}
 
-	return copyMultipartChartSummary(data.Chart), nil
+	return patches.Diff, nil
 }
 
-// Config returns a copy of the configuration saved in the release, reading the resources group of a
-// stored revision if needed.
+// Config returns the configuration saved in the release, reading the resources group of a stored
+// revision if needed. The map is shared by the values of the release and must not be modified.
 func (r *Release) Config(ctx context.Context) (map[string]any, error) {
 	acc, err := r.accessor(ctx, LoadRevisionOptions{Resources: true})
 	if err != nil {
 		return nil, fmt.Errorf("get release config: %w", err)
 	}
 
-	config, err := copystructure.Copy(acc.Config())
-	if err != nil {
-		return nil, fmt.Errorf("copy release config: %w", err)
-	}
-
-	return config.(map[string]any), nil
+	return acc.Config(), nil
 }
 
 // Labels returns a copy of the storage labels of the revision. A revision that was not read yet
@@ -398,30 +416,6 @@ func (r *Release) Notes(ctx context.Context) (string, error) {
 	return acc.Notes(), nil
 }
 
-// Patches returns the patches.yaml of the root chart saved in the release, or nil without one.
-// Subcharts are not stored in a release. Reading the patches never needs the archive group.
-func (r *Release) Patches(ctx context.Context) ([]byte, error) {
-	if r.body.loader == nil {
-		acc, err := chart.NewAccessor(r.body.full.Chart())
-		if err != nil {
-			return nil, fmt.Errorf("access release chart: %w", err)
-		}
-
-		if file, found := lo.Find(acc.Files(), func(file *chartcommon.File) bool { return file != nil && file.Name == "patches.yaml" }); found {
-			return file.Data, nil
-		}
-
-		return nil, nil
-	}
-
-	data, err := r.data(ctx, LoadRevisionOptions{Resources: true}, r.loadRevision)
-	if err != nil {
-		return nil, fmt.Errorf("get release patches: %w", err)
-	}
-
-	return data.Resources.Patches, nil
-}
-
 // ResourceSpecs converts the resources of the release to resource specs. The specs are new objects
 // that do not change the release.
 func (r *Release) ResourceSpecs(ctx context.Context) ([]*spec.ResourceSpec, error) {
@@ -430,12 +424,17 @@ func (r *Release) ResourceSpecs(ctx context.Context) ([]*spec.ResourceSpec, erro
 		return nil, fmt.Errorf("get release resources: %w", err)
 	}
 
-	specs, err := ReleaseToResourceSpecs(ctx, acc, r.Namespace())
+	specs, err := releaseToResourceSpecs(ctx, acc, r.Namespace())
 	if err != nil {
 		return nil, fmt.Errorf("convert resources of revision %d: %w", r.Version(), err)
 	}
 
 	return specs, nil
+}
+
+// Revision is the storage metadata of the revision, read without the storage.
+func (r *Release) Revision() Revision {
+	return r.body.revision
 }
 
 // Status is the status of this value or, until one is known, the stored one.
@@ -486,7 +485,7 @@ func (r *Release) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("wrap release: %w", err)
 	}
 
-	*r = *NewReleaseFromAccessor(acc)
+	*r = *newReleaseFromAccessor(acc)
 
 	return nil
 }
@@ -795,8 +794,49 @@ func IsReleaseUpToDate(ctx context.Context, prevRel, newRel *Release) (IsRelease
 	return IsReleaseUpToDateResult{UpToDate: true}, nil
 }
 
+func cleanUnstruct(unstruct *unstructured.Unstructured) *unstructured.Unstructured {
+	cleaned := spec.CleanUnstruct(unstruct, spec.CleanUnstructOptions{
+		CleanManagedFields:      true,
+		CleanReleaseAnnosLabels: true,
+		CleanRuntimeData:        true,
+		CleanWerfIoRuntimeAnnos: true,
+	})
+
+	// Empty or null annotations and labels must compare equal to absent ones: resources rebuilt from
+	// a stored release (e.g. on rollback) get empty maps instead of none, and cleaning above can empty them too.
+	for _, field := range []string{"annotations", "labels"} {
+		value, found, err := unstructured.NestedFieldNoCopy(cleaned.Object, "metadata", field)
+		if err != nil || !found {
+			continue
+		}
+
+		if m, isMap := value.(map[string]interface{}); value == nil || isMap && len(m) == 0 {
+			unstructured.RemoveNestedField(cleaned.Object, "metadata", field)
+		}
+	}
+
+	return cleaned
+}
+
+// Values of a stored release are decoded from JSON (numbers become float64), while fresh values keep
+// the types they were parsed with (e.g. int64 from set values). Round-trip both through JSON so that only
+// changes that survive storage are detected.
+func jsonRoundTripConfig(config map[string]any) (map[string]any, error) {
+	data, err := json.Marshal(config)
+	if err != nil {
+		return nil, fmt.Errorf("marshal values: %w", err)
+	}
+
+	var result map[string]any
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("unmarshal values: %w", err)
+	}
+
+	return result, nil
+}
+
 // Constructs ResourceSpecs from a Release object.
-func ReleaseToResourceSpecs(ctx context.Context, rel helmrel.Accessor, releaseNamespace string) ([]*spec.ResourceSpec, error) {
+func releaseToResourceSpecs(ctx context.Context, rel helmrel.Accessor, releaseNamespace string) ([]*spec.ResourceSpec, error) {
 	var resources []*spec.ResourceSpec
 	for _, manifest := range util.SplitManifests(rel.UnstoredManifest()) {
 		if res, err := spec.NewResourceSpecFromManifest(ctx, manifest, releaseNamespace, spec.ResourceSpecOptions{
@@ -837,66 +877,6 @@ func ReleaseToResourceSpecs(ctx context.Context, rel helmrel.Accessor, releaseNa
 	}
 
 	return resources, nil
-}
-
-func chartSummary(chrt chart.Charter) *ReleaseSummaryChart {
-	switch c := chrt.(type) {
-	case *helmchart.Chart:
-		if c.Metadata == nil {
-			return nil
-		}
-
-		return &ReleaseSummaryChart{AppVersion: c.Metadata.AppVersion, Name: c.Metadata.Name, Version: c.Metadata.Version}
-	case *v3chart.Chart:
-		if c.Metadata == nil {
-			return nil
-		}
-
-		return &ReleaseSummaryChart{AppVersion: c.Metadata.AppVersion, Name: c.Metadata.Name, Version: c.Metadata.Version}
-	}
-
-	return nil
-}
-
-func cleanUnstruct(unstruct *unstructured.Unstructured) *unstructured.Unstructured {
-	cleaned := spec.CleanUnstruct(unstruct, spec.CleanUnstructOptions{
-		CleanManagedFields:      true,
-		CleanReleaseAnnosLabels: true,
-		CleanRuntimeData:        true,
-		CleanWerfIoRuntimeAnnos: true,
-	})
-
-	// Empty or null annotations and labels must compare equal to absent ones: resources rebuilt from
-	// a stored release (e.g. on rollback) get empty maps instead of none, and cleaning above can empty them too.
-	for _, field := range []string{"annotations", "labels"} {
-		value, found, err := unstructured.NestedFieldNoCopy(cleaned.Object, "metadata", field)
-		if err != nil || !found {
-			continue
-		}
-
-		if m, isMap := value.(map[string]interface{}); value == nil || isMap && len(m) == 0 {
-			unstructured.RemoveNestedField(cleaned.Object, "metadata", field)
-		}
-	}
-
-	return cleaned
-}
-
-// Values of a stored release are decoded from JSON (numbers become float64), while fresh values keep
-// the types they were parsed with (e.g. int64 from set values). Round-trip both through JSON so that only
-// changes that survive storage are detected.
-func jsonRoundTripConfig(config map[string]any) (map[string]any, error) {
-	data, err := json.Marshal(config)
-	if err != nil {
-		return nil, fmt.Errorf("marshal values: %w", err)
-	}
-
-	var result map[string]any
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("unmarshal values: %w", err)
-	}
-
-	return result, nil
 }
 
 func resourceSpecToManifest(name, namespace string, revision int, res *spec.ResourceSpec) (string, error) {

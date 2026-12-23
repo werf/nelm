@@ -34,7 +34,7 @@ func TestHistoryStatusUpdateChangesOnlyTargetStatus(t *testing.T) {
 				s.client.ClearActions()
 				s.metadataClient.ClearActions()
 
-				target := NewReleaseFromRevision(revision, h).WithStatus(ctx, helmreleasecommon.StatusSuperseded)
+				target := NewReleaseFromRevision(t.Context(), revision, h).WithStatus(ctx, helmreleasecommon.StatusSuperseded)
 				require.NoError(t, h.UpdateReleaseState(ctx, target, UpdateReleaseStateOptions{KeepDeployedTimestamps: true}))
 
 				assert.Equal(t, []string{head.Key}, testGetNames(s.client.Actions()), "one read of the head and none of the parts")

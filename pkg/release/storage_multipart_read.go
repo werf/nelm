@@ -324,7 +324,7 @@ func RevisionDataToResourceSpecs(ctx context.Context, data *RevisionData, releas
 		return nil, fmt.Errorf("wrap release resources: %w", err)
 	}
 
-	specs, err := ReleaseToResourceSpecs(ctx, acc, releaseNamespace)
+	specs, err := releaseToResourceSpecs(ctx, acc, releaseNamespace)
 	if err != nil {
 		return nil, fmt.Errorf("convert release resources: %w", err)
 	}

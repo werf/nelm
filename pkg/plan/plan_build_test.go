@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrel "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	"github.com/werf/nelm/v2/pkg/plan"
@@ -313,7 +312,7 @@ func (s *BuildPlanSuite) TestBuildPlan() {
 			},
 			input: func() (installableInfos []*plan.InstallableResourceInfo, deletableInfos []*plan.DeletableResourceInfo, releaseInfos []*plan.ReleaseInfo, opts plan.BuildPlanOptions) {
 				return nil, nil, []*plan.ReleaseInfo{
-					defaultReleaseInfo(s.releaseName, s.releaseNamespace),
+					defaultReleaseInfo(s, s.releaseName, s.releaseNamespace),
 				}, plan.BuildPlanOptions{}
 			},
 			name: `create release`,
@@ -368,7 +367,7 @@ func (s *BuildPlanSuite) TestBuildPlan() {
 				return ops, adjMap
 			},
 			input: func() (installableInfos []*plan.InstallableResourceInfo, deletableInfos []*plan.DeletableResourceInfo, releaseInfos []*plan.ReleaseInfo, opts plan.BuildPlanOptions) {
-				relInfo := defaultReleaseInfo(s.releaseName, s.releaseNamespace)
+				relInfo := defaultReleaseInfo(s, s.releaseName, s.releaseNamespace)
 				relInfo.Must = plan.ReleaseTypeDelete
 				relInfo.MustFailOnFailedDeploy = false
 
@@ -1407,7 +1406,7 @@ func TestBuildPlanSuites(t *testing.T) {
 	suite.Run(t, new(BuildPlanSuite))
 }
 
-func defaultReleaseInfo(releaseName, releaseNamespace string) *plan.ReleaseInfo {
+func defaultReleaseInfo(s *BuildPlanSuite, releaseName, releaseNamespace string) *plan.ReleaseInfo {
 	rel := defaultRelease(releaseName, releaseNamespace)
 
 	return &plan.ReleaseInfo{
@@ -1417,7 +1416,7 @@ func defaultReleaseInfo(releaseName, releaseNamespace string) *plan.ReleaseInfo 
 			Status:    rel.Info.Status.String(),
 			Version:   rel.Version,
 		},
-		Release:                release.NewReleaseFromAccessor(lo.Must(helmrel.NewAccessor(rel))),
+		Release:                test.NewRelease(context.Background(), s.T(), rel),
 		Must:                   plan.ReleaseTypeInstall,
 		MustFailOnFailedDeploy: true,
 	}

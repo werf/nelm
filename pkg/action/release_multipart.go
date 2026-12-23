@@ -11,25 +11,13 @@ import (
 func resolveSavedDiffPatches(ctx context.Context, rel *release.Release, defaultDisable bool, files []string, legacy spec.Patches) (spec.CompiledPatches, error) {
 	var rules []spec.Patch
 
-	savedPatches, err := rel.Patches(ctx)
-	if err != nil {
-		return spec.CompiledPatches{}, fmt.Errorf("get saved patches: %w", err)
-	}
-
-	chartScope := ""
-	if summary, err := rel.ChartSummary(ctx); err != nil {
-		return spec.CompiledPatches{}, fmt.Errorf("get chart of saved patches: %w", err)
-	} else if summary != nil {
-		chartScope = summary.Name
-	}
-
-	if !defaultDisable && savedPatches != nil {
-		patches, err := spec.ParseChartPatchesData(ctx, savedPatches, chartScope)
+	if !defaultDisable {
+		saved, err := rel.ChartDiffPatches(ctx)
 		if err != nil {
-			return spec.CompiledPatches{}, fmt.Errorf("parse saved patches: %w", err)
+			return spec.CompiledPatches{}, fmt.Errorf("get saved chart patches: %w", err)
 		}
 
-		rules = append(rules, patches.Diff...)
+		rules = append(rules, saved...)
 	}
 
 	supplied, err := spec.LoadPatchesFiles(files)

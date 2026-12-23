@@ -186,43 +186,6 @@ func decodeStoredSummary(obj *storedObject, kubernetes bool) (*ReleaseSummary, b
 	return summary, multipart, nil
 }
 
-func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
-	name := obj.Labels[storageLabelName]
-	if name == "" {
-		return Revision{}, false, nil
-	}
-
-	suffix, found := strings.CutPrefix(obj.Key, "sh.helm.release.v1."+name+".v")
-	if !found {
-		return Revision{}, false, nil
-	}
-
-	version, err := strconv.Atoi(suffix)
-	if err != nil || version <= 0 || strconv.Itoa(version) != suffix {
-		return Revision{}, false, nil
-	}
-
-	if label := obj.Labels[storageLabelVersion]; label != suffix {
-		return Revision{}, false, fmt.Errorf("release object %q (namespace: %q): inconsistent version label %q", obj.Key, obj.Namespace, label)
-	}
-
-	var annotations map[string]string
-
-	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-		annotations = maps.Clone(obj.Annotations)
-	}
-
-	return Revision{
-		Annotations: annotations,
-		Deleting:    obj.deleting,
-		Labels:      storedObjectLabels(obj.Labels),
-		Name:        name,
-		Namespace:   obj.Namespace,
-		Status:      obj.Labels[storageLabelStatus],
-		Version:     version,
-	}, true, nil
-}
-
 func decodeReleaseBody(body []byte, target any) error {
 	reader := bufio.NewReader(base64.NewDecoder(base64.StdEncoding, bytes.NewReader(body)))
 
@@ -299,19 +262,51 @@ func releaseTime(raw json.RawMessage) (time.Time, error) {
 	return t, nil
 }
 
-func storageKey(name string, version int) string {
-	return fmt.Sprintf("sh.helm.release.v1.%s.v%d", name, version)
-}
-
-// storedObjectLabels are the labels a release keeps: the labels of its storage object without the
-// multipart storage markers.
-func storedObjectLabels(labels map[string]string) map[string]string {
-	result := maps.Clone(labels)
-	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartPlaceholderLabel} {
-		delete(result, key)
+func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
+	name := obj.Labels[storageLabelName]
+	if name == "" {
+		return Revision{}, false, nil
 	}
 
-	return result
+	suffix, found := strings.CutPrefix(obj.Key, "sh.helm.release.v1."+name+".v")
+	if !found {
+		return Revision{}, false, nil
+	}
+
+	version, err := strconv.Atoi(suffix)
+	if err != nil || version <= 0 || strconv.Itoa(version) != suffix {
+		return Revision{}, false, nil
+	}
+
+	if label := obj.Labels[storageLabelVersion]; label != suffix {
+		return Revision{}, false, fmt.Errorf("release object %q (namespace: %q): inconsistent version label %q", obj.Key, obj.Namespace, label)
+	}
+
+	var annotations map[string]string
+
+	if obj.Annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+		annotations = maps.Clone(obj.Annotations)
+	}
+
+	// The multipart markers locate the parts of a revision and are not labels of the release.
+	labels := maps.Clone(obj.Labels)
+	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartPlaceholderLabel} {
+		delete(labels, key)
+	}
+
+	return Revision{
+		Annotations: annotations,
+		Deleting:    obj.deleting,
+		Labels:      labels,
+		Name:        name,
+		Namespace:   obj.Namespace,
+		Status:      obj.Labels[storageLabelStatus],
+		Version:     version,
+	}, true, nil
+}
+
+func storageKey(name string, version int) string {
+	return fmt.Sprintf("sh.helm.release.v1.%s.v%d", name, version)
 }
 
 func withoutSystemLabels(labels map[string]string) map[string]string {
