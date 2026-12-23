@@ -1,0 +1,4 @@
+{
+  "symptom": "Both releases are deployed, but the resource disappeared after upgrading its former owner",
+  "topics": ["Helm upgrade", "--take-ownership", "helm.sh/resource-policy: keep", "Nelm adoption"]
+}

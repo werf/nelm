@@ -610,6 +610,8 @@ Default:
 nothing for general resources, "skip-delete" for the release Namespace, mapped from "helm.sh/resource-policy" if set
 ```
 
+Moving a resource between releases? See [why Helm upgrade can delete it after `--take-ownership` and how to keep it](cookbook/helm-upgrade-after-take-ownership/README.md).
+
 ### `werf.io/delete-propagation` annotation
 
 Set the deletion propagation policy for the resource. `Foreground` means delete the resource after deleting all of its dependents, `Background` means delete the resource immediately, and delete all of its dependents in the background, and `Orphan` means delete the resource, but leave all of its dependents untouched.

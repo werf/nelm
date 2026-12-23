@@ -276,7 +276,7 @@ tasks:
     requires:
       vars:
         - name: problem
-          enum: [helm-release-size-limit]
+          enum: [helm-release-size-limit, helm-upgrade-after-take-ownership]
     cmds:
       - task: cookbook:check
       - task: build

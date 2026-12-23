@@ -10,10 +10,11 @@ Use a single `# Title` at the start, ordinary Markdown and HTTPS links. Write ea
 
 Run `task cookbook:generate`, then `task cookbook:check`. Both install the locked generator dependencies locally. Commit the sources and both generated Markdown files together. The check runs the generator tests and rejects stale output without updating it.
 
-For the [release size lab](../../cookbook/helm-release-size-limit/README.md), review the example scripts first. From a trusted checkout with Go, Bash, Docker, kind, kubectl and Helm 4 installed, run:
+Review the example scripts before running the [release size lab](../../cookbook/helm-release-size-limit/README.md) or the [ownership transfer lab](../../cookbook/helm-upgrade-after-take-ownership/README.md). From a trusted checkout with Go, Bash, Docker, kind, kubectl and Helm 4 installed, run:
 
 ```sh
 task cookbook:test problem=helm-release-size-limit
+task cookbook:test problem=helm-upgrade-after-take-ownership
 ```
 
-This builds Nelm, creates a disposable kind cluster with its own kubeconfig, runs the lab and deletes the cluster on exit. Set `KIND_NODE_IMAGE` to select a kind node image. Only the static check runs in the pull request workflow.
+Each command builds Nelm, creates a disposable kind cluster with its own kubeconfig, runs the lab and deletes the cluster on exit. Set `KIND_NODE_IMAGE` to select a kind node image. Only the static check runs in the pull request workflow.
