@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
 func TestReleaseInstall_ReportSaveFailureKeepsResult(t *testing.T) {
@@ -119,6 +120,83 @@ func TestReleasePlanInstall_AbsentRelease(t *testing.T) {
 	assert.False(t, lo.ContainsBy(requests(), func(request multipartTestRequest) bool {
 		return request.path == "/api/v1/namespaces/progress-ns" || request.method == http.MethodPost
 	}), "the release namespace is neither read nor created")
+}
+
+func TestReleasePlanInstall_Options(t *testing.T) {
+	drift := func(api *progressPhasesAPI) { driftTestResource(api, "progress-resource") }
+	updated := []string{"update ConfigMap/progress-resource"}
+
+	tests := []struct {
+		name        string
+		live        func(api *progressPhasesAPI)
+		opts        func(opts *ReleasePlanInstallOptions)
+		wantErr     string
+		wantChanges []string
+	}{
+		{
+			name:    "resource of another release",
+			live:    adoptTestResource,
+			wantErr: `annotation "meta.helm.sh/release-name=other-release" must have value "progress-release"`,
+		},
+		{
+			name:        "resource of another release, ForceAdoption",
+			live:        adoptTestResource,
+			opts:        func(opts *ReleasePlanInstallOptions) { opts.ForceAdoption = true },
+			wantChanges: updated,
+		},
+		{
+			name: "drift hidden by diff patches",
+			live: drift,
+		},
+		{
+			name:        "drift hidden by diff patches, DefaultPatchesDisable",
+			live:        drift,
+			opts:        func(opts *ReleasePlanInstallOptions) { opts.DefaultPatchesDisable = true },
+			wantChanges: updated,
+		},
+		{
+			name:        "drift hidden by diff patches, no PatchesFiles",
+			live:        drift,
+			opts:        func(opts *ReleasePlanInstallOptions) { opts.PatchesFiles = nil },
+			wantChanges: updated,
+		},
+		{
+			name:        "drift hidden by diff patches, no LegacyPatches",
+			live:        drift,
+			opts:        func(opts *ReleasePlanInstallOptions) { opts.LegacyPatches = spec.Patches{} },
+			wantChanges: updated,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newProgressPhasesAPI(t)
+			ctx := newStuckRevisionContext(t)
+			installOpts := installTestValuesRelease(t, ctx, api)
+
+			opts := ReleasePlanInstallOptions{
+				KubeConnectionOptions: api.kubeOpts, Chart: installOpts.Chart, TempDirPath: t.TempDir(),
+				ReleaseInstallRuntimeOptions: installOpts.ReleaseInstallRuntimeOptions,
+			}
+			opts.PatchesFiles, opts.LegacyPatches = addTestDiffPatches(t, installOpts.Chart)
+
+			tt.live(api)
+
+			if tt.opts != nil {
+				tt.opts(&opts)
+			}
+
+			artifact, err := ReleasePlanInstall(ctx, "progress-release", "progress-ns", opts)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantChanges, testPlannedChanges(artifact))
+		})
+	}
 }
 
 func TestReleasePlanInstall_Outcomes(t *testing.T) {

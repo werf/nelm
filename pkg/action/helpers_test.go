@@ -197,9 +197,8 @@ type progressPhasesAPIState struct {
 	appliedConfigMaps     []corev1.ConfigMap
 	configMaps            map[string]corev1.ConfigMap
 	deleteNamespaceStatus int
-	// dryRunManagedFields are the managed fields that the next dry-run apply of the ConfigMaps
-	// returns instead of the live ones.
-	dryRunManagedFields map[string][]metav1.ManagedFieldsEntry
+	// deletePropagations are the propagation policies of the deleted resource ConfigMaps.
+	deletePropagations map[string]metav1.DeletionPropagation
 	// failConfigMapCreates are the names of the ConfigMaps whose creation is forbidden.
 	failConfigMapCreates map[string]bool
 	// failConfigMaps are the names of the ConfigMaps whose next update or apply is forbidden.
@@ -231,7 +230,8 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 	t.Helper()
 
 	api := &progressPhasesAPI{state: kdutil.NewConcurrent(&progressPhasesAPIState{
-		configMaps: make(map[string]corev1.ConfigMap),
+		configMaps:         make(map[string]corev1.ConfigMap),
+		deletePropagations: make(map[string]metav1.DeletionPropagation),
 	})}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if api.onRequest != nil {
@@ -426,7 +426,12 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 						break
 					}
 
-					cm.Namespace, cm.ManagedFields, cm.UID = "progress-ns", s.configMaps[key].ManagedFields, types.UID("uid-"+key)
+					cm.Namespace, cm.UID = "progress-ns", types.UID("uid-"+key)
+
+					// Tests that don't care about managed fields add resources without them.
+					if live, found := s.configMaps[key]; !found || len(live.ManagedFields) > 0 {
+						cm.ManagedFields = appliedTestManagedFields(t, live.ManagedFields, cm.Data)
+					}
 
 					if !dryRun {
 						cm.Kind, cm.APIVersion, cm.ResourceVersion = "ConfigMap", "v1", "1"
@@ -445,14 +450,20 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 
 						s.configMaps[key] = cm
 						s.appliedConfigMaps = append(s.appliedConfigMaps, cm)
-					} else if managedFields, found := s.dryRunManagedFields[key]; found {
-						cm.ManagedFields = managedFields
-
-						delete(s.dryRunManagedFields, key)
 					}
 
 					response = cm
 				case http.MethodDelete:
+					// The release storage sends protobuf.
+					if r.Header.Get("Content-Type") == "application/json" {
+						var opts metav1.DeleteOptions
+						if err := json.NewDecoder(r.Body).Decode(&opts); err != nil {
+							t.Errorf("decode options of ConfigMap deletion: %s", err)
+						}
+
+						s.deletePropagations[key] = lo.FromPtr(opts.PropagationPolicy)
+					}
+
 					delete(s.configMaps, key)
 
 					response = metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusSuccess}
@@ -1001,6 +1012,30 @@ func appliedKeptResourceValues(api *progressPhasesAPI) []string {
 	})
 
 	return values
+}
+
+// appliedTestManagedFields returns the managed fields after a server-side apply by Nelm, which owns
+// exactly the applied data. Fields of metadata are left out.
+func appliedTestManagedFields(t *testing.T, live []metav1.ManagedFieldsEntry, data map[string]string) []metav1.ManagedFieldsEntry {
+	fields, err := json.Marshal(map[string]any{"f:data": lo.MapEntries(data, func(key, _ string) (string, any) {
+		return "f:" + key, map[string]any{}
+	})})
+	if err != nil {
+		t.Errorf("marshal managed fields: %s", err)
+	}
+
+	applied := newTestManagedFields(common.DefaultFieldManager, metav1.ManagedFieldsOperationApply, string(fields))
+	result := slices.Clone(live)
+
+	for i, entry := range result {
+		if entry.Manager == applied.Manager && entry.Operation == applied.Operation {
+			result[i] = applied
+
+			return result
+		}
+	}
+
+	return append(result, applied)
 }
 
 func authenticatedMultipartProxy(token string, next http.Handler) http.Handler {

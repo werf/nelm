@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +53,11 @@ func TestReleaseInstall_BasePlanArtifact(t *testing.T) {
 			result, err := ReleaseInstall(ctx, "", "", opts)
 			require.NoError(t, err)
 			assert.Equal(t, &ReleaseInstallResultRelease{Name: "progress-release", Namespace: "progress-ns", Revision: 2, Status: helmreleasestatus.StatusDeployed}, result.Release)
+
+			// Only the readiness tracking of tracked-resource watches the events.
+			assert.True(t, lo.ContainsBy(requests(), func(request multipartTestRequest) bool {
+				return request.path == "/api/v1/namespaces/progress-ns/events" && strings.Contains(request.query, "watch=true")
+			}))
 
 			writes := testClusterWrites(requests())
 			require.Len(t, writes, 11)

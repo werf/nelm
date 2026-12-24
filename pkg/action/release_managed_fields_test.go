@@ -1,6 +1,7 @@
 package action
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"path"
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,6 +19,113 @@ import (
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
 
+var testWebhookUnavailable = metav1.Status{
+	TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: http.StatusInternalServerError,
+	Reason: metav1.StatusReasonInternalError, Message: `failed calling webhook "example.com": connection refused`,
+}
+
+// Nelm learns the fields owned by Helm 3 from a dry-run apply of the last deployed manifest, or of the
+// last one if nothing is deployed, but not of the new one.
+func TestReleaseActions_FixManagedFieldsByPreviousManifest(t *testing.T) {
+	install := func(t *testing.T, ctx context.Context, api *progressPhasesAPI, chartPath string) error {
+		opts := newStuckRevisionInstallOptions(t, api)
+		opts.Chart = chartPath
+		_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+
+		return err
+	}
+	planInstall := func(t *testing.T, ctx context.Context, api *progressPhasesAPI, chartPath string) error {
+		_, err := ReleasePlanInstall(ctx, "progress-release", "progress-ns", ReleasePlanInstallOptions{
+			KubeConnectionOptions: api.kubeOpts, Chart: chartPath, TempDirPath: t.TempDir(),
+			ReleaseInstallRuntimeOptions: newStuckRevisionInstallOptions(t, api).ReleaseInstallRuntimeOptions,
+		})
+
+		return err
+	}
+
+	tests := []struct {
+		name            string
+		nothingDeployed bool
+		run             func(t *testing.T, ctx context.Context, api *progressPhasesAPI, chartPath string) error
+		// wantPatches is the number of attempts to fix the managed fields.
+		wantPatches int
+	}{
+		{name: "install", run: install, wantPatches: 1},
+		{name: "install, nothing deployed", nothingDeployed: true, run: install, wantPatches: 1},
+		{name: "plan", run: planInstall, wantPatches: 1},
+		{name: "plan, nothing deployed", nothingDeployed: true, run: planInstall, wantPatches: 1},
+		{
+			name: "rollback",
+			run: func(t *testing.T, ctx context.Context, api *progressPhasesAPI, _ string) error {
+				return ReleaseRollback(ctx, "progress-release", "progress-ns", newTestRollbackOptions(t, api, 1))
+			},
+			wantPatches: 1,
+		},
+		{
+			name: "auto-rollback",
+			run: func(t *testing.T, ctx context.Context, api *progressPhasesAPI, chartPath string) error {
+				api.state.RWTransaction(func(s *progressPhasesAPIState) {
+					s.failConfigMaps, s.failedApplyPersists = map[string]bool{"early-resource": true}, true
+
+					// Nelm skips this error, so the managed fields stay unfixed and the rollback tries to
+					// fix them too.
+					s.mergePatchErrs = map[string]metav1.Status{"progress-resource": testWebhookUnavailable}
+				})
+
+				opts := newStuckRevisionInstallOptions(t, api)
+				opts.Chart = chartPath
+				opts.AutoRollback = true
+				_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+				require.ErrorContains(t, err, `server-side apply resource "ConfigMap/early-resource"`)
+				assert.Equal(t, helmreleasestatus.StatusDeployed, progressPhaseRevisionStatuses(t, ctx, api)[5])
+
+				return nil
+			},
+			wantPatches: 2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newProgressPhasesAPI(t)
+			earlyManifest := addReleaseConfigMap(t, api, "early-resource", map[string]string{"werf.io/weight": "-10"})
+			manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
+			manifestWith := func(field string) string {
+				return earlyManifest + "\n---\n" + strings.Replace(manifest, `"key":"value"`, `"`+field+`":"value"`, 1)
+			}
+
+			if !tt.nothingDeployed {
+				addProgressPhaseRevisionWithStatus(t, api, 1, manifestWith("superseded"), helmreleasestatus.StatusSuperseded)
+				addProgressPhaseRevisionWithStatus(t, api, 2, manifestWith("deployed"), helmreleasestatus.StatusDeployed)
+			}
+
+			addProgressPhaseRevisionWithStatus(t, api, 3, manifestWith("failed"), helmreleasestatus.StatusFailed)
+
+			api.state.RWTransaction(func(s *progressPhasesAPIState) {
+				s.allowApply = true
+
+				cm := s.configMaps["progress-resource"]
+				cm.ManagedFields = []metav1.ManagedFieldsEntry{newTestManagedFields("helm", metav1.ManagedFieldsOperationUpdate, `{"f:data":{"f:live":{}}}`)}
+				s.configMaps[cm.Name] = cm
+			})
+
+			chartPath := newDeleteCandidatesChart(t, strings.Replace(manifestWith("new"), `"key":"value"`, `"key":"changed"`, 1))
+			require.NoError(t, tt.run(t, newStuckRevisionContext(t), api, chartPath))
+
+			api.state.RTransaction(func(s *progressPhasesAPIState) {
+				require.Len(t, s.mergePatches, tt.wantPatches)
+
+				for _, data := range s.mergePatches {
+					var patch metav1.PartialObjectMetadata
+					require.NoError(t, json.Unmarshal([]byte(data), &patch))
+					require.Len(t, patch.ManagedFields, 1)
+					assert.JSONEq(t, `{"f:data":{"f:`+lo.Ternary(tt.nothingDeployed, "failed", "deployed")+`":{},"f:live":{}}}`, string(patch.ManagedFields[0].FieldsV1.Raw))
+				}
+			})
+		})
+	}
+}
+
 func TestReleaseInstall_FixesManagedFields(t *testing.T) {
 	helmApply := newTestManagedFields("helm", metav1.ManagedFieldsOperationApply, `{"f:data":{"f:key":{}}}`)
 	status := newTestManagedFields("controller", metav1.ManagedFieldsOperationUpdate, `{"f:data":{"f:key":{}}}`)
@@ -25,7 +134,6 @@ func TestReleaseInstall_FixesManagedFields(t *testing.T) {
 	tests := []struct {
 		name                  string
 		live                  []metav1.ManagedFieldsEntry
-		dryRunPrevious        []metav1.ManagedFieldsEntry
 		noRemoveManualChanges bool
 		// wantPatch are the managed fields that are set by the fix, none if they are not changed.
 		wantPatch []metav1.ManagedFieldsEntry
@@ -58,10 +166,9 @@ func TestReleaseInstall_FixesManagedFields(t *testing.T) {
 			wantPatch: []metav1.ManagedFieldsEntry{status, newTestManagedFields("controller", metav1.ManagedFieldsOperationUpdate, `{"f:data":{"f:other":{}}}`), helmApply},
 		},
 		{
-			name:           "client-side apply of Helm becomes server-side apply with the fields of the previous manifest",
-			live:           []metav1.ManagedFieldsEntry{newTestManagedFields("helm", metav1.ManagedFieldsOperationUpdate, `{"f:data":{"f:key":{}}}`)},
-			dryRunPrevious: []metav1.ManagedFieldsEntry{newTestManagedFields("helm", metav1.ManagedFieldsOperationApply, `{"f:data":{"f:previous":{}}}`)},
-			wantPatch:      []metav1.ManagedFieldsEntry{newTestManagedFields("helm", metav1.ManagedFieldsOperationApply, `{"f:data":{"f:key":{},"f:previous":{}}}`)},
+			name:      "client-side apply of Helm becomes server-side apply with the fields of the previous manifest",
+			live:      []metav1.ManagedFieldsEntry{newTestManagedFields("helm", metav1.ManagedFieldsOperationUpdate, `{"f:data":{"f:live":{}}}`)},
+			wantPatch: []metav1.ManagedFieldsEntry{newTestManagedFields("helm", metav1.ManagedFieldsOperationApply, `{"f:data":{"f:key":{},"f:live":{}}}`)},
 		},
 	}
 
@@ -76,13 +183,7 @@ func TestReleaseInstall_FixesManagedFields(t *testing.T) {
 				api := newProgressPhasesAPI(t)
 				chartPath := newManagedFieldsTestChart(t, api, tt.live)
 
-				api.state.RWTransaction(func(s *progressPhasesAPIState) {
-					s.allowApply = !planOnly
-
-					if tt.dryRunPrevious != nil {
-						s.dryRunManagedFields = map[string][]metav1.ManagedFieldsEntry{"progress-resource": tt.dryRunPrevious}
-					}
-				})
+				api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = !planOnly })
 
 				if planOnly {
 					_, err := ReleasePlanInstall(newStuckRevisionContext(t), "progress-release", "progress-ns", ReleasePlanInstallOptions{
@@ -171,7 +272,7 @@ func TestReleaseInstall_ManagedFieldsPatchErrors(t *testing.T) {
 		},
 		{
 			name: "webhook unavailable",
-			err:  metav1.Status{Code: http.StatusInternalServerError, Reason: metav1.StatusReasonInternalError, Message: `failed calling webhook "example.com": connection refused`},
+			err:  testWebhookUnavailable,
 		},
 		{
 			name:    "forbidden",

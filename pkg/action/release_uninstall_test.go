@@ -234,6 +234,26 @@ func TestReleaseUninstall_HooksOrder(t *testing.T) {
 	}, readTestReleaseReport(t, opts.UninstallReportPath))
 }
 
+func TestReleaseUninstall_InterruptedFirstRevision(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	ctx := newStuckRevisionContext(t)
+
+	installOpts := newStuckRevisionInstallOptions(t, api)
+	installOpts.Chart = newMultipartTestChart(t, addReleaseConfigMap(t, api, "cm-a", nil), true)
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		s.failConfigMaps = map[string]bool{"sh.helm.release.v1.progress-release.v1": true}
+	})
+
+	_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", installOpts)
+	require.Error(t, err)
+	require.NotEmpty(t, multipartTestParts(multipartTestObjects(api), 1))
+	require.Contains(t, multipartTestObjects(api), "sh.helm.release.v1.progress-release.v1")
+
+	require.NoError(t, ReleaseUninstall(ctx, "progress-release", "progress-ns", newTestUninstallOptions(t, api)))
+	assert.Equal(t, []string{"cm-a"}, lo.Keys(multipartTestObjects(api)), "only the leftovers of the revision are deleted")
+}
+
 func TestReleaseUninstall_ReportSaveFailure(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	addProgressPhaseRevision(t, api, 1, addReleaseConfigMap(t, api, "cm-a", nil))
