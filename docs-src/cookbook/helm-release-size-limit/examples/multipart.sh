@@ -1,1 +1,1 @@
-nelm release install -r example -n release-size --set pieces=3 ./demo
+nelm release install -r example -n release-size --set pieces=4 ./chart

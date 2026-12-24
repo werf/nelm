@@ -1,1 +1,1 @@
-helm install example ./demo -n release-size --set pieces=1
+helm install example ./chart -n release-size --set pieces=1

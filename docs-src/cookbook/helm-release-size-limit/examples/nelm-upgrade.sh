@@ -1,1 +1,1 @@
-nelm release install -r example -n apps --values prod.yaml ./chart
+nelm release install -r example -n release-size --values prod.yaml ./chart

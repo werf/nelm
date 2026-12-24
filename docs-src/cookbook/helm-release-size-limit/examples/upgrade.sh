@@ -1,1 +1,1 @@
-helm upgrade example ./demo -n release-size --set pieces=3
+helm upgrade example ./chart -n release-size --set pieces=4

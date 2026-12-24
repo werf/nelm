@@ -1,1 +1,1 @@
-helm upgrade example ./chart -n apps -f prod.yaml
+helm upgrade example ./chart -n release-size -f prod.yaml
