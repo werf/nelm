@@ -141,6 +141,7 @@ func TestReleaseRollback_Options(t *testing.T) {
 		wantErr       string
 		wantCompleted []string
 		wantPatches   int
+		wantPatched   string
 	}{
 		{
 			name:    "resource of another release",
@@ -162,6 +163,12 @@ func TestReleaseRollback_Options(t *testing.T) {
 			name: "manual changes, NoRemoveManualChanges",
 			live: editTestResourceManually,
 			opts: func(opts *ReleaseRollbackOptions) { opts.NoRemoveManualChanges = true },
+		},
+		{
+			name:        "client-side apply of Helm",
+			live:        applyTestResourceClientSide,
+			wantPatches: 1,
+			wantPatched: `"f:previous"`,
 		},
 		{
 			name: "drift hidden by diff patches",
@@ -226,7 +233,13 @@ func TestReleaseRollback_Options(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, helmreleasestatus.StatusDeployed, progressPhaseRevisionStatuses(t, ctx, api)[3])
 			assert.Equal(t, tt.wantCompleted, readTestReleaseReport(t, opts.RollbackReportPath).CompletedOperations)
-			api.state.RTransaction(func(s *progressPhasesAPIState) { assert.Len(t, s.mergePatches, tt.wantPatches) })
+			api.state.RTransaction(func(s *progressPhasesAPIState) {
+				require.Len(t, s.mergePatches, tt.wantPatches)
+
+				if tt.wantPatched != "" {
+					assert.Contains(t, s.mergePatches[0], tt.wantPatched)
+				}
+			})
 		})
 	}
 }
@@ -297,6 +310,19 @@ func adoptTestResource(api *progressPhasesAPI) {
 		cm := s.configMaps["progress-resource"]
 		cm.Annotations = lo.Assign(cm.Annotations, map[string]string{"meta.helm.sh/release-name": "other-release"})
 		s.configMaps[cm.Name] = cm
+	})
+}
+
+// applyTestResourceClientSide makes the ConfigMap look applied by Helm 3. The fields of the previous
+// manifest are known only from its dry-run apply.
+func applyTestResourceClientSide(api *progressPhasesAPI) {
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		cm := s.configMaps["progress-resource"]
+		cm.ManagedFields = []metav1.ManagedFieldsEntry{newTestManagedFields("helm", metav1.ManagedFieldsOperationUpdate, `{"f:data":{"f:key":{}}}`)}
+		s.configMaps[cm.Name] = cm
+		s.dryRunManagedFields = map[string][]metav1.ManagedFieldsEntry{
+			cm.Name: {newTestManagedFields("helm", metav1.ManagedFieldsOperationApply, `{"f:data":{"f:previous":{}}}`)},
+		}
 	})
 }
 

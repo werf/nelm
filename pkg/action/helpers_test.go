@@ -243,6 +243,15 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 		// Nothing happens while a resource is watched, so a watch only stays open. Watches that also
 		// send the initial objects are not supported: the client lists the objects instead.
 		if r.URL.Query().Get("watch") == "true" {
+			api.state.RWTransaction(func(s *progressPhasesAPIState) { s.requests = append(s.requests, r.Method+" "+r.URL.Path) })
+
+			if resource, found := strings.CutPrefix(r.URL.Path, "/api/v1/namespaces/progress-ns/"); !found || (resource != "configmaps" && resource != "events") {
+				t.Errorf("unexpected Kubernetes watch: %s", r.URL)
+				w.WriteHeader(http.StatusNotFound)
+
+				return
+			}
+
 			if r.URL.Query().Get("sendInitialEvents") == "true" {
 				w.WriteHeader(http.StatusUnprocessableEntity)
 

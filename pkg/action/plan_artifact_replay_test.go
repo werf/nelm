@@ -1,6 +1,7 @@
 package action
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,72 +14,80 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/werf/nelm/v2/pkg/common"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
 
 const planArtifactTestSecretKey = "0123456789abcdef0123456789abcdef"
 
-// The artifact was written by the code of commit 0bfff1b44, for the revision and the resources that
+// The artifacts were written by the code of commit 0bfff1b44, for the revision and the resources that
 // addTestPlanArtifactRelease adds.
 func TestReleaseInstall_BasePlanArtifact(t *testing.T) {
-	path := filepath.Join("testdata", "plan-artifact", "v2-upgrade-0bfff1b44.gz")
+	for _, tt := range []struct {
+		file      string
+		secretKey string
+	}{
+		{file: "v2-upgrade-0bfff1b44.gz"},
+		{file: "v2-upgrade-encrypted-0bfff1b44.gz", secretKey: planArtifactTestSecretKey},
+	} {
+		t.Run(tt.file, func(t *testing.T) {
+			t.Setenv("WERF_SECRET_KEY", "")
 
-	artifact, err := ReadPlanArtifact(t.Context(), path, "", "")
-	require.NoError(t, err)
+			artifactPath := filepath.Join("testdata", "plan-artifact", tt.file)
+			requireTestPlanArtifactKept(t, artifactPath, tt.secretKey)
 
-	reencoded, err := json.Marshal(artifact.Data)
-	require.NoError(t, err)
+			api := newProgressPhasesAPI(t)
+			ctx := newStuckRevisionContext(t)
+			addTestPlanArtifactRelease(t, api)
 
-	var written, read any
-	require.NoError(t, json.Unmarshal([]byte(artifact.DataRaw), &written))
-	require.NoError(t, json.Unmarshal(reencoded, &read))
-	requireTestJSONKept(t, written, read, "data")
+			opts := newStuckRevisionInstallOptions(t, api)
+			opts.ReleaseStorageDriver = ""
+			opts.PlanArtifactPath = artifactPath
+			opts.PlanArtifactLifetime = 100 * 365 * 24 * time.Hour
+			opts.SecretKey = tt.secretKey
+			opts.TrackReadinessTimeout = time.Minute
 
-	api := newProgressPhasesAPI(t)
-	ctx := newStuckRevisionContext(t)
-	addTestPlanArtifactRelease(t, api)
+			requests := recordMultipartTestRequests(api)
 
-	opts := newStuckRevisionInstallOptions(t, api)
-	opts.ReleaseStorageDriver = ""
-	opts.PlanArtifactPath = path
-	opts.PlanArtifactLifetime = 100 * 365 * 24 * time.Hour
+			result, err := ReleaseInstall(ctx, "", "", opts)
+			require.NoError(t, err)
+			assert.Equal(t, &ReleaseInstallResultRelease{Name: "progress-release", Namespace: "progress-ns", Revision: 2, Status: helmreleasestatus.StatusDeployed}, result.Release)
 
-	requests := recordMultipartTestRequests(api)
+			writes := testClusterWrites(requests())
+			require.Len(t, writes, 11)
+			assert.Equal(t, []string{
+				"POST " + testConfigMapsPath,
+				"DELETE " + testConfigMapsPath + "/old-resource",
+				"PATCH " + testConfigMapsPath + "/hook",
+				"DELETE " + testConfigMapsPath + "/hook",
+				"PATCH " + testConfigMapsPath + "/progress-resource",
+				"PATCH " + testConfigMapsPath + "/tracked-resource",
+				"DELETE " + testConfigMapsPath + "/recreated-resource",
+				"PATCH " + testConfigMapsPath + "/recreated-resource",
+				"PATCH " + testConfigMapsPath + "/late-resource",
+			}, writes[:9])
+			assert.ElementsMatch(t, []string{
+				"PUT " + testConfigMapsPath + "/sh.helm.release.v1.progress-release.v1",
+				"PUT " + testConfigMapsPath + "/sh.helm.release.v1.progress-release.v2",
+			}, writes[9:])
 
-	result, err := ReleaseInstall(ctx, "", "", opts)
-	require.NoError(t, err)
-	assert.Equal(t, &ReleaseInstallResultRelease{Name: "progress-release", Namespace: "progress-ns", Revision: 2, Status: helmreleasestatus.StatusDeployed}, result.Release)
+			assert.Equal(t, map[int]helmreleasestatus.Status{
+				1: helmreleasestatus.StatusSuperseded, 2: helmreleasestatus.StatusDeployed,
+			}, progressPhaseRevisionStatuses(t, ctx, api))
 
-	writes := testClusterWrites(requests())
-	require.Len(t, writes, 8)
-	assert.Equal(t, []string{
-		"POST " + testConfigMapsPath,
-		"DELETE " + testConfigMapsPath + "/old-resource",
-		"PATCH " + testConfigMapsPath + "/hook",
-		"DELETE " + testConfigMapsPath + "/hook",
-		"PATCH " + testConfigMapsPath + "/progress-resource",
-		"PATCH " + testConfigMapsPath + "/late-resource",
-	}, writes[:6])
-	assert.ElementsMatch(t, []string{
-		"PUT " + testConfigMapsPath + "/sh.helm.release.v1.progress-release.v1",
-		"PUT " + testConfigMapsPath + "/sh.helm.release.v1.progress-release.v2",
-	}, writes[6:])
+			stored := getTestReleaseResult(t, ctx, api, 2)
+			assert.Equal(t, map[string]any{"key": "planned", "note": "note"}, stored.Values)
+			assert.Equal(t, "note", stored.Notes)
+			assert.Equal(t, "planned", stored.Release.Annotations["example.com/commit"])
 
-	assert.Equal(t, map[int]helmreleasestatus.Status{
-		1: helmreleasestatus.StatusSuperseded, 2: helmreleasestatus.StatusDeployed,
-	}, progressPhaseRevisionStatuses(t, ctx, api))
-
-	stored := getTestReleaseResult(t, ctx, api, 2)
-	assert.Equal(t, map[string]any{"key": "planned", "note": "note"}, stored.Values)
-	assert.Equal(t, "note", stored.Notes)
-	assert.Equal(t, "planned", stored.Release.Annotations["example.com/commit"])
-
-	api.state.RTransaction(func(s *progressPhasesAPIState) {
-		cm := s.configMaps["progress-resource"]
-		assert.Equal(t, map[string]string{"key": "planned"}, cm.Data)
-		assert.Equal(t, "planned", cm.Annotations["example.com/stored"])
-		assert.Equal(t, "planned", cm.Annotations["example.com/runtime"])
-	})
+			api.state.RTransaction(func(s *progressPhasesAPIState) {
+				cm := s.configMaps["progress-resource"]
+				assert.Equal(t, map[string]string{"key": "planned"}, cm.Data)
+				assert.Equal(t, "planned", cm.Annotations["example.com/stored"])
+				assert.Equal(t, "planned", cm.Annotations["example.com/runtime"])
+			})
+		})
+	}
 }
 
 func TestReleaseInstall_PlanArtifactDeployTypeIsNotChecked(t *testing.T) {
@@ -266,12 +275,48 @@ func planTestValuesRelease(t *testing.T, ctx context.Context, api *progressPhase
 	return opts.PlanArtifactPath
 }
 
+// requireTestPlanArtifactKept checks that nothing in the artifact is lost when it is read.
+func requireTestPlanArtifactKept(t *testing.T, artifactPath, secretKey string) {
+	t.Helper()
+
+	file, err := os.Open(artifactPath)
+	require.NoError(t, err)
+
+	defer file.Close()
+
+	reader, err := gzip.NewReader(file)
+	require.NoError(t, err)
+
+	var written any
+	require.NoError(t, json.NewDecoder(reader).Decode(&written))
+
+	artifact, err := ReadPlanArtifact(t.Context(), artifactPath, secretKey, "")
+	require.NoError(t, err)
+	assert.Equal(t, secretKey != "", artifact.Encrypted)
+	assert.Equal(t, common.DeployTypeUpgrade, artifact.DeployType)
+	requireTestJSONKept(t, written, decodeTestJSON(t, mustJSON(t, artifact)), "artifact")
+
+	if secretKey == "" {
+		requireTestJSONKept(t, decodeTestJSON(t, artifact.DataRaw), decodeTestJSON(t, mustJSON(t, artifact.Data)), "data")
+	}
+}
+
 func addTestPlanArtifactRelease(t *testing.T, api *progressPhasesAPI) {
 	t.Helper()
 
 	api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
 
-	addProgressPhaseRevision(t, api, 1, addReleaseConfigMap(t, api, "progress-resource", nil)+"\n---\n"+addReleaseConfigMap(t, api, "old-resource", nil))
+	addProgressPhaseRevision(t, api, 1, addReleaseConfigMap(t, api, "progress-resource", nil)+"\n---\n"+addReleaseConfigMap(t, api, "old-resource", nil)+
+		"\n---\n"+addReleaseConfigMap(t, api, "recreated-resource", nil))
+}
+
+func decodeTestJSON(t *testing.T, data string) any {
+	t.Helper()
+
+	var value any
+	require.NoError(t, json.Unmarshal([]byte(data), &value))
+
+	return value
 }
 
 func newTestValuesPlanOptions(t *testing.T, api *progressPhasesAPI, installOpts ReleaseInstallOptions) ReleasePlanInstallOptions {

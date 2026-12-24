@@ -123,7 +123,7 @@ func TestReleaseStorageRequests(t *testing.T) {
 				"create", "get v2", "get v3", "list metadata x2", "update v2", "update v4",
 			},
 			wantMultipart: []string{
-				"create", "get v2", "get v2 archive", "get v2 resources", "get v3", "get v3 resources", "list metadata x2", "update v2", "update v4",
+				"create", "get v2", "get v2 archive x2", "get v2 resources", "get v3", "get v3 resources", "list metadata x2", "update v2", "update v4",
 			},
 		},
 		{
@@ -145,7 +145,7 @@ func TestReleaseStorageRequests(t *testing.T) {
 				"create x2", "get v2", "get v3", "list metadata x3", "update v2", "update v4", "update v5",
 			},
 			wantMultipart: []string{
-				"create x5", "get v2", "get v2 archive", "get v2 resources", "get v3", "get v3 resources", "list metadata x3", "update v2", "update v4", "update v5 x2",
+				"create x5", "get v2", "get v2 archive x2", "get v2 resources", "get v3", "get v3 resources", "list metadata x3", "update v2", "update v4", "update v5 x2",
 			},
 		},
 		{
@@ -179,7 +179,7 @@ func TestReleaseStorageRequests(t *testing.T) {
 				"get v2", "get v3", "list metadata",
 			},
 			wantMultipart: []string{
-				"get v2", "get v2 archive", "get v2 resources", "get v3", "get v3 resources", "list metadata",
+				"get v2", "get v2 archive x2", "get v2 resources", "get v3", "get v3 resources", "list metadata",
 			},
 		},
 		{
@@ -191,7 +191,7 @@ func TestReleaseStorageRequests(t *testing.T) {
 				"create", "get v2", "get v3", "list metadata x2", "update v2", "update v4",
 			},
 			wantMultipart: []string{
-				"create x4", "get v2", "get v2 archive", "get v2 resources", "get v3", "get v3 resources", "list metadata x2", "update v2", "update v4 x2",
+				"create x4", "get v2", "get v2 archive x2", "get v2 resources", "get v3", "get v3 resources", "list metadata x2", "update v2", "update v4 x2",
 			},
 		},
 		{
@@ -203,7 +203,7 @@ func TestReleaseStorageRequests(t *testing.T) {
 				"create", "get v1", "get v2", "get v3", "list metadata x2", "update v2", "update v4",
 			},
 			wantMultipart: []string{
-				"create x4", "get v1", "get v1 archive", "get v1 resources", "get v2", "get v2 resources", "get v3", "get v3 resources", "list metadata x2", "update v2", "update v4 x2",
+				"create x4", "get v1", "get v1 archive x2", "get v1 resources", "get v2", "get v2 resources", "get v3", "get v3 resources", "list metadata x2", "update v2", "update v4 x2",
 			},
 		},
 		{
@@ -219,7 +219,7 @@ func TestReleaseStorageRequests(t *testing.T) {
 				"get v1",
 			},
 			wantMultipart: []string{
-				"get v1", "get v1 archive", "get v1 resources",
+				"get v1", "get v1 archive x2", "get v1 resources",
 			},
 		},
 		{
@@ -248,7 +248,7 @@ func TestReleaseStorageRequests(t *testing.T) {
 			},
 			// The heads of multipart revisions are read again to delete their parts.
 			wantMultipart: []string{
-				"delete v1", "delete v1 archive", "delete v1 resources", "delete v2", "delete v2 archive", "delete v2 resources", "delete v3", "delete v3 archive", "delete v3 resources", "get v1", "get v1 metadata", "get v2 metadata", "get v2 resources", "get v2 x2", "get v3 metadata", "get v3 resources", "get v3 x2", "list metadata x5", "update v3",
+				"delete v1", "delete v1 archive x2", "delete v1 resources", "delete v2", "delete v2 archive x2", "delete v2 resources", "delete v3", "delete v3 archive x2", "delete v3 resources", "get v1", "get v1 metadata", "get v2 metadata", "get v2 resources", "get v2 x2", "get v3 metadata", "get v3 resources", "get v3 x2", "list metadata x5", "update v3",
 			},
 		},
 	}
@@ -296,10 +296,10 @@ func testHistoryStatuses(t *testing.T, ctx context.Context, api *progressPhasesA
 
 // testReleaseStorageRequests returns the requests to the release storage. "v1" is the head of a
 // multipart revision or the whole ordinary one, "v1 archive" and "v1 resources" are the other parts of
-// a multipart revision. The requests repeated for one object, and all creations, are counted.
+// a multipart revision, each can have several objects.
 func testReleaseStorageRequests(requests []multipartTestRequest) []string {
 	verbs := map[string]string{http.MethodDelete: "delete", http.MethodGet: "get", http.MethodPost: "create", http.MethodPut: "update"}
-	objectCounts, counts := map[string]int{}, map[string]int{}
+	counts := map[string]int{}
 
 	for _, request := range requests {
 		object, verb := path.Base(request.path), verbs[request.method]
@@ -320,8 +320,7 @@ func testReleaseStorageRequests(requests []multipartTestRequest) []string {
 			name += " metadata"
 		}
 
-		objectCounts[name+object]++
-		counts[name] = max(counts[name], objectCounts[name+object])
+		counts[name]++
 	}
 
 	result := lo.MapToSlice(counts, func(name string, count int) string {

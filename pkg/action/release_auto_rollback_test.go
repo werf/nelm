@@ -3,6 +3,7 @@ package action
 import (
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
@@ -72,6 +74,105 @@ func TestReleaseInstall_AutoRollbackAfterFailedRevisionCreate(t *testing.T) {
 	api.state.RTransaction(func(s *progressPhasesAPIState) {
 		assert.Equal(t, map[string]string{"key": "value"}, s.configMaps["progress-resource"].Data)
 	})
+}
+
+// The failed install doesn't reach the late resource, so its live state is the same for the rollback.
+func TestReleaseInstall_AutoRollbackAnalyzesLateResource(t *testing.T) {
+	tests := []struct {
+		name          string
+		annotations   map[string]string
+		managedFields []metav1.ManagedFieldsEntry
+		opts          func(opts *ReleaseInstallOptions)
+		wantPatched   string
+	}{
+		{
+			name:        "resource of another release, ForceAdoption",
+			annotations: map[string]string{"meta.helm.sh/release-name": "other-release"},
+			opts:        func(opts *ReleaseInstallOptions) { opts.ForceAdoption = true },
+		},
+		{
+			name:          "manual changes, NoRemoveManualChanges",
+			managedFields: []metav1.ManagedFieldsEntry{newTestManagedFields("kubectl-edit", metav1.ManagedFieldsOperationUpdate, `{"f:data":{"f:key":{}}}`)},
+			opts:          func(opts *ReleaseInstallOptions) { opts.NoRemoveManualChanges = true },
+		},
+		{
+			name:          "client-side apply of Helm",
+			managedFields: []metav1.ManagedFieldsEntry{newTestManagedFields("helm", metav1.ManagedFieldsOperationUpdate, `{"f:data":{"f:key":{}}}`)},
+			wantPatched:   `"f:previous"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newProgressPhasesAPI(t)
+			ctx := newStuckRevisionContext(t)
+			manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
+			lateManifest := addReleaseConfigMap(t, api, "late-resource", map[string]string{"werf.io/weight": "10"})
+			addProgressPhaseRevision(t, api, 1, manifest+"\n---\n"+lateManifest)
+
+			api.state.RWTransaction(func(s *progressPhasesAPIState) {
+				s.allowApply = true
+
+				// The install skips this error, so the managed fields are left for the rollback to fix.
+				s.mergePatchErrs = map[string]metav1.Status{"late-resource": {
+					TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Code: http.StatusInternalServerError,
+					Reason: metav1.StatusReasonInternalError, Message: `failed calling webhook "example.com": connection refused`,
+				}}
+
+				cm := s.configMaps["late-resource"]
+				cm.Annotations = lo.Assign(cm.Annotations, tt.annotations)
+				cm.ManagedFields = tt.managedFields
+				s.configMaps[cm.Name] = cm
+			})
+
+			var installPatches int
+
+			api.onRequest = func(r *http.Request) {
+				if r.Method != http.MethodPatch || r.URL.Query().Get("dryRun") != "" || path.Base(r.URL.Path) != "progress-resource" {
+					return
+				}
+
+				api.state.RWTransaction(func(s *progressPhasesAPIState) {
+					if s.failedApplyPersists {
+						return
+					}
+
+					s.failConfigMaps, s.failedApplyPersists = map[string]bool{"progress-resource": true}, true
+					installPatches = len(s.mergePatches)
+
+					if tt.wantPatched != "" {
+						s.dryRunManagedFields = map[string][]metav1.ManagedFieldsEntry{
+							"late-resource": {newTestManagedFields("helm", metav1.ManagedFieldsOperationApply, `{"f:data":{"f:previous":{}}}`)},
+						}
+					}
+				})
+			}
+
+			opts := newStuckRevisionInstallOptions(t, api)
+			opts.Chart = newDeleteCandidatesChart(t, strings.Replace(manifest, `"key":"value"`, `"key":"changed"`, 1)+"\n---\n"+lateManifest)
+			opts.AutoRollback = true
+
+			if tt.opts != nil {
+				tt.opts(&opts)
+			}
+
+			_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+			require.ErrorContains(t, err, `server-side apply resource "ConfigMap/progress-resource"`)
+			assert.Equal(t, helmreleasestatus.StatusDeployed, progressPhaseRevisionStatuses(t, ctx, api)[3])
+
+			api.state.RTransaction(func(s *progressPhasesAPIState) {
+				if tt.wantPatched == "" {
+					assert.Empty(t, s.mergePatches)
+
+					return
+				}
+
+				rollbackPatches := s.mergePatches[installPatches:]
+				require.Len(t, rollbackPatches, 1)
+				assert.Contains(t, rollbackPatches[0], tt.wantPatched)
+			})
+		})
+	}
 }
 
 func TestReleaseInstall_AutoRollbackFailedApply(t *testing.T) {

@@ -17,8 +17,8 @@ import (
 )
 
 // After a failed revision its resources may be not ready yet, so they are tracked even if nothing
-// changes in them. The timeouts are shorter than the time for which
-// a resource must stay stable to become ready, so the tracking always fails.
+// changes in them. The timeouts are shorter than the time a resource must stay stable to become ready,
+// so the tracking always fails.
 func TestReleaseActions_TrackUnchangedResourcesAfterFailedRevision(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -84,7 +84,8 @@ func TestReleaseActions_TrackUnchangedResourcesAfterFailedRevision(t *testing.T)
 
 				err := tt.run(t, ctx, api, manifest, graphPath)
 				if status == helmreleasestatus.StatusFailed && tt.name != "plan" {
-					require.ErrorContains(t, err, "track resource readiness", "the action waits for the resource")
+					require.ErrorContains(t, err, "track resource readiness")
+					require.ErrorIs(t, err, context.DeadlineExceeded, "the action waits for the resource")
 				} else {
 					require.NoError(t, err)
 				}
@@ -116,8 +117,26 @@ func TestReleaseInstall_AutoRollbackTracksUnchangedResources(t *testing.T) {
 	_, err := ReleaseInstall(newStuckRevisionContext(t), "progress-release", "progress-ns", opts)
 	require.ErrorContains(t, err, "execute rollback plan")
 	require.ErrorContains(t, err, "track resource readiness")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.False(t, testGraphTracksReadiness(t, opts.InstallGraphPath, "unchanged-resource"))
 	assert.True(t, testGraphTracksReadiness(t, opts.RollbackGraphPath, "unchanged-resource"))
+}
+
+func TestReleaseInstall_UnchangedResourceBecomesReady(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	ctx := newStuckRevisionContext(t)
+	manifest := addReleaseConfigMap(t, api, "unchanged-resource", map[string]string{"werf.io/track-termination-mode": "WaitUntilResourceReady"})
+	addProgressPhaseRevisionWithStatus(t, api, 1, manifest, helmreleasestatus.StatusFailed)
+
+	opts := newStuckRevisionInstallOptions(t, api)
+	opts.Chart = newDeleteCandidatesChart(t, manifest)
+	opts.InstallGraphPath = filepath.Join(t.TempDir(), "graph.dot")
+	opts.TrackReadinessTimeout = time.Minute
+
+	_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+	require.NoError(t, err)
+	assert.True(t, testGraphTracksReadiness(t, opts.InstallGraphPath, "unchanged-resource"))
+	assert.Equal(t, helmreleasestatus.StatusDeployed, progressPhaseRevisionStatuses(t, ctx, api)[2])
 }
 
 func testGraphTracksReadiness(t *testing.T, graphPath, configMap string) bool {

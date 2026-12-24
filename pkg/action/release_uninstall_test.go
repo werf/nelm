@@ -12,6 +12,7 @@ import (
 
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/release"
+	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
 const testConfigMapsPath = "/api/v1/namespaces/progress-ns/configmaps"
@@ -107,6 +108,58 @@ func TestReleaseUninstall_CorruptRevision(t *testing.T) {
 			require.NoError(t, err)
 			assert.ElementsMatch(t, []string{"cm-a", "cm-b"}, deletedResourceConfigMaps(api))
 			assert.Empty(t, multipartTestObjects(api), "the corrupt revision is deleted with the others")
+		})
+	}
+}
+
+func TestReleaseUninstall_DiffPatches(t *testing.T) {
+	tests := []struct {
+		name          string
+		opts          func(opts *ReleaseUninstallOptions)
+		wantCompleted []string
+	}{
+		{
+			name: "all",
+			opts: func(_ *ReleaseUninstallOptions) {},
+		},
+		{
+			name:          "DefaultPatchesDisable",
+			opts:          func(opts *ReleaseUninstallOptions) { opts.DefaultPatchesDisable = true },
+			wantCompleted: []string{"update: ConfigMap/hook"},
+		},
+		{
+			name:          "no PatchesFiles",
+			opts:          func(opts *ReleaseUninstallOptions) { opts.PatchesFiles = nil },
+			wantCompleted: []string{"update: ConfigMap/hook"},
+		},
+		{
+			name:          "no LegacyPatches",
+			opts:          func(opts *ReleaseUninstallOptions) { opts.LegacyPatches = spec.Patches{} },
+			wantCompleted: []string{"update: ConfigMap/hook"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newProgressPhasesAPI(t)
+			ctx := newStuckRevisionContext(t)
+
+			api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
+
+			installOpts := newStuckRevisionInstallOptions(t, api)
+			installOpts.Chart = newDeleteCandidatesChart(t, addReleaseConfigMap(t, api, "hook", map[string]string{"helm.sh/hook": "pre-delete", "helm.sh/hook-delete-policy": "hook-failed"}))
+
+			opts := newTestUninstallOptions(t, api)
+			opts.PatchesFiles, opts.LegacyPatches = addTestDiffPatches(t, installOpts.Chart)
+			tt.opts(&opts)
+
+			_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", installOpts)
+			require.NoError(t, err)
+
+			driftTestResource(api, "hook")
+
+			require.NoError(t, ReleaseUninstall(ctx, "progress-release", "progress-ns", opts))
+			assert.Equal(t, tt.wantCompleted, readTestReleaseReport(t, opts.UninstallReportPath).CompletedOperations)
 		})
 	}
 }
