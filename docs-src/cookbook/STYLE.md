@@ -18,7 +18,7 @@ Show how to carry out the advice. Instead of “Check the chart for unnecessary 
 
 Explain what the solution does, what happens automatically and what the reader must change. Then state the trade-off. Put compatibility constraints **before** the affected commands, outside the collapsed example. Say why they matter and what to do instead. Reserve warnings for risks that change the reader's next action.
 
-State a necessary capability once. Use a major version only when it matters. Don't name minor or patch releases or release channels, or imply that every build in a major supports a feature.
+Base Helm examples and comparisons on the latest stable Helm 4. Test older releases separately only when the distinction matters. State a necessary capability once. Use a major version only when it matters. Don't name minor or patch releases or release channels, or imply that every build in a major supports a feature.
 
 ## Show the command, then its result
 

@@ -12,7 +12,7 @@ Use a single `# Title` at the start, ordinary Markdown and HTTPS links. Write ea
 
 Run `task cookbook:generate`, then `task cookbook:check`. Both install the locked generator dependencies locally. Commit the sources and both generated Markdown files together. The check runs the generator tests and rejects stale output without updating it.
 
-Review the example scripts before running a scenario from a trusted checkout. All scenarios require Go, Bash and Helm 4. Each command checks the generated pages, builds Nelm and runs the corresponding `tests/test.sh` with that binary on PATH.
+Review the example scripts before running a scenario from a trusted checkout. All scenarios require Go, Bash and the latest stable Helm 4. Compare `helm version --short` with the [upstream releases](https://github.com/helm/helm/releases) before testing. The runner checks the major version only; record the exact version from the log with the test results. Each command checks the generated pages, builds Nelm and runs the corresponding `tests/test.sh` with that binary on PATH.
 
 The [chart exclusion lab](../../cookbook/helmignore-chart-yaml-missing/README.md) needs `tar` with gzip support and runs without a cluster:
 
