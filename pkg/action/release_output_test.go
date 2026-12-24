@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,8 +97,6 @@ func TestReleaseHistory_NotFound(t *testing.T) {
 }
 
 func TestReleaseHistory_Output(t *testing.T) {
-	useUTC(t)
-
 	api := newProgressPhasesAPI(t)
 	addOutputTestRevisions(t, api)
 
@@ -110,7 +109,26 @@ func TestReleaseHistory_Output(t *testing.T) {
 				require.NoError(t, err)
 				assert.Len(t, result.Releases, 3)
 			})
-			assertTestOutput(t, "history."+format, output)
+
+			if format != common.OutputFormatTable {
+				assertTestOutput(t, "history."+format, output)
+
+				return
+			}
+
+			// The table has local time, so the width of its columns depends on the time zone.
+			deployedAt := func(revision int) string {
+				return time.Date(2026, time.October, revision, 10, 0, 0, 0, time.UTC).Local().Format(time.RFC822) //nolint:gosmopolitan
+			}
+
+			assert.Equal(t, []string{
+				"REVISION STATUS DEPLOYED CHART CHART VERSION APP VERSION",
+				"1 superseded " + deployedAt(1) + " progress-chart 1.0.0 2.0.0",
+				"2 deployed " + deployedAt(2) + " progress-chart 1.0.0 2.0.0",
+				"3 failed",
+			}, lo.Map(strings.Split(strings.TrimSpace(output), "\n"), func(line string, _ int) string {
+				return strings.Join(strings.Fields(line), " ")
+			}))
 		})
 	}
 
@@ -215,13 +233,4 @@ func newOutputTestContext(t *testing.T) context.Context {
 	logboek.Context(ctx).Streams().SetWidth(140)
 
 	return ctx
-}
-
-func useUTC(t *testing.T) {
-	t.Helper()
-
-	local := time.Local   //nolint:gosmopolitan
-	time.Local = time.UTC //nolint:gosmopolitan
-
-	t.Cleanup(func() { time.Local = local }) //nolint:gosmopolitan
 }

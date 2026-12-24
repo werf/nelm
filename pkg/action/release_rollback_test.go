@@ -4,11 +4,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/release"
+	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
 func TestReleaseRollback_AfterFailedRevision(t *testing.T) {
@@ -128,6 +131,106 @@ func TestReleaseRollback_NoTarget(t *testing.T) {
 	}
 }
 
+func TestReleaseRollback_Options(t *testing.T) {
+	updated := []string{"update: ConfigMap/progress-resource"}
+
+	tests := []struct {
+		name          string
+		live          func(api *progressPhasesAPI)
+		opts          func(opts *ReleaseRollbackOptions)
+		wantErr       string
+		wantCompleted []string
+		wantPatches   int
+	}{
+		{
+			name:    "resource of another release",
+			live:    adoptTestResource,
+			wantErr: `annotation "meta.helm.sh/release-name=other-release" must have value "progress-release"`,
+		},
+		{
+			name:          "resource of another release, ForceAdoption",
+			live:          adoptTestResource,
+			opts:          func(opts *ReleaseRollbackOptions) { opts.ForceAdoption = true },
+			wantCompleted: updated,
+		},
+		{
+			name:        "manual changes",
+			live:        editTestResourceManually,
+			wantPatches: 1,
+		},
+		{
+			name: "manual changes, NoRemoveManualChanges",
+			live: editTestResourceManually,
+			opts: func(opts *ReleaseRollbackOptions) { opts.NoRemoveManualChanges = true },
+		},
+		{
+			name: "drift hidden by diff patches",
+			live: func(api *progressPhasesAPI) { driftTestResource(api, "progress-resource") },
+		},
+		{
+			name:          "drift hidden by diff patches, DefaultPatchesDisable",
+			live:          func(api *progressPhasesAPI) { driftTestResource(api, "progress-resource") },
+			opts:          func(opts *ReleaseRollbackOptions) { opts.DefaultPatchesDisable = true },
+			wantCompleted: updated,
+		},
+		{
+			name:          "drift hidden by diff patches, no PatchesFiles",
+			live:          func(api *progressPhasesAPI) { driftTestResource(api, "progress-resource") },
+			opts:          func(opts *ReleaseRollbackOptions) { opts.PatchesFiles = nil },
+			wantCompleted: updated,
+		},
+		{
+			name:          "drift hidden by diff patches, no LegacyPatches",
+			live:          func(api *progressPhasesAPI) { driftTestResource(api, "progress-resource") },
+			opts:          func(opts *ReleaseRollbackOptions) { opts.LegacyPatches = spec.Patches{} },
+			wantCompleted: updated,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := newProgressPhasesAPI(t)
+			ctx := newStuckRevisionContext(t)
+
+			api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
+
+			opts := newTestRollbackOptions(t, api, 1)
+
+			installOpts := newStuckRevisionInstallOptions(t, api)
+			installOpts.Chart = newTestValuesChart(t)
+			opts.PatchesFiles, opts.LegacyPatches = addTestDiffPatches(t, installOpts.Chart)
+
+			// Only the notes of the revisions differ, so the rollback itself changes no resources.
+			for _, set := range [][]string{nil, {"note=changed"}} {
+				installOpts.ValuesSet = set
+				_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", installOpts)
+				require.NoError(t, err)
+			}
+
+			tt.live(api)
+
+			if tt.opts != nil {
+				tt.opts(&opts)
+			}
+
+			requests := recordMultipartTestRequests(api)
+
+			err := ReleaseRollback(ctx, "progress-release", "progress-ns", opts)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.Empty(t, testClusterWrites(requests()))
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, helmreleasestatus.StatusDeployed, progressPhaseRevisionStatuses(t, ctx, api)[3])
+			assert.Equal(t, tt.wantCompleted, readTestReleaseReport(t, opts.RollbackReportPath).CompletedOperations)
+			api.state.RTransaction(func(s *progressPhasesAPIState) { assert.Len(t, s.mergePatches, tt.wantPatches) })
+		})
+	}
+}
+
 func TestReleaseRollback_ReportSaveFailure(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	ctx := newStuckRevisionContext(t)
@@ -187,4 +290,20 @@ func TestReleaseRollback_UpToDateIsSkipped(t *testing.T) {
 	assert.Equal(t, ReleaseReportV3{
 		APIVersion: "v3", Release: "progress-release", Namespace: "progress-ns", Revision: 4, Status: "skipped",
 	}, readTestReleaseReport(t, opts.RollbackReportPath))
+}
+
+func adoptTestResource(api *progressPhasesAPI) {
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		cm := s.configMaps["progress-resource"]
+		cm.Annotations = lo.Assign(cm.Annotations, map[string]string{"meta.helm.sh/release-name": "other-release"})
+		s.configMaps[cm.Name] = cm
+	})
+}
+
+func editTestResourceManually(api *progressPhasesAPI) {
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		cm := s.configMaps["progress-resource"]
+		cm.ManagedFields = []metav1.ManagedFieldsEntry{newTestManagedFields("kubectl-edit", metav1.ManagedFieldsOperationUpdate, `{"f:data":{"f:key":{}}}`)}
+		s.configMaps[cm.Name] = cm
+	})
 }

@@ -3,11 +3,15 @@ package action
 import (
 	"encoding/json"
 	"net/http"
+	"path"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/werf/nelm/v2/pkg/common"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
@@ -23,8 +27,7 @@ func TestReleaseInstall_FixesManagedFields(t *testing.T) {
 		live                  []metav1.ManagedFieldsEntry
 		dryRunPrevious        []metav1.ManagedFieldsEntry
 		noRemoveManualChanges bool
-		// wantPatch are the managed fields that are set before the resource is applied, none if they
-		// are not changed.
+		// wantPatch are the managed fields that are set by the fix, none if they are not changed.
 		wantPatch []metav1.ManagedFieldsEntry
 	}{
 		{
@@ -120,6 +123,40 @@ func TestReleaseInstall_FixesManagedFields(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestReleaseInstall_FixesManagedFieldsBeforeApply(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
+	addProgressPhaseRevision(t, api, 1, manifest)
+	api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
+	editTestResourceManually(api)
+
+	opts := newStuckRevisionInstallOptions(t, api)
+	opts.Chart = newDeleteCandidatesChart(t, strings.Replace(manifest, `"key":"value"`, `"key":"changed"`, 1))
+
+	var (
+		mu     sync.Mutex
+		writes []string
+	)
+
+	api.onRequest = func(r *http.Request) {
+		if r.Method == http.MethodPatch && r.URL.Query().Get("dryRun") == "" {
+			mu.Lock()
+			defer mu.Unlock()
+
+			writes = append(writes, r.Header.Get("Content-Type")+" "+path.Base(r.URL.Path))
+		}
+	}
+
+	_, err := ReleaseInstall(newStuckRevisionContext(t), "progress-release", "progress-ns", opts)
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		string(types.MergePatchType) + " progress-resource", string(types.ApplyYAMLPatchType) + " progress-resource",
+	}, writes)
+	api.state.RTransaction(func(s *progressPhasesAPIState) {
+		assert.Equal(t, map[string]string{"key": "changed"}, s.configMaps["progress-resource"].Data)
+	})
 }
 
 func TestReleaseInstall_ManagedFieldsPatchErrors(t *testing.T) {

@@ -86,7 +86,7 @@ func TestReleaseInstall_FailedMultipartRevision(t *testing.T) {
 }
 
 // The history has a superseded revision 1, a deployed revision 2 and a failed revision 3.
-func TestReleaseStorageBodyReads(t *testing.T) {
+func TestReleaseStorageRequests(t *testing.T) {
 	tests := []struct {
 		name          string
 		run           func(t *testing.T, ctx context.Context, api *progressPhasesAPI, chartPath string) error
@@ -102,11 +102,15 @@ func TestReleaseStorageBodyReads(t *testing.T) {
 
 				return err
 			},
-			wantOrdinary:  []string{"v2", "v3"},
-			wantMultipart: []string{"v2", "v2 resources", "v3", "v3 resources"},
+			wantOrdinary: []string{
+				"create", "get v2", "get v3", "list metadata x2", "update v2", "update v4",
+			},
+			wantMultipart: []string{
+				"create", "get v2", "get v2 resources", "get v3", "get v3 resources", "list metadata x2", "update v2", "update v4",
+			},
 		},
 		{
-			name: "install with auto-rollback",
+			name: "successful install with auto-rollback",
 			run: func(t *testing.T, ctx context.Context, api *progressPhasesAPI, chartPath string) error {
 				opts := newStuckRevisionInstallOptions(t, api)
 				opts.Chart = chartPath
@@ -115,8 +119,34 @@ func TestReleaseStorageBodyReads(t *testing.T) {
 
 				return err
 			},
-			wantOrdinary:  []string{"v2", "v3"},
-			wantMultipart: []string{"v2", "v2 archive", "v2 resources", "v3", "v3 resources"},
+			wantOrdinary: []string{
+				"create", "get v2", "get v3", "list metadata x2", "update v2", "update v4",
+			},
+			wantMultipart: []string{
+				"create", "get v2", "get v2 archive", "get v2 resources", "get v3", "get v3 resources", "list metadata x2", "update v2", "update v4",
+			},
+		},
+		{
+			name: "failed install with auto-rollback",
+			run: func(t *testing.T, ctx context.Context, api *progressPhasesAPI, chartPath string) error {
+				api.state.RWTransaction(func(s *progressPhasesAPIState) {
+					s.failConfigMaps, s.failedApplyPersists = map[string]bool{"progress-resource": true}, true
+				})
+
+				opts := newStuckRevisionInstallOptions(t, api)
+				opts.Chart = chartPath
+				opts.AutoRollback = true
+				_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+				require.ErrorContains(t, err, `server-side apply resource "ConfigMap/progress-resource"`)
+
+				return nil
+			},
+			wantOrdinary: []string{
+				"create x2", "get v2", "get v3", "list metadata x3", "update v2", "update v4", "update v5",
+			},
+			wantMultipart: []string{
+				"create x5", "get v2", "get v2 archive", "get v2 resources", "get v3", "get v3 resources", "list metadata x3", "update v2", "update v4", "update v5 x2",
+			},
 		},
 		{
 			name: "plan without export",
@@ -128,8 +158,12 @@ func TestReleaseStorageBodyReads(t *testing.T) {
 
 				return err
 			},
-			wantOrdinary:  []string{"v2", "v3"},
-			wantMultipart: []string{"v2", "v2 resources", "v3", "v3 resources"},
+			wantOrdinary: []string{
+				"get v2", "get v3", "list metadata",
+			},
+			wantMultipart: []string{
+				"get v2", "get v2 resources", "get v3", "get v3 resources", "list metadata",
+			},
 		},
 		{
 			name: "plan with export",
@@ -141,24 +175,36 @@ func TestReleaseStorageBodyReads(t *testing.T) {
 
 				return err
 			},
-			wantOrdinary:  []string{"v2", "v3"},
-			wantMultipart: []string{"v2", "v2 archive", "v2 resources", "v3", "v3 resources"},
+			wantOrdinary: []string{
+				"get v2", "get v3", "list metadata",
+			},
+			wantMultipart: []string{
+				"get v2", "get v2 archive", "get v2 resources", "get v3", "get v3 resources", "list metadata",
+			},
 		},
 		{
 			name: "rollback to the last deployed revision",
 			run: func(t *testing.T, ctx context.Context, api *progressPhasesAPI, _ string) error {
 				return ReleaseRollback(ctx, "progress-release", "progress-ns", newTestRollbackOptions(t, api, 0))
 			},
-			wantOrdinary:  []string{"v2", "v3"},
-			wantMultipart: []string{"v2", "v2 archive", "v2 resources", "v3", "v3 resources"},
+			wantOrdinary: []string{
+				"create", "get v2", "get v3", "list metadata x2", "update v2", "update v4",
+			},
+			wantMultipart: []string{
+				"create x4", "get v2", "get v2 archive", "get v2 resources", "get v3", "get v3 resources", "list metadata x2", "update v2", "update v4 x2",
+			},
 		},
 		{
 			name: "rollback to another revision",
 			run: func(t *testing.T, ctx context.Context, api *progressPhasesAPI, _ string) error {
 				return ReleaseRollback(ctx, "progress-release", "progress-ns", newTestRollbackOptions(t, api, 1))
 			},
-			wantOrdinary:  []string{"v1", "v2", "v3"},
-			wantMultipart: []string{"v1", "v1 archive", "v1 resources", "v2", "v2 resources", "v3", "v3 resources"},
+			wantOrdinary: []string{
+				"create", "get v1", "get v2", "get v3", "list metadata x2", "update v2", "update v4",
+			},
+			wantMultipart: []string{
+				"create x4", "get v1", "get v1 archive", "get v1 resources", "get v2", "get v2 resources", "get v3", "get v3 resources", "list metadata x2", "update v2", "update v4 x2",
+			},
 		},
 		{
 			name: "get with values",
@@ -169,8 +215,12 @@ func TestReleaseStorageBodyReads(t *testing.T) {
 
 				return err
 			},
-			wantOrdinary:  []string{"v1"},
-			wantMultipart: []string{"v1", "v1 archive", "v1 resources"},
+			wantOrdinary: []string{
+				"get v1",
+			},
+			wantMultipart: []string{
+				"get v1", "get v1 archive", "get v1 resources",
+			},
 		},
 		{
 			name: "get without values",
@@ -181,17 +231,25 @@ func TestReleaseStorageBodyReads(t *testing.T) {
 
 				return err
 			},
-			wantOrdinary:  []string{"v3"},
-			wantMultipart: []string{"v3", "v3 resources"},
+			wantOrdinary: []string{
+				"get v3", "list metadata",
+			},
+			wantMultipart: []string{
+				"get v3", "get v3 resources", "list metadata",
+			},
 		},
 		{
 			name: "uninstall",
 			run: func(t *testing.T, ctx context.Context, api *progressPhasesAPI, _ string) error {
 				return ReleaseUninstall(ctx, "progress-release", "progress-ns", newTestUninstallOptions(t, api))
 			},
-			wantOrdinary: []string{"v2", "v3"},
-			// The heads are read again to delete the parts of the revisions.
-			wantMultipart: []string{"v1", "v2 resources", "v2 x2", "v3 resources", "v3 x2"},
+			wantOrdinary: []string{
+				"delete v1", "delete v2", "delete v3", "get v1 metadata", "get v2", "get v2 metadata", "get v3", "get v3 metadata", "list metadata x5", "update v3",
+			},
+			// The heads of multipart revisions are read again to delete their parts.
+			wantMultipart: []string{
+				"delete v1", "delete v1 archive", "delete v1 resources", "delete v2", "delete v2 archive", "delete v2 resources", "delete v3", "delete v3 archive", "delete v3 resources", "get v1", "get v1 metadata", "get v2 metadata", "get v2 resources", "get v2 x2", "get v3 metadata", "get v3 resources", "get v3 x2", "list metadata x5", "update v3",
+			},
 		},
 	}
 
@@ -217,7 +275,7 @@ func TestReleaseStorageBodyReads(t *testing.T) {
 				requests := recordMultipartTestRequests(api)
 				require.NoError(t, tt.run(t, ctx, api, chartPath))
 
-				assert.Equal(t, lo.Ternary(multipart, tt.wantMultipart, tt.wantOrdinary), testReleaseBodyReads(requests()))
+				assert.Equal(t, lo.Ternary(multipart, tt.wantMultipart, tt.wantOrdinary), testReleaseStorageRequests(requests()))
 			})
 		}
 	}
@@ -236,39 +294,40 @@ func testHistoryStatuses(t *testing.T, ctx context.Context, api *progressPhasesA
 	})
 }
 
-// testReleaseBodyReads returns the storage groups of each revision that were read with their bodies:
-// "v1" is the head of a multipart revision or the whole ordinary one. The groups with an object read
-// more than once have the number of its reads.
-func testReleaseBodyReads(requests []multipartTestRequest) []string {
-	counts, groups := map[string]int{}, map[string]int{}
+// testReleaseStorageRequests returns the requests to the release storage. "v1" is the head of a
+// multipart revision or the whole ordinary one, "v1 archive" and "v1 resources" are the other parts of
+// a multipart revision. The requests repeated for one object, and all creations, are counted.
+func testReleaseStorageRequests(requests []multipartTestRequest) []string {
+	verbs := map[string]string{http.MethodDelete: "delete", http.MethodGet: "get", http.MethodPost: "create", http.MethodPut: "update"}
+	objectCounts, counts := map[string]int{}, map[string]int{}
 
 	for _, request := range requests {
-		if request.method != http.MethodGet || strings.Contains(request.accept, "PartialObjectMetadata") {
-			continue
-		}
+		object, verb := path.Base(request.path), verbs[request.method]
 
-		object := path.Base(request.path)
-
-		var group string
-		if object == "configmaps" {
-			group = "list " + request.query
-		} else if head, found := strings.CutPrefix(object, "sh.helm.release.v1.progress-release."); found {
-			group = head
+		var name string
+		if head, found := strings.CutPrefix(object, "sh.helm.release.v1.progress-release."); found {
+			name = verb + " " + head
 		} else if part, found := strings.CutPrefix(object, "nelm.release.v1.progress-release."); found {
 			segments := strings.Split(part, ".")
-			group = segments[0] + " " + segments[1]
+			name = verb + " " + segments[0] + " " + segments[1]
+		} else if object == "configmaps" {
+			name = lo.Ternary(verb == "get", "list", verb)
 		} else {
 			continue
 		}
 
-		counts[request.path+request.query]++
-		groups[group] = max(groups[group], counts[request.path+request.query])
+		if strings.Contains(request.accept, "PartialObjectMetadata") {
+			name += " metadata"
+		}
+
+		objectCounts[name+object]++
+		counts[name] = max(counts[name], objectCounts[name+object])
 	}
 
-	reads := lo.MapToSlice(groups, func(group string, count int) string {
-		return group + lo.Ternary(count > 1, fmt.Sprintf(" x%d", count), "")
+	result := lo.MapToSlice(counts, func(name string, count int) string {
+		return name + lo.Ternary(count > 1, fmt.Sprintf(" x%d", count), "")
 	})
-	slices.Sort(reads)
+	slices.Sort(result)
 
-	return reads
+	return result
 }

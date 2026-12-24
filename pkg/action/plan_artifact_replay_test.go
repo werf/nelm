@@ -2,6 +2,8 @@ package action
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,6 +17,69 @@ import (
 )
 
 const planArtifactTestSecretKey = "0123456789abcdef0123456789abcdef"
+
+// The artifact was written by the code of commit 0bfff1b44, for the revision and the resources that
+// addTestPlanArtifactRelease adds.
+func TestReleaseInstall_BasePlanArtifact(t *testing.T) {
+	path := filepath.Join("testdata", "plan-artifact", "v2-upgrade-0bfff1b44.gz")
+
+	artifact, err := ReadPlanArtifact(t.Context(), path, "", "")
+	require.NoError(t, err)
+
+	reencoded, err := json.Marshal(artifact.Data)
+	require.NoError(t, err)
+
+	var written, read any
+	require.NoError(t, json.Unmarshal([]byte(artifact.DataRaw), &written))
+	require.NoError(t, json.Unmarshal(reencoded, &read))
+	requireTestJSONKept(t, written, read, "data")
+
+	api := newProgressPhasesAPI(t)
+	ctx := newStuckRevisionContext(t)
+	addTestPlanArtifactRelease(t, api)
+
+	opts := newStuckRevisionInstallOptions(t, api)
+	opts.ReleaseStorageDriver = ""
+	opts.PlanArtifactPath = path
+	opts.PlanArtifactLifetime = 100 * 365 * 24 * time.Hour
+
+	requests := recordMultipartTestRequests(api)
+
+	result, err := ReleaseInstall(ctx, "", "", opts)
+	require.NoError(t, err)
+	assert.Equal(t, &ReleaseInstallResultRelease{Name: "progress-release", Namespace: "progress-ns", Revision: 2, Status: helmreleasestatus.StatusDeployed}, result.Release)
+
+	writes := testClusterWrites(requests())
+	require.Len(t, writes, 8)
+	assert.Equal(t, []string{
+		"POST " + testConfigMapsPath,
+		"DELETE " + testConfigMapsPath + "/old-resource",
+		"PATCH " + testConfigMapsPath + "/hook",
+		"DELETE " + testConfigMapsPath + "/hook",
+		"PATCH " + testConfigMapsPath + "/progress-resource",
+		"PATCH " + testConfigMapsPath + "/late-resource",
+	}, writes[:6])
+	assert.ElementsMatch(t, []string{
+		"PUT " + testConfigMapsPath + "/sh.helm.release.v1.progress-release.v1",
+		"PUT " + testConfigMapsPath + "/sh.helm.release.v1.progress-release.v2",
+	}, writes[6:])
+
+	assert.Equal(t, map[int]helmreleasestatus.Status{
+		1: helmreleasestatus.StatusSuperseded, 2: helmreleasestatus.StatusDeployed,
+	}, progressPhaseRevisionStatuses(t, ctx, api))
+
+	stored := getTestReleaseResult(t, ctx, api, 2)
+	assert.Equal(t, map[string]any{"key": "planned", "note": "note"}, stored.Values)
+	assert.Equal(t, "note", stored.Notes)
+	assert.Equal(t, "planned", stored.Release.Annotations["example.com/commit"])
+
+	api.state.RTransaction(func(s *progressPhasesAPIState) {
+		cm := s.configMaps["progress-resource"]
+		assert.Equal(t, map[string]string{"key": "planned"}, cm.Data)
+		assert.Equal(t, "planned", cm.Annotations["example.com/stored"])
+		assert.Equal(t, "planned", cm.Annotations["example.com/runtime"])
+	})
+}
 
 func TestReleaseInstall_PlanArtifactDeployTypeIsNotChecked(t *testing.T) {
 	api := newProgressPhasesAPI(t)
@@ -201,6 +266,14 @@ func planTestValuesRelease(t *testing.T, ctx context.Context, api *progressPhase
 	return opts.PlanArtifactPath
 }
 
+func addTestPlanArtifactRelease(t *testing.T, api *progressPhasesAPI) {
+	t.Helper()
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
+
+	addProgressPhaseRevision(t, api, 1, addReleaseConfigMap(t, api, "progress-resource", nil)+"\n---\n"+addReleaseConfigMap(t, api, "old-resource", nil))
+}
+
 func newTestValuesPlanOptions(t *testing.T, api *progressPhasesAPI, installOpts ReleaseInstallOptions) ReleasePlanInstallOptions {
 	t.Helper()
 
@@ -211,6 +284,31 @@ func newTestValuesPlanOptions(t *testing.T, api *progressPhasesAPI, installOpts 
 	opts.ValuesSet = []string{"key=planned"}
 
 	return opts
+}
+
+// requireTestJSONKept checks that nothing written is lost or renamed when it is read, but new fields
+// are allowed.
+func requireTestJSONKept(t *testing.T, written, read any, path string) {
+	t.Helper()
+
+	switch written := written.(type) {
+	case map[string]any:
+		require.IsType(t, written, read, path)
+
+		for key, value := range written {
+			require.Contains(t, read, key, path)
+			requireTestJSONKept(t, value, read.(map[string]any)[key], path+"."+key)
+		}
+	case []any:
+		require.IsType(t, written, read, path)
+		require.Len(t, read, len(written), path)
+
+		for i, value := range written {
+			requireTestJSONKept(t, value, read.([]any)[i], fmt.Sprintf("%s[%d]", path, i))
+		}
+	default:
+		require.Equal(t, written, read, path)
+	}
 }
 
 func rewriteTestPlanArtifact(t *testing.T, opts *ReleaseInstallOptions, edit func(artifact *PlanArtifact)) {

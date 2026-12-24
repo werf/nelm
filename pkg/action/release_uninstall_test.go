@@ -2,6 +2,7 @@ package action
 
 import (
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -178,4 +179,22 @@ func TestReleaseUninstall_HooksOrder(t *testing.T) {
 		APIVersion: "v3", Release: "progress-release", Namespace: "progress-ns", Revision: 1, Status: helmreleasestatus.StatusUninstalled,
 		CompletedOperations: []string{"create: ConfigMap/post", "create: ConfigMap/pre-early", "create: ConfigMap/pre-late", "delete: ConfigMap/cm-a", "delete: ConfigMap/pre-early"},
 	}, readTestReleaseReport(t, opts.UninstallReportPath))
+}
+
+func TestReleaseUninstall_ReportSaveFailure(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	addProgressPhaseRevision(t, api, 1, addReleaseConfigMap(t, api, "cm-a", nil))
+
+	opts := newTestUninstallOptions(t, api)
+	opts.UninstallReportPath = filepath.Join(t.TempDir(), "absent", "report.json")
+	opts.DeleteReleaseNamespace = true
+
+	err := ReleaseUninstall(newStuckRevisionContext(t), "progress-release", "progress-ns", opts)
+	require.ErrorContains(t, err, `uninstall succeeded for release "progress-release" (namespace: "progress-ns"), but non-critical errors encountered`)
+	require.ErrorContains(t, err, "save release delete report")
+
+	api.state.RTransaction(func(s *progressPhasesAPIState) {
+		assert.Empty(t, s.configMaps)
+		assert.False(t, s.namespaceDeleted, "the namespace is kept after a report error")
+	})
 }

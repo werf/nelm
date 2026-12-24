@@ -142,8 +142,8 @@ func TestReleasePlanInstall_Outcomes(t *testing.T) {
 		},
 		{
 			name: "only notes changed",
-			prepare: func(_ *testing.T, _ *progressPhasesAPI, opts *ReleasePlanInstallOptions) {
-				opts.ValuesSet = []string{"note=changed"}
+			prepare: func(t *testing.T, _ *progressPhasesAPI, opts *ReleasePlanInstallOptions) {
+				addTestChartFile(t, opts.Chart, "templates/NOTES.txt", "changed")
 			},
 			wantErr: ErrReleaseInstallPlanned,
 			wantLog: "because the release notes changed",
@@ -222,6 +222,32 @@ func TestReleasePlanInstall_Outcomes(t *testing.T) {
 				requireTestGraph(t, opts.InstallGraphPath)
 			})
 		}
+	}
+}
+
+func TestReleasePlanInstall_SkipPlanArtifact(t *testing.T) {
+	for _, save := range []bool{false, true} {
+		t.Run(lo.Ternary(save, "with artifact file", "without artifact file"), func(t *testing.T) {
+			api := newProgressPhasesAPI(t)
+			opts := ReleasePlanInstallOptions{
+				KubeConnectionOptions: api.kubeOpts, Chart: newTestValuesChart(t), ErrorIfChangesPlanned: true, SkipPlanArtifact: true, TempDirPath: t.TempDir(),
+				ReleaseInstallRuntimeOptions: newStuckRevisionInstallOptions(t, api).ReleaseInstallRuntimeOptions,
+			}
+
+			if save {
+				opts.PlanArtifactPath = filepath.Join(t.TempDir(), "plan.gz")
+			}
+
+			artifact, err := ReleasePlanInstall(newStuckRevisionContext(t), "progress-release", "progress-ns", opts)
+			require.ErrorIs(t, err, ErrResourceChangesPlanned)
+
+			if save {
+				assert.NotNil(t, artifact)
+				assert.FileExists(t, opts.PlanArtifactPath)
+			} else {
+				assert.Nil(t, artifact)
+			}
+		})
 	}
 }
 

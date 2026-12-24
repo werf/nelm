@@ -101,6 +101,38 @@ func TestReleaseInstall_AutoRollbackFailedApply(t *testing.T) {
 	}, readTestReleaseReport(t, opts.InstallReportPath), "the report has the operations of both plans")
 }
 
+func TestReleaseInstall_AutoRollbackIgnoresDriftByDiffPatches(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	ctx := newStuckRevisionContext(t)
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
+
+	opts := newStuckRevisionInstallOptions(t, api)
+	opts.Chart = newTestValuesChart(t)
+	addTestChartFile(t, opts.Chart, "templates/drifted.yaml", testDriftedResourceTemplate)
+	opts.PatchesFiles, opts.LegacyPatches = addTestDiffPatches(t, opts.Chart)
+
+	_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+	require.NoError(t, err)
+
+	driftTestResource(api, "drifted-resource")
+
+	opts.ValuesSet = []string{"key=changed"}
+	opts.AutoRollback = true
+	opts.InstallReportPath = filepath.Join(t.TempDir(), "report.json")
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		s.failConfigMaps, s.failedApplyPersists = map[string]bool{"progress-resource": true}, true
+	})
+
+	_, err = ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+	require.Error(t, err)
+	require.Equal(t, helmreleasestatus.StatusDeployed, progressPhaseRevisionStatuses(t, ctx, api)[3])
+
+	report := readTestReleaseReport(t, opts.InstallReportPath)
+	assert.Equal(t, []string{"update: ConfigMap/progress-resource"}, report.CompletedOperations, "the drifted resource is not updated by the rollback")
+}
+
 func TestReleaseInstall_AutoRollbackSkipsRevisionDeletedDuringDeploy(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	ctx := newStuckRevisionContext(t)
@@ -151,7 +183,7 @@ func TestReleaseInstall_AutoRollbackWithHistoryLimit(t *testing.T) {
 			ctx := newStuckRevisionContext(t)
 
 			opts := installTestValuesRelease(t, ctx, api)
-			opts.ValuesSet = []string{"key=changed"}
+			opts.ValuesSet = []string{"key=changed", "note=changed"}
 			opts.AutoRollback = true
 			opts.ReleaseHistoryLimit = 1
 
@@ -165,7 +197,10 @@ func TestReleaseInstall_AutoRollbackWithHistoryLimit(t *testing.T) {
 			require.ErrorContains(t, err, `server-side apply resource "ConfigMap/progress-resource"`)
 
 			assert.Equal(t, tt.wantStatuses, progressPhaseRevisionStatuses(t, ctx, api))
-			assert.Equal(t, map[string]any{"key": "value", "note": "note"}, getTestReleaseResult(t, ctx, api, 3).Values)
+
+			stored := getTestReleaseResult(t, ctx, api, 3)
+			assert.Equal(t, map[string]any{"key": "value", "note": "note"}, stored.Values)
+			assert.Equal(t, "note", stored.Notes)
 			api.state.RTransaction(func(s *progressPhasesAPIState) {
 				assert.Equal(t, map[string]string{"key": "value"}, s.configMaps["progress-resource"].Data)
 			})
@@ -190,8 +225,9 @@ func TestReleaseInstall_AutoRollbackWithoutDeployedRevision(t *testing.T) {
 	}, progressPhaseRevisionStatuses(t, ctx, api))
 }
 
-// Auto-rollback applies the options of the failed install, while release rollback keeps the metadata
-// of the target revision.
+// Auto-rollback gives the resources and the release the metadata from the options of the failed
+// install. Release rollback keeps the resource metadata and the release labels of the target revision,
+// but not its release annotations.
 func TestReleaseRollbackMetadata_AutoAndManual(t *testing.T) {
 	for _, auto := range []bool{true, false} {
 		t.Run(lo.Ternary(auto, "auto", "manual"), func(t *testing.T) {
@@ -249,6 +285,42 @@ func TestReleaseRollbackMetadata_AutoAndManual(t *testing.T) {
 					assert.Equal(t, lo.Ternary(source == "live", "two", ""), annotations["example.com/runtime"], source)
 				}
 			})
+		})
+	}
+}
+
+func TestReleaseRollback_DeletesNewResourcesOfFailedRevision(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		t.Run(lo.Ternary(auto, "auto", "manual"), func(t *testing.T) {
+			api := newProgressPhasesAPI(t)
+			ctx := newStuckRevisionContext(t)
+
+			opts := installTestValuesRelease(t, ctx, api)
+			opts.ValuesSet = []string{"key=changed"}
+			opts.AutoRollback = auto
+			addTestChartFile(t, opts.Chart, "templates/new.yaml", `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: new-resource
+  annotations:
+    werf.io/track-termination-mode: NonBlocking
+    werf.io/weight: "-10"
+`)
+
+			api.state.RWTransaction(func(s *progressPhasesAPIState) {
+				s.failConfigMaps, s.failedApplyPersists = map[string]bool{"progress-resource": true}, true
+			})
+
+			_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+			require.Error(t, err)
+
+			if !auto {
+				assert.Empty(t, deletedResourceConfigMaps(api), "the failed revision keeps its new resources")
+				require.NoError(t, ReleaseRollback(ctx, "progress-release", "progress-ns", newTestRollbackOptions(t, api, 1)))
+			}
+
+			assert.Equal(t, []string{"new-resource"}, deletedResourceConfigMaps(api))
+			assert.Equal(t, helmreleasestatus.StatusDeployed, progressPhaseRevisionStatuses(t, ctx, api)[3])
 		})
 	}
 }

@@ -1,4 +1,0 @@
-REVISION  STATUS      DEPLOYED             CHART           CHART VERSION  APP VERSION
-1         superseded  01 Oct 26 10:00 UTC  progress-chart  1.0.0          2.0.0
-2         deployed    02 Oct 26 10:00 UTC  progress-chart  1.0.0          2.0.0
-3         failed

@@ -74,7 +74,16 @@ metadata:
   annotations:
     werf.io/weight: "10"
 `
-	secretValuesTypesSecretKey = "0123456789abcdef0123456789abcdef"
+	secretValuesTypesSecretKey  = "0123456789abcdef0123456789abcdef"
+	testDriftedResourceTemplate = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: drifted-resource
+  annotations:
+    werf.io/track-termination-mode: NonBlocking
+data:
+  key: value
+`
 )
 
 var (
@@ -230,6 +239,27 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
+
+		// Nothing happens while a resource is watched, so a watch only stays open. Watches that also
+		// send the initial objects are not supported: the client lists the objects instead.
+		if r.URL.Query().Get("watch") == "true" {
+			if r.URL.Query().Get("sendInitialEvents") == "true" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+
+				return
+			}
+
+			w.WriteHeader(http.StatusOK)
+
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				return
+			}
+
+			<-r.Context().Done()
+
+			return
+		}
+
 		api.state.RWTransaction(func(s *progressPhasesAPIState) {
 			s.requests = append(s.requests, r.Method+" "+r.URL.Path)
 
@@ -243,6 +273,8 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 				response = metav1.APIVersions{TypeMeta: metav1.TypeMeta{Kind: "APIVersions", APIVersion: "v1"}, Versions: []string{"v1"}}
 			case r.Method == http.MethodGet && r.URL.Path == "/apis":
 				response = metav1.APIGroupList{TypeMeta: metav1.TypeMeta{Kind: "APIGroupList", APIVersion: "v1"}, Groups: []metav1.APIGroup{}}
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/progress-ns/events":
+				response = corev1.EventList{TypeMeta: metav1.TypeMeta{Kind: "EventList", APIVersion: "v1"}, Items: []corev1.Event{}}
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1":
 				response = metav1.APIResourceList{
 					TypeMeta: metav1.TypeMeta{Kind: "APIResourceList", APIVersion: "v1"}, GroupVersion: "v1",
@@ -385,7 +417,7 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 						break
 					}
 
-					cm.Namespace, cm.ManagedFields = "progress-ns", s.configMaps[key].ManagedFields
+					cm.Namespace, cm.ManagedFields, cm.UID = "progress-ns", s.configMaps[key].ManagedFields, types.UID("uid-"+key)
 
 					if !dryRun {
 						cm.Kind, cm.APIVersion, cm.ResourceVersion = "ConfigMap", "v1", "1"
@@ -614,8 +646,8 @@ metadata:
 data:
   key: {{ .Values.key }}
 `)
-	require.NoError(t, os.WriteFile(filepath.Join(chartPath, "values.yaml"), []byte("key: value\nnote: note\n"), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(chartPath, "templates", "NOTES.txt"), []byte("{{ .Values.note }}"), 0o600))
+	addTestChartFile(t, chartPath, "values.yaml", "key: value\nnote: note\n")
+	addTestChartFile(t, chartPath, "templates/NOTES.txt", "{{ .Values.note }}")
 
 	return chartPath
 }
@@ -653,6 +685,19 @@ func addProgressPhaseRevision(t *testing.T, api *progressPhasesAPI, revision int
 	t.Helper()
 
 	addProgressPhaseRevisionWithStatus(t, api, revision, manifest, helmreleasestatus.StatusDeployed)
+}
+
+// addTestDiffPatches adds diff patches to the chart and returns the ones for the options. Only all of
+// them together hide the drift from driftTestResource.
+func addTestDiffPatches(t *testing.T, chartPath string) ([]string, spec.Patches) {
+	t.Helper()
+
+	addTestChartFile(t, chartPath, "patches.yaml", "diffPatches:\n- patch: del(.data.chart)\n")
+
+	patchesFile := filepath.Join(t.TempDir(), "patches.yaml")
+	require.NoError(t, os.WriteFile(patchesFile, []byte("diffPatches:\n- patch: del(.data.file)\n"), 0o600))
+
+	return []string{patchesFile}, spec.Patches{Diff: []spec.Patch{{Patch: "del(.data.option)"}}}
 }
 
 func newCanceledDeployChart(t *testing.T, api *progressPhasesAPI, keptManifest string) string {
@@ -930,6 +975,12 @@ func addReleaseConfigMap(t *testing.T, api *progressPhasesAPI, name string, anno
 	return string(body)
 }
 
+func addTestChartFile(t *testing.T, chartPath, name, contents string) {
+	t.Helper()
+
+	require.NoError(t, os.WriteFile(filepath.Join(chartPath, name), []byte(contents), 0o600))
+}
+
 func appliedKeptResourceValues(api *progressPhasesAPI) []string {
 	var values []string
 	api.state.RTransaction(func(s *progressPhasesAPIState) {
@@ -1067,6 +1118,15 @@ func deletedResourceConfigMaps(api *progressPhasesAPI) []string {
 	})
 
 	return names
+}
+
+// driftTestResource adds data to the ConfigMap, which is hidden by addTestDiffPatches.
+func driftTestResource(api *progressPhasesAPI, name string) {
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		cm := s.configMaps[name]
+		cm.Data = lo.Assign(cm.Data, map[string]string{"chart": "drifted", "file": "drifted", "option": "drifted"})
+		s.configMaps[name] = cm
+	})
 }
 
 func encryptSecretValuesTypesFile(t *testing.T, outputPath string) {
