@@ -1,0 +1,86 @@
+{
+  "apiVersion": "v3",
+  "release": {
+    "name": "progress-release",
+    "namespace": "progress-ns",
+    "revision": 1,
+    "status": "superseded",
+    "deployedAt": {
+      "human": "2026-10-01 10:00:00 +0000 UTC",
+      "unix": 1790848800
+    },
+    "annotations": {
+      "example.com/revision": "1"
+    },
+    "labels": {
+      "name": "progress-release",
+      "owner": "helm",
+      "status": "superseded",
+      "team": "progress-release",
+      "version": "1"
+    }
+  },
+  "chart": {
+    "name": "progress-chart",
+    "version": "1.0.0",
+    "appVersion": "2.0.0"
+  },
+  "notes": "first line\nsecond line",
+  "resourceSpecs": [
+    {
+      "resourceMeta": {
+        "name": "cm",
+        "namespace": "",
+        "groupVersionKind": {
+          "Group": "",
+          "Version": "v1",
+          "Kind": "ConfigMap"
+        },
+        "filePath": "progress-chart/templates/cm.yaml",
+        "annotations": {},
+        "labels": {}
+      },
+      "unstruct": {
+        "apiVersion": "v1",
+        "data": {
+          "key": "value"
+        },
+        "kind": "ConfigMap",
+        "metadata": {
+          "annotations": {},
+          "labels": {},
+          "name": "cm"
+        }
+      },
+      "storeAs": "regular"
+    },
+    {
+      "resourceMeta": {
+        "name": "hook",
+        "namespace": "",
+        "groupVersionKind": {
+          "Group": "",
+          "Version": "v1",
+          "Kind": "ConfigMap"
+        },
+        "filePath": "",
+        "annotations": {
+          "helm.sh/hook": "pre-install"
+        },
+        "labels": {}
+      },
+      "unstruct": {
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": {
+          "annotations": {
+            "helm.sh/hook": "pre-install"
+          },
+          "labels": {},
+          "name": "hook"
+        }
+      },
+      "storeAs": "hook"
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+apiVersion: v2
+releases:
+- name: other-release
+  namespace: progress-ns
+  revision: 1
+  status: pending-install
+  deployedAt:
+    human: 2026-10-01 10:00:00 +0000 UTC
+    unix: 1790848800
+  annotations:
+    example.com/revision: "1"
+  chart:
+    name: progress-chart
+    version: 1.0.0
+    appVersion: 2.0.0
+- name: progress-release
+  namespace: progress-ns
+  revision: 3
+  status: failed
+  deployedAt: null
+  annotations: {}
+  chart: null
