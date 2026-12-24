@@ -1,1 +1,1 @@
-nelm release uninstall -r example -n "$NS" --kube-context "$CONTEXT"
+nelm release uninstall -r example -n release-size

@@ -1,1 +1,1 @@
-helm upgrade example ./demo --set pieces=3 --kube-context "$CONTEXT" -n "$NS"
+helm upgrade example ./demo -n release-size --set pieces=3

@@ -29,20 +29,24 @@ Use a new empty directory, a POSIX shell, Helm 4 and `tar` with gzip support. Th
 
 ```sh
 mkdir -p demo demo/docs demo/templates
+
 cat >demo/Chart.yaml <<'YAML'
 apiVersion: v2
 name: demo
 version: 0.1.0
 description: A chart whose documentation lives next to the templates
 YAML
+
 cat >demo/README.md <<'YAML'
 # Demo
 YAML
+
 cat >demo/docs/notes.md <<'YAML'
 # Notes
 
 Draft notes that should not ship in the chart archive.
 YAML
+
 cat >demo/templates/configmap.yaml <<'YAML'
 apiVersion: v1
 kind: ConfigMap
@@ -51,6 +55,7 @@ metadata:
 data:
   greeting: {{ .Values.greeting | quote }}
 YAML
+
 cat >demo/values.yaml <<'YAML'
 greeting: hello
 YAML

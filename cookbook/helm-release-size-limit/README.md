@@ -2,6 +2,8 @@
 
 # Helm can't save a release: the Secret exceeds 1 MiB
 
+A Helm upgrade can fail with this error:
+
 ```text
 Error: UPGRADE FAILED: create: failed to create: Secret "sh.helm.release.v1.example.v2" is invalid: data: Too long: may not be more than 1048576 bytes
 ```
@@ -41,15 +43,17 @@ For a release you manage directly with Helm, retry with `nelm release install` u
 
 ## Create the chart
 
-This Bash example uses Helm 4 and `kubectl`. Each ConfigMap contains 512 KiB of data.
+In Bash, create a chart that generates 512 KiB per ConfigMap:
 
 ```sh
 mkdir -p demo demo/templates
+
 cat >demo/Chart.yaml <<'YAML'
 apiVersion: v2
 name: release-size
 version: 0.1.0
 YAML
+
 cat >demo/templates/pieces.yaml <<'YAML'
 {{ range $i := until (int .Values.pieces) }}
 ---
@@ -63,10 +67,14 @@ data:
 YAML
 ```
 
+Render three ConfigMaps and measure the YAML in bytes:
+
 ```sh
 helm template example ./demo --set pieces=3 > rendered.yaml
 wc -c rendered.yaml
 ```
+
+Output:
 
 ```text
 1573242 rendered.yaml
@@ -74,21 +82,25 @@ wc -c rendered.yaml
 
 ## Reproduce the failed upgrade
 
-Set `CONTEXT` to your test context and `NS` to a new namespace, for example `release-size`. Continue only if namespace creation succeeds.
+Create a namespace for the example:
 
 ```sh
-kubectl --context "$CONTEXT" create namespace "$NS"
+kubectl create namespace release-size
 ```
+
+Output:
 
 ```text
 namespace/release-size created
 ```
 
-Install the chart with one ConfigMap (output abbreviated):
+Install the chart with one ConfigMap using Helm 4:
 
 ```sh
-helm install example ./demo --set pieces=1 --kube-context "$CONTEXT" -n "$NS"
+helm install example ./demo -n release-size --set pieces=1
 ```
+
+Output (abbreviated):
 
 ```text
 STATUS: deployed
@@ -98,50 +110,37 @@ REVISION: 1
 Upgrade to three ConfigMaps:
 
 ```sh
-helm upgrade example ./demo --set pieces=3 --kube-context "$CONTEXT" -n "$NS"
+helm upgrade example ./demo -n release-size --set pieces=3
 ```
+
+Output:
 
 ```text
 Error: UPGRADE FAILED: create: failed to create: Secret "sh.helm.release.v1.example.v2" is invalid: data: Too long: may not be more than 1048576 bytes
 ```
 
-Kubernetes rejected the Secret for revision 2. The original ConfigMap and revision 1 are still in place:
+Check that the original ConfigMap is still there:
 
 ```sh
-kubectl --context "$CONTEXT" -n "$NS" get configmaps -l app.kubernetes.io/managed-by=Helm -o name
+kubectl get configmap piece-0 -n release-size
 ```
+
+Output:
 
 ```text
-configmap/piece-0
-```
-
-```sh
-kubectl --context "$CONTEXT" -n "$NS" get secrets -l name=example \
-  -o custom-columns=NAME:.metadata.name,STATUS:.metadata.labels.status
-```
-
-```text
-NAME                            STATUS
-sh.helm.release.v1.example.v1   deployed
-```
-
-To stop here, remove the release with Helm. To try Nelm, **skip this command**.
-
-```sh
-helm uninstall example --kube-context "$CONTEXT" -n "$NS"
-```
-
-```text
-release "example" uninstalled
+NAME      DATA   AGE
+piece-0   1      0s
 ```
 
 ## Upgrade the same release with Nelm
 
-Retry with a build of Nelm 2 that supports multipart storage (output abbreviated):
+Retry the upgrade with Nelm 2 using a build that supports multipart storage:
 
 ```sh
-nelm release install -r example -n "$NS" --kube-context "$CONTEXT" --set pieces=3 ./demo
+nelm release install -r example -n release-size --set pieces=3 ./demo
 ```
+
+Output (abbreviated):
 
 ```text
 Stored revision 2 of release "example" in multipart format: 808 KiB in 2 parts (resources: 1, archive: 1)
@@ -149,70 +148,62 @@ Stored revision 2 of release "example" in multipart format: 808 KiB in 2 parts (
 
 Nelm reports the combined size of the compressed parts. The original Helm record also included the overhead of base64 encoding.
 
+List the release Secrets:
+
 ```sh
-kubectl --context "$CONTEXT" -n "$NS" get configmaps -l app.kubernetes.io/managed-by=Helm -o name
+kubectl get secrets -n release-size -o name
 ```
+
+Output:
 
 ```text
-configmap/piece-0
-configmap/piece-1
-configmap/piece-2
+secret/nelm.release.v1.example.v2.archive.part-0
+secret/nelm.release.v1.example.v2.resources.part-0
+secret/sh.helm.release.v1.example.v1
+secret/sh.helm.release.v1.example.v2
 ```
 
+One Secret belongs to revision 1. Revision 2 uses the other three: one for the release metadata and two for the data.
+
+## Deploy a smaller revision
+
+Deploy the chart again with one ConfigMap:
+
 ```sh
-kubectl --context "$CONTEXT" -n "$NS" get secrets -l name=example \
-  -o custom-columns=NAME:.metadata.name,STATUS:.metadata.labels.status
+nelm release install -r example -n release-size --set pieces=1 ./demo
 ```
+
+Output (abbreviated):
 
 ```text
-NAME                                          STATUS
-nelm.release.v1.example.v2.archive.part-0     <none>
-nelm.release.v1.example.v2.resources.part-0   <none>
-sh.helm.release.v1.example.v1                 superseded
-sh.helm.release.v1.example.v2                 deployed
+Succeeded release "example" (namespace: "release-size")
 ```
 
-The `sh.helm.…v2` Secret holds the revision status. The two `nelm.…part-0` Secrets hold the data.
-
-## Roll back to one ConfigMap
-
-Roll back to revision 1 (output abbreviated):
+Check how Nelm stored revision 3:
 
 ```sh
-nelm release rollback -r example -n "$NS" --kube-context "$CONTEXT" 1
+kubectl get secrets -n release-size -o name
 ```
+
+Output:
 
 ```text
-Succeeded rollback of release "example" (namespace: "release-size")
+secret/nelm.release.v1.example.v2.archive.part-0
+secret/nelm.release.v1.example.v2.resources.part-0
+secret/sh.helm.release.v1.example.v1
+secret/sh.helm.release.v1.example.v2
+secret/sh.helm.release.v1.example.v3
 ```
+
+Revision 3 fits in a single Secret again. The parts for revision 2 remain in the release history.
+
+Uninstall the release with Nelm:
 
 ```sh
-kubectl --context "$CONTEXT" -n "$NS" get configmaps -l app.kubernetes.io/managed-by=Helm -o name
+nelm release uninstall -r example -n release-size
 ```
 
-```text
-configmap/piece-0
-```
-
-```sh
-kubectl --context "$CONTEXT" -n "$NS" get secrets -l name=example \
-  -o custom-columns=NAME:.metadata.name,STATUS:.metadata.labels.status
-```
-
-```text
-NAME                                          STATUS
-nelm.release.v1.example.v2.archive.part-0     <none>
-nelm.release.v1.example.v2.resources.part-0   <none>
-sh.helm.release.v1.example.v1                 superseded
-sh.helm.release.v1.example.v2                 superseded
-sh.helm.release.v1.example.v3                 deployed
-```
-
-Revision 3 fits in one Secret again. Revision 2 is still in the history, so use Nelm to uninstall the release (output abbreviated):
-
-```sh
-nelm release uninstall -r example -n "$NS" --kube-context "$CONTEXT"
-```
+Output (abbreviated):
 
 ```text
 Uninstalled release "example" (namespace: "release-size")

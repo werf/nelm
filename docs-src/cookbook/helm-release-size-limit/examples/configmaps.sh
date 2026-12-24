@@ -1,1 +1,1 @@
-kubectl --context "$CONTEXT" -n "$NS" get configmaps -l app.kubernetes.io/managed-by=Helm -o name
+kubectl get configmap piece-0 -n release-size

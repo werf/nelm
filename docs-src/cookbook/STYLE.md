@@ -21,8 +21,10 @@ Address the reader directly. Write “Check the Secret name” rather than “We
 
 Keep the full reproduction under a descriptive expandable heading. Use Bash and the shortest commands that demonstrate the problem.
 
-- Define variables once and use ordinary quoted expansions like `"$CONTEXT"` and `"$NS"`. Omit default flags, environment overrides and defensive shell expressions. Keep isolation and assertions in the test harness.
-- Show a command in one block and its relevant output in a separate `text` block immediately below it. Then show the next command. Use real output, including the expected error. Label excerpts and omit routine logs. Explain what changes the diagnosis, not which substrings the test matches.
-- Describe only the state the reader has reached. If paths diverge, make the choice clear before the first command on either path. Show how to remove example resources without narrating routine setup, verification or housekeeping.
+- Introduce each command block with a short description of what it does. Separate distinct steps in a long block with blank lines, especially when creating several files.
+- Use the current Kubernetes context and a short, descriptive namespace such as `release-size` directly in commands. Omit context flags, setup variables, default settings and shell guards.
+- Ask for the object by name when you know it. Prefer `kubectl get configmap piece-0 -n release-size` over label selectors and custom output columns. Leave exhaustive checks to the test.
+- For command results, put `Output:` on its own line before the `text` block, or `Output (abbreviated):` for an excerpt. Show the real result, including expected errors, immediately after the command. Don't describe test assertions in prose.
+- Follow one path from the failure to the fix. Keep alternative exits and extra lifecycle tests out of the walkthrough unless they teach the reader something essential. Show cleanup without narrating routine housekeeping.
 
 Use the same files for the reader and the test. Run cluster tests on a disposable cluster with an isolated kubeconfig. Verify the specific failure, the working case and the resulting objects or release history. Keep credentials, values and Secret contents out of example output. See [Editing the cookbook](../../scripts/docgen/README.md) for generation and checks.

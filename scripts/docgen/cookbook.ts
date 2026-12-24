@@ -43,7 +43,7 @@ function chartSetup(chart: string) {
     if (!text.endsWith('\n') || /^YAML$/m.test(text)) throw new Error(`Unsafe heredoc: ${name}`);
     lines.push(`cat >${name} <<'YAML'\n${text}YAML`);
   }
-  return shell(lines.join('\n') + '\n');
+  return shell(lines.join('\n\n') + '\n');
 }
 
 function render(root: string, file: string, ancestors: string[] = []): string {

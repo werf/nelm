@@ -1,1 +1,1 @@
-kubectl --context "$CONTEXT" create namespace "$NS"
+kubectl create namespace release-size

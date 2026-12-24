@@ -73,6 +73,12 @@ assert_parts() {
     if (parts.length === 0 || !groups.has("resources") || !groups.has("archive")) process.exit(1)' "$NS" || fail "revision $1 parts in namespace $NS are malformed or lack a group"
 }
 
+inspect_secrets() {
+  example inspect >"$TMP/secrets.out"
+  cmp -s <(k get secrets -o name) "$TMP/secrets.out" || fail "expected only Secret names"
+  cat "$TMP/secrets.out"
+}
+
 assert_release_gone() {
   local secrets
   secrets=$(k get secrets -l name=example -o name)
@@ -82,12 +88,14 @@ assert_release_gone() {
   echo "namespace $NS: $1 removed the release and workloads, kept the namespace"
 }
 
-new_namespace() { NS=$1; example namespace; }
+new_namespace() { NS=$1; in_lab kubectl --context "$CONTEXT" create namespace "$NS"; }
+nelm_lab() { in_lab nelm release "$@" -r example -n "$NS" --kube-context "$CONTEXT"; }
 
-step "Tutorial: render, small Helm release, failed large upgrade, Nelm, rollback, cleanup"
-new_namespace release-size
+step "Tutorial: render, small Helm release, failed large upgrade, Nelm, smaller upgrade, cleanup"
+NS=release-size
 example render
 expected_payloads 0 1 2
+example namespace
 example install
 assert_head 1
 live_payloads_match_render 0
@@ -99,36 +107,31 @@ revision=$(k get secrets -l name=example,version=2 -o name)
 [ -z "$revision" ] || fail "the failed Helm upgrade left a revision 2"
 live_payloads_match_render 0
 example configmaps
-example inspect | tee "$TMP/inspect.out"
-awk 'length > 400 { exit 1 }' "$TMP/inspect.out" || fail "inspect.sh printed more than metadata"
-echo "inspect.sh printed metadata only"
 example multipart
 assert_head 2 deployed multipart-head
 assert_parts 2
 live_payloads_match_render 0 1 2
-example configmaps
-example inspect
-in_lab nelm release history -r example -n "$NS" --kube-context "$CONTEXT" --release-storage secret
+inspect_secrets
+nelm_lab history
 helm_lab history example | grep -F 'Manage it with Nelm.'
 helm_lab list --short | grep -Fx example
-example rollback
+example small
 assert_head 3
 live_payloads_match_render 0
 assert_payloads_absent 1 2
 assert_parts 2
-example configmaps
-example inspect
+inspect_secrets
 helm_lab history example
 example cleanup
 assert_release_gone "cleanup.sh"
 
 step "Helm exit before any Nelm write"
 new_namespace release-size-helm-exit
-example install
-must_fail "upgrade.sh" sh "$EXAMPLES/upgrade.sh"
+helm_lab install example ./demo --set pieces=1
+must_fail "Helm upgrade before exit" helm upgrade example ./demo --set pieces=3 --kube-context "$CONTEXT" -n "$NS"
 expect_helm_size_error 2
-example helm-cleanup
-assert_release_gone "helm-cleanup.sh"
+helm_lab uninstall example
+assert_release_gone "Helm uninstall"
 
 step "Accidental chart file and .helmignore"
 new_namespace release-size-helmignore
@@ -158,8 +161,8 @@ output_has 1048576
 # Destructive Helm operations run on their own fresh copies of the release.
 multipart_release() {
   new_namespace "$1"
-  example install
-  example multipart
+  helm_lab install example ./demo --set pieces=1
+  nelm_lab install ./demo --set pieces=3
   assert_head 2 deployed multipart-head
   live_payloads_match_render 0 1 2
 }
@@ -173,8 +176,11 @@ assert_head 2 deployed multipart-head
 
 step "Helm rollback from an ordinary revision to the historical multipart revision 2"
 multipart_release release-size-helm-rollback
-example rollback
+nelm_lab rollback 1
 assert_head 3
+live_payloads_match_render 0
+assert_payloads_absent 1 2
+assert_parts 2
 must_fail "Helm rollback to the multipart revision 2" env HELM_DRIVER=secret helm rollback example 2 --kube-context "$CONTEXT" -n "$NS"
 output_has "Manage it with Nelm."
 assert_head 4 pending-rollback multipart-head
@@ -187,7 +193,7 @@ must_fail "Helm uninstall of the multipart release" env HELM_DRIVER=secret helm 
 output_has "failed to delete release"
 assert_head 2 uninstalling multipart-head
 live_payloads_match_render 0 1 2
-must_fail "Nelm cleanup after Helm rewrote the multipart head" sh "$EXAMPLES/cleanup.sh"
+must_fail "Nelm cleanup after Helm rewrote the multipart head" nelm release uninstall -r example -n "$NS" --kube-context "$CONTEXT"
 output_has "Nelm cannot manage this release"
 
 echo
