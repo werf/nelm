@@ -125,6 +125,21 @@ helm_lab history example
 example cleanup
 assert_release_gone "cleanup.sh"
 
+step "Retry an existing release with the same values file"
+new_namespace apps
+cp -r demo chart
+echo 'pieces: 3' >prod.yaml
+helm_lab install example ./chart --set pieces=1
+must_fail "helm-upgrade.sh" sh "$EXAMPLES/helm-upgrade.sh"
+expect_helm_size_error 2
+assert_head 1
+example nelm-upgrade
+assert_head 2 deployed multipart-head
+assert_parts 2
+live_payloads_match_render 0 1 2
+nelm_lab uninstall
+assert_release_gone "Nelm uninstall"
+
 step "Helm exit before any Nelm write"
 new_namespace release-size-helm-exit
 helm_lab install example ./demo --set pieces=1

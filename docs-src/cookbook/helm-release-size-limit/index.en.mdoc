@@ -1,43 +1,54 @@
-# Helm can't save a release: the Secret exceeds 1 MiB
+# Helm release exceeds the 1 MiB Secret limit
 
-A Helm upgrade can fail with this error:
+## Problem
+
+Helm fails to install or upgrade a release with an error like this:
 
 ```text
 Error: UPGRADE FAILED: create: failed to create: Secret "sh.helm.release.v1.example.v2" is invalid: data: Too long: may not be more than 1048576 bytes
 ```
 
-**Check the Secret name.** `sh.helm.release.v1.example.v2` stores revision 2 of the Helm release `example`. Even if every resource in the chart fits, the **release record** can still exceed 1 MiB on install or upgrade. Kubernetes may also report [`must have at most 1048576 bytes`](https://github.com/helm/helm/issues/11464).
+**Check the name of the rejected object.** `sh.helm.release.v1.example.v2` is Helm's Secret for revision 2 of the release `example`. If the error names a Secret or ConfigMap from your chart instead, reduce or split that object. Changing release storage won't help in that case.
 
-If the error names a **Secret or ConfigMap from your chart**, reduce or split that object. SQL can store an oversized **release record**, but it doesn't change the Kubernetes limit on an individual Secret or ConfigMap.
+By default, Helm stores the chart, supplied values and rendered manifests together in one Secret per revision. Even if every resource fits individually, the compressed, base64-encoded release can exceed 1 MiB. Deleting older revisions or lowering `--history-max` won't make the new revision smaller.
 
-## What made the release too large?
+## Solutions
 
-Helm stores the chart, supplied values and rendered manifests together. It compresses and base64-encodes the release before writing the Secret. Neither the chart archive size nor the length of the rendered YAML tells you whether a revision fits.
+### Reduce the release size
 
-- **Check the package.** Run `tar -tvzf chart.tgz` on the packaged chart. Look for large files such as build artifacts or nested archives. Even files that no template reads can end up in the release. Exclude them with [`.helmignore`](https://helm.sh/docs/chart_template_guide/helm_ignore_file/) and repackage the chart.
-- **Compare the values and rendered manifests** with the last working revision. Look for additions such as large CRD schemas or data embedded in several ConfigMaps. Run `helm template` locally with the same values as the failed deployment. The output can contain credentials.
+Check the packaged chart with `tar -tvzf chart.tgz`. Helm includes files even if no template uses them. If you find build artifacts or old chart archives, exclude them with [`.helmignore`](https://helm.sh/docs/chart_template_guide/helm_ignore_file/), repackage the chart and retry with Helm.
 
-**Don't prune history to make room.** Each revision has its own Secret. Deleting revision 1 or lowering `--history-max` can't shrink revision 2. Switching to ConfigMap storage doesn't help either: it has the same 1 MiB limit.
+If the package looks right, compare the values and rendered manifests with the last working revision. Keep `helm template` output private: it can contain credentials. Large CRD schemas or data embedded in several ConfigMaps can account for the increase. If you need all that data, choose one of the following options.
 
-## If the release still doesn't fit
+### Keep one release in Kubernetes with Nelm
 
-| If you need to… | You can… |
-| --- | --- |
-| Upgrade components independently | Split the chart into separate Helm releases, for example one for CRDs and one for the application. |
-| Keep one release and continue using Helm | Use [Helm's SQL storage backend](https://helm.sh/docs/topics/advanced/#sql-storage-backend). Switching drivers doesn't migrate existing history. |
-| Keep one release in Kubernetes | Use [Nelm multipart storage](https://github.com/werf/nelm/pull/857). No database or chart changes are required. |
-
-## Keep one release in Kubernetes with Nelm
-
-Nelm uses the standard Helm format when a revision fits in one Secret. Otherwise, it keeps the metadata in the release Secret and splits the data across additional Secrets.
+Nelm can [split a release across several Secrets](https://github.com/werf/nelm/pull/857) without changing the chart or requiring a database. It does this automatically when a revision no longer fits in a single Secret.
 
 {% warning %}
-**After writing a multipart revision, use Nelm for upgrades, rollbacks and uninstall.** Helm can list the release and show its history, but it can't reassemble the parts. For example, `helm uninstall` can update the release record without removing the workload.
+**After writing a multipart revision, use Nelm for upgrades, rollbacks and uninstall.** Helm can display the release metadata but can't reassemble the parts. For example, `helm uninstall` can update the release record without removing the workload.
 {% /warning %}
-For a release you manage directly with Helm, retry with `nelm release install` using the same release name, namespace, chart and values. If a controller manages the release, it must support multipart storage too.
+If you manage the release directly with Helm, keep the same release name, namespace, chart and values. For example, if this upgrade failed:
 
-{% details title="Example: reproduce the Helm error and upgrade the same release with Nelm" %}
-## Create the chart
+{% example src="./examples/helm-upgrade.sh" /%}
+
+Retry it with a Nelm build that supports multipart storage:
+
+{% example src="./examples/nelm-upgrade.sh" /%}
+
+`nelm release install` upgrades the existing release. If a controller manages your release, it must support multipart storage too.
+
+### Split the chart into separate Helm releases
+
+If you can deploy components independently, give each its own release. For example, you can manage CRDs separately from the application. Each release gets its own storage limit, but you now need to coordinate the order of upgrades.
+
+### Use Helm's SQL storage backend
+
+If you need to keep one release and continue managing it with Helm, [store the release in PostgreSQL](https://helm.sh/docs/topics/advanced/#sql-storage-backend) instead of a Kubernetes Secret. Switching drivers doesn't migrate existing release history. The ConfigMap driver has the same 1 MiB limit as the Secret driver.
+
+## Example
+
+{% details title="Reproduce the failed Helm upgrade and retry it with Nelm" %}
+### Create the chart
 
 In Bash, create a chart that generates 512 KiB per ConfigMap:
 
@@ -53,7 +64,7 @@ Output:
 1573242 rendered.yaml
 ```
 
-## Reproduce the failed upgrade
+### Reproduce the failed upgrade
 
 Create a namespace for the example:
 
@@ -97,7 +108,7 @@ NAME      DATA   AGE
 piece-0   1      0s
 ```
 
-## Upgrade the same release with Nelm
+### Upgrade the same release with Nelm
 
 Retry the upgrade with Nelm 2 using a build that supports multipart storage:
 
@@ -126,7 +137,7 @@ secret/sh.helm.release.v1.example.v2
 
 One Secret belongs to revision 1. Revision 2 uses the other three: one for the release metadata and two for the data.
 
-## Deploy a smaller revision
+### Deploy a smaller revision
 
 Deploy the chart again with one ConfigMap:
 

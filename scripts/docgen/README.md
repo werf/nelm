@@ -28,4 +28,4 @@ task cookbook:test problem=helm-upgrade-after-take-ownership
 task cookbook:test problem=helm-uninstall-cascade-orphan
 ```
 
-The shared [kind runner](kind-lab.sh) creates an isolated cluster and kubeconfig for each run and deletes the cluster on exit. Set `KIND_NODE_IMAGE` to select the node image. Keep the chart setup as the first shell block: the runner executes it in a temporary directory and compares the resulting chart with its source. Register new scenario IDs in the `cookbook:test` allowlist in `Taskfile.dist.yaml`. Only the static check runs in the pull request workflow.
+The shared [kind runner](kind-lab.sh) creates an isolated cluster and kubeconfig for each run and deletes the cluster on exit. Set `KIND_NODE_IMAGE` to select the node image. The runner finds the generated setup block by its opening `mkdir -p <chart>` command, executes it in a temporary directory and compares the resulting chart with its source. Other examples may precede it. Register new scenario IDs in the `cookbook:test` allowlist in `Taskfile.dist.yaml`. Only the static check runs in the pull request workflow.

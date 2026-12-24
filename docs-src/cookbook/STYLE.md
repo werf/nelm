@@ -2,6 +2,12 @@
 
 Write for someone in the middle of a deployment. They should be able to identify their case and choose a fix without running the example lab.
 
+## Structure the guide around the fix
+
+Use **Problem → Solutions → Example** as a starting point. Keep the diagnosis short. Give each viable solution its own heading and explain when to choose it. If a small Helm-only change solves the problem, put it first. When Nelm offers a distinct solution, show how to use it on an existing deployment and explain the trade-off. Don't force a product comparison where it adds nothing.
+
+Keep the commands a reader needs for their own deployment visible in the solution. For example, show the failed Helm command next to its Nelm equivalent. Reserve the expandable example for readers who want to reproduce the failure from scratch.
+
 ## Start with the problem the reader sees
 
 Use the error or the unexpected outcome in the title. Keep searchable details such as an object name, flag or error code. Show the observation that changes the advice early.

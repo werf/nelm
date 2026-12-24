@@ -2,7 +2,7 @@
 
 # Kubernetes deployment cookbook
 
-## [Helm can't save a release: the Secret exceeds 1 MiB](helm-release-size-limit/README.md)
+## [Helm release exceeds the 1 MiB Secret limit](helm-release-size-limit/README.md)
 
 `Secret sh.helm.release.v1.… is invalid: data: Too long: must have at most 1048576 bytes`
 
