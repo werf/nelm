@@ -147,7 +147,8 @@ func TestReleaseUninstall_DiffPatches(t *testing.T) {
 			api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
 
 			installOpts := newStuckRevisionInstallOptions(t, api)
-			installOpts.Chart = newDeleteCandidatesChart(t, addReleaseConfigMap(t, api, "hook", map[string]string{"helm.sh/hook": "pre-delete", "helm.sh/hook-delete-policy": "hook-failed"}))
+			hook := addReleaseConfigMap(t, api, "hook", map[string]string{"helm.sh/hook": "pre-delete", "helm.sh/hook-delete-policy": "hook-failed"})
+			installOpts.Chart = newDeleteCandidatesChart(t, strings.Replace(hook, `"key":"value"`, `"chart":"value","file":"value","option":"value"`, 1))
 
 			opts := newTestUninstallOptions(t, api)
 			opts.PatchesFiles, opts.LegacyPatches = addTestDiffPatches(t, installOpts.Chart)

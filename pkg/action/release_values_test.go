@@ -93,6 +93,7 @@ data:
 {{- range list "chart" "chartSecret" "file" "secretFile" "setJSON" "set" "setString" "setFile" "setLiteral" "extra" }}
   {{ . }}: {{ index $.Values . | default "absent" | quote }}
 {{- end }}
+  setStringKind: {{ kindOf .Values.setString | quote }}
 `)
 				addTestChartFile(t, chartPath, "values.yaml", "chart: chart\n")
 				encryptTestValues(t, "chartSecret: chartSecret\n", filepath.Join(chartPath, "secret-values.yaml"))
@@ -117,8 +118,8 @@ data:
 						ValuesSet:            []string{"set=set"},
 						ValuesSetFile:        []string{"setFile=" + filepath.Join(filesDir, "set-file")},
 						ValuesSetJSON:        []string{`setJSON="setJSON"`},
-						ValuesSetLiteral:     []string{"setLiteral=setLiteral"},
-						ValuesSetString:      []string{"setString=setString"},
+						ValuesSetLiteral:     []string{"setLiteral=a,b=c"},
+						ValuesSetString:      []string{"setString=1"},
 					},
 					extraValues: map[string]any{"extra": "extra"},
 				})
@@ -128,17 +129,18 @@ data:
 				require.NoError(t, err)
 				require.True(t, found)
 				assert.Equal(t, map[string]string{
-					"chart":       lo.Ternary(defaultsDisabled, "absent", "chart"),
-					"chartSecret": lo.Ternary(defaultsDisabled, "absent", "chartSecret"),
-					"extra":       "extra",
-					"file":        "file",
-					"root":        "root",
-					"secretFile":  "secretFile",
-					"set":         "set",
-					"setFile":     "setFile",
-					"setJSON":     "setJSON",
-					"setLiteral":  "setLiteral",
-					"setString":   "setString",
+					"chart":         lo.Ternary(defaultsDisabled, "absent", "chart"),
+					"chartSecret":   lo.Ternary(defaultsDisabled, "absent", "chartSecret"),
+					"extra":         "extra",
+					"file":          "file",
+					"root":          "root",
+					"secretFile":    "secretFile",
+					"set":           "set",
+					"setFile":       "setFile",
+					"setJSON":       "setJSON",
+					"setLiteral":    "a,b=c",
+					"setString":     "1",
+					"setStringKind": "string",
 				}, data)
 			})
 		}

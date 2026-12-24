@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/werf/nelm/v2/pkg/common"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
 
@@ -82,7 +81,7 @@ func TestReleaseActions_DefaultDeletePropagation(t *testing.T) {
 
 				require.NoError(t, tt.run(t, newStuckRevisionContext(t), api, newDeleteCandidatesChart(t, manifest), string(propagation)))
 				api.state.RTransaction(func(s *progressPhasesAPIState) {
-					assert.Equal(t, lo.CoalesceOrEmpty(propagation, common.DefaultDeletePropagation), s.deletePropagations["deleted-resource"])
+					assert.Equal(t, lo.CoalesceOrEmpty(propagation, metav1.DeletePropagationBackground), s.deletePropagations["deleted-resource"])
 				})
 			})
 		}

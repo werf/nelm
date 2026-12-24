@@ -32,6 +32,7 @@ func TestReleaseInstall_BasePlanArtifact(t *testing.T) {
 		{file: "v2-upgrade-encrypted-0bfff1b44.gz", secretKey: planArtifactTestSecretKey},
 	} {
 		t.Run(tt.file, func(t *testing.T) {
+			t.Setenv("KUBEDOG_DISABLE_EVENTS", "")
 			t.Setenv("WERF_SECRET_KEY", "")
 
 			artifactPath := filepath.Join("testdata", "plan-artifact", tt.file)

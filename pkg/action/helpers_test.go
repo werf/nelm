@@ -82,7 +82,9 @@ metadata:
   annotations:
     werf.io/track-termination-mode: NonBlocking
 data:
-  key: value
+  chart: value
+  file: value
+  option: value
 `
 )
 
@@ -430,7 +432,7 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 
 					// Tests that don't care about managed fields add resources without them.
 					if live, found := s.configMaps[key]; !found || len(live.ManagedFields) > 0 {
-						cm.ManagedFields = appliedTestManagedFields(t, live.ManagedFields, cm.Data)
+						cm.ManagedFields = appliedTestManagedFields(t, live.ManagedFields, r.URL.Query().Get("fieldManager"), cm.Data)
 					}
 
 					if !dryRun {
@@ -1014,9 +1016,9 @@ func appliedKeptResourceValues(api *progressPhasesAPI) []string {
 	return values
 }
 
-// appliedTestManagedFields returns the managed fields after a server-side apply by Nelm, which owns
-// exactly the applied data. Fields of metadata are left out.
-func appliedTestManagedFields(t *testing.T, live []metav1.ManagedFieldsEntry, data map[string]string) []metav1.ManagedFieldsEntry {
+// appliedTestManagedFields returns the managed fields after a server-side apply by the manager,
+// which owns exactly the applied data. Fields of metadata are left out.
+func appliedTestManagedFields(t *testing.T, live []metav1.ManagedFieldsEntry, manager string, data map[string]string) []metav1.ManagedFieldsEntry {
 	fields, err := json.Marshal(map[string]any{"f:data": lo.MapEntries(data, func(key, _ string) (string, any) {
 		return "f:" + key, map[string]any{}
 	})})
@@ -1024,7 +1026,7 @@ func appliedTestManagedFields(t *testing.T, live []metav1.ManagedFieldsEntry, da
 		t.Errorf("marshal managed fields: %s", err)
 	}
 
-	applied := newTestManagedFields(common.DefaultFieldManager, metav1.ManagedFieldsOperationApply, string(fields))
+	applied := newTestManagedFields(manager, metav1.ManagedFieldsOperationApply, string(fields))
 	result := slices.Clone(live)
 
 	for i, entry := range result {
@@ -1164,11 +1166,12 @@ func deletedResourceConfigMaps(api *progressPhasesAPI) []string {
 	return names
 }
 
-// driftTestResource adds data to the ConfigMap, which is hidden by addTestDiffPatches.
+// driftTestResource changes the data of the ConfigMap, whose manifest must have the same keys.
+// The drift is hidden by addTestDiffPatches.
 func driftTestResource(api *progressPhasesAPI, name string) {
 	api.state.RWTransaction(func(s *progressPhasesAPIState) {
 		cm := s.configMaps[name]
-		cm.Data = lo.Assign(cm.Data, map[string]string{"chart": "drifted", "file": "drifted", "option": "drifted"})
+		cm.Data = map[string]string{"chart": "drifted", "file": "drifted", "option": "drifted"}
 		s.configMaps[name] = cm
 	})
 }

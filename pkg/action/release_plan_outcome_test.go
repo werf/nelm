@@ -123,8 +123,8 @@ func TestReleasePlanInstall_AbsentRelease(t *testing.T) {
 }
 
 func TestReleasePlanInstall_Options(t *testing.T) {
-	drift := func(api *progressPhasesAPI) { driftTestResource(api, "progress-resource") }
-	updated := []string{"update ConfigMap/progress-resource"}
+	drift := func(api *progressPhasesAPI) { driftTestResource(api, "drifted-resource") }
+	driftUpdated := []string{"update ConfigMap/drifted-resource"}
 
 	tests := []struct {
 		name        string
@@ -142,7 +142,7 @@ func TestReleasePlanInstall_Options(t *testing.T) {
 			name:        "resource of another release, ForceAdoption",
 			live:        adoptTestResource,
 			opts:        func(opts *ReleasePlanInstallOptions) { opts.ForceAdoption = true },
-			wantChanges: updated,
+			wantChanges: []string{"update ConfigMap/progress-resource"},
 		},
 		{
 			name: "drift hidden by diff patches",
@@ -152,19 +152,19 @@ func TestReleasePlanInstall_Options(t *testing.T) {
 			name:        "drift hidden by diff patches, DefaultPatchesDisable",
 			live:        drift,
 			opts:        func(opts *ReleasePlanInstallOptions) { opts.DefaultPatchesDisable = true },
-			wantChanges: updated,
+			wantChanges: driftUpdated,
 		},
 		{
 			name:        "drift hidden by diff patches, no PatchesFiles",
 			live:        drift,
 			opts:        func(opts *ReleasePlanInstallOptions) { opts.PatchesFiles = nil },
-			wantChanges: updated,
+			wantChanges: driftUpdated,
 		},
 		{
 			name:        "drift hidden by diff patches, no LegacyPatches",
 			live:        drift,
 			opts:        func(opts *ReleasePlanInstallOptions) { opts.LegacyPatches = spec.Patches{} },
-			wantChanges: updated,
+			wantChanges: driftUpdated,
 		},
 	}
 
@@ -172,7 +172,15 @@ func TestReleasePlanInstall_Options(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			api := newProgressPhasesAPI(t)
 			ctx := newStuckRevisionContext(t)
-			installOpts := installTestValuesRelease(t, ctx, api)
+
+			api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
+
+			installOpts := newStuckRevisionInstallOptions(t, api)
+			installOpts.Chart = newTestValuesChart(t)
+			addTestChartFile(t, installOpts.Chart, "templates/drifted.yaml", testDriftedResourceTemplate)
+
+			_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", installOpts)
+			require.NoError(t, err)
 
 			opts := ReleasePlanInstallOptions{
 				KubeConnectionOptions: api.kubeOpts, Chart: installOpts.Chart, TempDirPath: t.TempDir(),

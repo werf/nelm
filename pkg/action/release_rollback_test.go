@@ -166,25 +166,25 @@ func TestReleaseRollback_Options(t *testing.T) {
 		},
 		{
 			name: "drift hidden by diff patches",
-			live: func(api *progressPhasesAPI) { driftTestResource(api, "progress-resource") },
+			live: func(api *progressPhasesAPI) { driftTestResource(api, "drifted-resource") },
 		},
 		{
 			name:          "drift hidden by diff patches, DefaultPatchesDisable",
-			live:          func(api *progressPhasesAPI) { driftTestResource(api, "progress-resource") },
+			live:          func(api *progressPhasesAPI) { driftTestResource(api, "drifted-resource") },
 			opts:          func(opts *ReleaseRollbackOptions) { opts.DefaultPatchesDisable = true },
-			wantCompleted: updated,
+			wantCompleted: []string{"update: ConfigMap/drifted-resource"},
 		},
 		{
 			name:          "drift hidden by diff patches, no PatchesFiles",
-			live:          func(api *progressPhasesAPI) { driftTestResource(api, "progress-resource") },
+			live:          func(api *progressPhasesAPI) { driftTestResource(api, "drifted-resource") },
 			opts:          func(opts *ReleaseRollbackOptions) { opts.PatchesFiles = nil },
-			wantCompleted: updated,
+			wantCompleted: []string{"update: ConfigMap/drifted-resource"},
 		},
 		{
 			name:          "drift hidden by diff patches, no LegacyPatches",
-			live:          func(api *progressPhasesAPI) { driftTestResource(api, "progress-resource") },
+			live:          func(api *progressPhasesAPI) { driftTestResource(api, "drifted-resource") },
 			opts:          func(opts *ReleaseRollbackOptions) { opts.LegacyPatches = spec.Patches{} },
-			wantCompleted: updated,
+			wantCompleted: []string{"update: ConfigMap/drifted-resource"},
 		},
 	}
 
@@ -199,6 +199,7 @@ func TestReleaseRollback_Options(t *testing.T) {
 
 			installOpts := newStuckRevisionInstallOptions(t, api)
 			installOpts.Chart = newTestValuesChart(t)
+			addTestChartFile(t, installOpts.Chart, "templates/drifted.yaml", testDriftedResourceTemplate)
 			opts.PatchesFiles, opts.LegacyPatches = addTestDiffPatches(t, installOpts.Chart)
 
 			// Only the notes of the revisions differ, so the rollback itself changes no resources.

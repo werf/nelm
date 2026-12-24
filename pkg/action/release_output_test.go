@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -159,11 +160,22 @@ func TestReleaseList_Output(t *testing.T) {
 			tt.opts.ReleaseStorageDriver = "configmap"
 			tt.opts.TempDirPath = t.TempDir()
 
+			requests := recordMultipartTestRequests(api)
 			output := captureTestStdout(t, func() {
 				_, err := ReleaseList(newOutputTestContext(t), tt.opts)
 				require.NoError(t, err)
 			})
 			assertTestOutput(t, tt.name, output)
+
+			var listPaths []string
+			for _, request := range requests() {
+				if path.Base(request.path) == "configmaps" {
+					listPaths = append(listPaths, request.path)
+				}
+			}
+
+			wantPath := lo.Ternary(tt.opts.ReleaseNamespace == "", "/api/v1/configmaps", testConfigMapsPath)
+			assert.Equal(t, []string{wantPath}, lo.Uniq(listPaths))
 		})
 	}
 }
