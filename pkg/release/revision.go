@@ -52,7 +52,9 @@ type ReleaseSummary struct {
 }
 
 // MetadataWithSummary is a metadata row with the details of its body. ChartName is empty without
-// chart metadata. With DecodeErr the summary fields are empty; the row is still returned.
+// chart metadata. Annotations are filled from the body when the storage object carries none; without
+// DecodeErr, nil means the release has none. With DecodeErr the summary fields are empty; the row is
+// still returned.
 type MetadataWithSummary struct {
 	Metadata
 

@@ -508,7 +508,7 @@ func releaseListSummary(row release.MetadataWithSummary) *release.ReleaseSummary
 		return nil
 	}
 
-	summary := &release.ReleaseSummary{DeployedAt: row.DeployedAt}
+	summary := &release.ReleaseSummary{Annotations: row.Annotations, DeployedAt: row.DeployedAt}
 	if row.ChartName != "" {
 		summary.Chart = &release.ReleaseSummaryChart{AppVersion: row.AppVersion, Name: row.ChartName, Version: row.ChartVersion}
 	}

@@ -879,6 +879,7 @@ func TestSummaryIgnoresInvalidPayloadFieldsButFullReadRejectsThem(t *testing.T) 
 					}
 
 					assert.True(t, summary.DeployedAt.Equal(row.DeployedAt))
+					assert.Equal(t, summary.Annotations, row.Annotations)
 
 					_, err = getTestRelease(ctx, s.storage, row.Name, 1)
 					require.ErrorIs(t, err, ErrReleaseUndecodable)
