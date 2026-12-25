@@ -16,7 +16,7 @@ import (
 func TestBuildPlan_DeleteReleaseUsesRevisionWithoutReleaseBody(t *testing.T) {
 	info := &ReleaseInfo{
 		Must: ReleaseTypeDelete,
-		Revision: release.Revision{
+		Revision: release.Metadata{
 			Name:      "myrelease",
 			Namespace: "test-ns",
 			Status:    helmreleasecommon.StatusSuperseded.String(),
@@ -153,7 +153,7 @@ func TestBuildReleaseInfos_FillsRevisionAndKeepsDeployedOnlySupersedes(t *testin
 	require.Len(t, infos, 2, "only the deployed previous revision is superseded")
 
 	assert.Equal(t, ReleaseTypeUpgrade, infos[0].Must)
-	assert.Equal(t, release.Revision{
+	assert.Equal(t, release.Metadata{
 		Name:      "myrelease",
 		Namespace: "test-ns",
 		Status:    helmreleasecommon.StatusPendingUpgrade.String(),
@@ -163,7 +163,7 @@ func TestBuildReleaseInfos_FillsRevisionAndKeepsDeployedOnlySupersedes(t *testin
 
 	assert.Equal(t, ReleaseTypeSupersede, infos[1].Must)
 
-	assert.Equal(t, release.Revision{
+	assert.Equal(t, release.Metadata{
 		Name:      "myrelease",
 		Namespace: "test-ns",
 		Status:    helmreleasecommon.StatusDeployed.String(),
@@ -173,7 +173,7 @@ func TestBuildReleaseInfos_FillsRevisionAndKeepsDeployedOnlySupersedes(t *testin
 }
 
 func TestBuildUninstallReleaseInfos_RejectsMissingOrMismatchedData(t *testing.T) {
-	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}}
+	revisions := []release.Metadata{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}}
 	_, err := BuildUninstallReleaseInfos(context.Background(), revisions, nil)
 	require.Error(t, err)
 
@@ -187,7 +187,7 @@ func TestBuildUninstallReleaseInfos_RejectsMissingOrMismatchedData(t *testing.T)
 }
 
 func TestBuildUninstallReleaseInfos_UsesProjectedReleaseForLastRevision(t *testing.T) {
-	revisions := []release.Revision{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}, {Name: "myrelease", Namespace: "test-ns", Version: 3}}
+	revisions := []release.Metadata{{Name: "myrelease", Namespace: "test-ns", Version: 1}, {Name: "myrelease", Namespace: "test-ns", Version: 2}, {Name: "myrelease", Namespace: "test-ns", Version: 3}}
 	revisions[2].Status = helmreleasecommon.StatusDeployed.String()
 	loader := &resourcesOnlyLoader{}
 	infos, err := BuildUninstallReleaseInfos(context.Background(), revisions, release.NewReleaseFromRevision(context.Background(), revisions[2], loader))

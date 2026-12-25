@@ -37,7 +37,7 @@ func TestReleaseStorage_AnnotationsSurviveStorageAndListing(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, summaries, 1)
 	require.NoError(t, summaries[0].DecodeErr)
-	assert.Equal(t, loaded.Annotations(), summaries[0].Summary.Annotations)
+	assert.Equal(t, loaded.Annotations(), summaries[0].Annotations)
 }
 
 func TestReleaseStorage_LatestRevisionsSelectorBeforeMaximum(t *testing.T) {
@@ -51,7 +51,7 @@ func TestReleaseStorage_LatestRevisionsSelectorBeforeMaximum(t *testing.T) {
 
 	revisions, err := newReleaseStorage("", backend, 0).LatestRevisions(context.Background(), LatestRevisionsOptions{LabelSelector: "packageChecksum=old"})
 	require.NoError(t, err)
-	assert.Equal(t, []Revision{
+	assert.Equal(t, []Metadata{
 		{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "other", Namespace: "a-ns", Status: "deployed", Version: 1},
 		{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "myrel", Namespace: "ns", Status: "superseded", Version: 2},
 	}, withoutTestLabels(revisions))
@@ -118,7 +118,7 @@ func TestReleaseStorage_ListLatestSummariesDoesNotRetainBodies(t *testing.T) {
 
 	for _, summary := range summaries {
 		require.NoError(t, summary.DecodeErr)
-		assert.Equal(t, 3, summary.Revision.Version)
+		assert.Equal(t, 3, summary.Version)
 	}
 
 	growth := uint64(0)
@@ -148,15 +148,14 @@ func TestReleaseStorage_ListLatestSummariesGroupsAndReplaces(t *testing.T) {
 
 	var events []string
 	for _, summary := range summaries {
-		if summary.Revision.Name == "broken" {
+		if summary.Name == "broken" {
 			require.ErrorIs(t, summary.DecodeErr, ErrReleaseUndecodable)
-			assert.Nil(t, summary.Summary)
+			assert.Empty(t, summary.ChartName)
 		} else {
 			require.NoError(t, summary.DecodeErr)
-			require.NotNil(t, summary.Summary)
 		}
 
-		events = append(events, fmt.Sprintf("%s/%s/%d", summary.Revision.Namespace, summary.Revision.Name, summary.Revision.Version))
+		events = append(events, fmt.Sprintf("%s/%s/%d", summary.Namespace, summary.Name, summary.Version))
 	}
 
 	assert.Equal(t, []string{"ns/broken/1", "ns/foo/11", "ns/foo.v1a/1", "other/foo/3"}, events)
@@ -181,7 +180,7 @@ func TestReleaseStorage_ListLatestSummariesMissingInfo(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, summaries, 1)
 	require.ErrorIs(t, summaries[0].DecodeErr, ErrReleaseUndecodable)
-	assert.Nil(t, summaries[0].Summary)
+	assert.Empty(t, summaries[0].ChartName)
 }
 
 func TestReleaseStorage_ListLatestSummariesSelectorBeforeMaximum(t *testing.T) {
@@ -208,14 +207,14 @@ func TestReleaseStorage_LoadRevisionSummary(t *testing.T) {
 
 	cluster := newReleaseStorage("", s.backend, 0)
 
-	summary, err := cluster.LoadRevisionSummary(ctx, Revision{Name: "myrel", Namespace: "ns", Version: 1})
+	summary, err := cluster.LoadRevisionSummary(ctx, Metadata{Name: "myrel", Namespace: "ns", Version: 1})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "managed-by": "deckhouse"}, summary.Annotations)
 
-	_, err = cluster.LoadRevisionSummary(ctx, Revision{Name: "myrel", Namespace: "ns", Version: 2})
+	_, err = cluster.LoadRevisionSummary(ctx, Metadata{Name: "myrel", Namespace: "ns", Version: 2})
 	require.ErrorIs(t, err, ErrReleaseNotFound)
 	require.NotErrorIs(t, err, ErrReleaseUndecodable)
 
-	_, err = cluster.LoadRevisionSummary(ctx, Revision{Name: "myrel", Version: 1})
+	_, err = cluster.LoadRevisionSummary(ctx, Metadata{Name: "myrel", Version: 1})
 	require.ErrorContains(t, err, "namespace is required")
 }

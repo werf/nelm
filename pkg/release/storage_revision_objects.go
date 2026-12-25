@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-func (b *kubeStorageBackend) classifyRevisionHead(ctx context.Context, head *storedObject, revision Revision) (helmHeadDiagnostic, *multipartState, error) {
+func (b *kubeStorageBackend) classifyRevisionHead(ctx context.Context, head *storedObject, revision Metadata) (helmHeadDiagnostic, *multipartState, error) {
 	var diagnostic helmHeadDiagnostic
 	if err := decodeReleaseBody(head.Body, &diagnostic); err != nil {
 		return diagnostic, nil, fmt.Errorf("%w: inspect release head %q: %w", ErrReleaseUndecodable, head.Key, err)
@@ -29,7 +29,7 @@ func (b *kubeStorageBackend) classifyRevisionHead(ctx context.Context, head *sto
 
 // loadHistoryState returns the head and its decoded multipart payload index, or a nil index for
 // an ordinary revision. The head has no body when the result comes from the snapshot cache.
-func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedObject, revision Revision, snapshot *historyMetadata) (*storedObject, *multipartState, error) {
+func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedObject, revision Metadata, snapshot *historyMetadata) (*storedObject, *multipartState, error) {
 	if head.deleting {
 		revision.deletingObject = head.Key
 
@@ -83,14 +83,4 @@ func (b *kubeStorageBackend) loadHistoryState(ctx context.Context, head *storedO
 func cachedObjectMatches(observed, expected *storedObject) bool {
 	return expected != nil && observed != nil && expected.UID != "" && expected.ResourceVersion != "" &&
 		observed.Namespace == expected.Namespace && observed.Key == expected.Key && sameHistoryObject(observed, expected)
-}
-
-func copyMultipartChartSummary(summary *ReleaseSummaryChart) *ReleaseSummaryChart {
-	if summary == nil {
-		return nil
-	}
-
-	copied := *summary
-
-	return &copied
 }

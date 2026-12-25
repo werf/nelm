@@ -19,7 +19,7 @@ func TestLoadDeployedAndPendingReleases_KeepsOnlyDeployedAndPendingStatuses(t *t
 	ctx := context.Background()
 
 	storage := &fakeRevisionLoader{
-		revisions: []release.Revision{
+		revisions: []release.Metadata{
 			newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusSuperseded),
 			newTestDeployedRevision("myrelease", 2, helmreleasestatus.StatusPendingInstall),
 			newTestDeployedRevision("myrelease", 3, helmreleasestatus.StatusFailed),
@@ -41,7 +41,7 @@ func TestLoadDeployedAndPendingReleases_PropagatesOtherErrors(t *testing.T) {
 
 	storage := &fakeRevisionLoader{
 		getErr: assert.AnError,
-		revisions: []release.Revision{
+		revisions: []release.Metadata{
 			newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusDeployed),
 		},
 	}
@@ -56,7 +56,7 @@ func TestLoadDeployedAndPendingReleases_PropagatesRevisionsError(t *testing.T) {
 
 	storage := &fakeRevisionLoader{
 		revisionsErr: assert.AnError,
-		revisions: []release.Revision{
+		revisions: []release.Metadata{
 			newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusDeployed),
 		},
 	}
@@ -71,7 +71,7 @@ func TestLoadDeployedAndPendingReleases_SkipsPrunedRevision(t *testing.T) {
 
 	storage := &fakeRevisionLoader{
 		prunedSet: map[int]bool{1: true},
-		revisions: []release.Revision{
+		revisions: []release.Metadata{
 			newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusDeployed),
 			newTestDeployedRevision("myrelease", 2, helmreleasestatus.StatusDeployed),
 		},
@@ -92,7 +92,7 @@ func TestLoadDeployedAndPendingReleases_SkipsUnreadablePendingRevision(t *testin
 
 	storage := &fakeRevisionLoader{
 		prunedSet: map[int]bool{2: true},
-		revisions: []release.Revision{
+		revisions: []release.Metadata{
 			newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusDeployed),
 			newTestDeployedRevision("myrelease", 2, helmreleasestatus.StatusPendingUpgrade),
 			newTestDeployedRevision("myrelease", 3, helmreleasestatus.StatusPendingUpgrade),
@@ -113,7 +113,7 @@ func TestLoadDeployedAndPendingReleases_UndecodableRevisionIsAnError(t *testing.
 	ctx := context.Background()
 
 	storage := &fakeRevisionLoader{
-		revisions: []release.Revision{
+		revisions: []release.Metadata{
 			newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusDeployed),
 			newTestDeployedRevision("myrelease", 2, helmreleasestatus.StatusDeployed),
 		},
@@ -127,8 +127,8 @@ func TestLoadDeployedAndPendingReleases_UndecodableRevisionIsAnError(t *testing.
 	require.ErrorIs(t, err, release.ErrReleaseUndecodable, "the pruned-tolerant loader skips only revisions that no longer exist")
 }
 
-func newTestDeployedRevision(name string, version int, status helmreleasestatus.Status) release.Revision {
-	return release.Revision{
+func newTestDeployedRevision(name string, version int, status helmreleasestatus.Status) release.Metadata {
+	return release.Metadata{
 		Name:      name,
 		Namespace: "mynamespace",
 		Status:    status.String(),

@@ -13,7 +13,7 @@ import (
 func TestResolveDeployState(t *testing.T) {
 	for _, tt := range []struct {
 		name           string
-		revisions      []release.Revision
+		revisions      []release.Metadata
 		wantRevision   int
 		wantDeployType common.DeployType
 	}{
@@ -25,7 +25,7 @@ func TestResolveDeployState(t *testing.T) {
 		},
 		{
 			name: "only failed revisions",
-			revisions: []release.Revision{
+			revisions: []release.Metadata{
 				{Version: 1, Status: helmreleasecommon.StatusFailed.String()},
 				{Version: 2, Status: helmreleasecommon.StatusFailed.String()},
 			},
@@ -34,7 +34,7 @@ func TestResolveDeployState(t *testing.T) {
 		},
 		{
 			name: "last revision deployed",
-			revisions: []release.Revision{
+			revisions: []release.Metadata{
 				{Version: 1, Status: helmreleasecommon.StatusSuperseded.String()},
 				{Version: 2, Status: helmreleasecommon.StatusDeployed.String()},
 			},
@@ -43,7 +43,7 @@ func TestResolveDeployState(t *testing.T) {
 		},
 		{
 			name: "deployed followed by failed",
-			revisions: []release.Revision{
+			revisions: []release.Metadata{
 				{Version: 1, Status: helmreleasecommon.StatusDeployed.String()},
 				{Version: 2, Status: helmreleasecommon.StatusFailed.String()},
 			},
@@ -52,7 +52,7 @@ func TestResolveDeployState(t *testing.T) {
 		},
 		{
 			name: "superseded without deployed",
-			revisions: []release.Revision{
+			revisions: []release.Metadata{
 				{Version: 1, Status: helmreleasecommon.StatusSuperseded.String()},
 				{Version: 2, Status: helmreleasecommon.StatusFailed.String()},
 			},
@@ -61,7 +61,7 @@ func TestResolveDeployState(t *testing.T) {
 		},
 		{
 			name: "uninstalled last",
-			revisions: []release.Revision{
+			revisions: []release.Metadata{
 				{Version: 1, Status: helmreleasecommon.StatusSuperseded.String()},
 				{Version: 2, Status: helmreleasecommon.StatusUninstalled.String()},
 			},

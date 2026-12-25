@@ -113,14 +113,14 @@ type resourcesOnlyLoader struct {
 	archiveReads int
 }
 
-func (l *resourcesOnlyLoader) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
+func (l *resourcesOnlyLoader) LoadRevision(ctx context.Context, revision release.Metadata, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
 	if opts.Archive {
 		l.archiveReads++
 
 		return nil, errors.New("archive must not be read")
 	}
 
-	return &release.RevisionData{Revision: revision, Loaded: opts, Resources: &release.RevisionResources{}}, nil
+	return &release.RevisionData{Metadata: revision, Loaded: opts, Resources: &release.RevisionResources{}}, nil
 }
 
 func installableInfoToDeleteOnAnyOutcome(name string) *InstallableResourceInfo {
@@ -428,7 +428,7 @@ func storedTestRelease(ctx context.Context, t *testing.T, history *release.Histo
 	revisions, err := history.Revisions(ctx)
 	require.NoError(t, err)
 
-	revision, found := lo.Find(revisions, func(r release.Revision) bool { return r.Version == version })
+	revision, found := lo.Find(revisions, func(r release.Metadata) bool { return r.Version == version })
 	require.True(t, found)
 
 	data, err := history.LoadRevision(ctx, revision, release.LoadRevisionOptions{Resources: true, Archive: true})

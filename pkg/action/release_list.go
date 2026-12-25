@@ -150,8 +150,8 @@ func (r *ReleaseListResultRelease) loadSummary(ctx context.Context) (*release.Re
 			summary  *release.ReleaseSummary
 			err      error
 			loading  chan struct{}
+			metadata release.Metadata
 			storage  release.ReleaseStorager
-			revision release.Revision
 		)
 
 		r.details.RWTransaction(func(details *releaseListDetails) {
@@ -166,12 +166,12 @@ func (r *ReleaseListResultRelease) loadSummary(ctx context.Context) (*release.Re
 				loading = details.loading
 			default:
 				details.loading = make(chan struct{})
-				storage, revision = details.storage, details.revision
+				storage, metadata = details.storage, details.metadata
 			}
 		})
 
 		if storage != nil {
-			err = r.readSummary(ctx, storage, revision)
+			err = r.readSummary(ctx, storage, metadata)
 		}
 
 		switch {
@@ -230,13 +230,13 @@ func (r ReleaseListResultRelease) output() releaseListResultReleaseOutput {
 	return output
 }
 
-func (r *ReleaseListResultRelease) readSummary(ctx context.Context, storage release.ReleaseStorager, revision release.Revision) error {
+func (r *ReleaseListResultRelease) readSummary(ctx context.Context, storage release.ReleaseStorager, metadata release.Metadata) error {
 	defer r.details.RWTransaction(func(details *releaseListDetails) {
 		close(details.loading)
 		details.loading = nil
 	})
 
-	loaded, err := storage.LoadRevisionSummary(ctx, revision)
+	loaded, err := storage.LoadRevisionSummary(ctx, metadata)
 	if err != nil && !errors.Is(err, release.ErrReleaseUndecodable) {
 		return fmt.Errorf("load stored release: %w", err)
 	}
@@ -256,7 +256,7 @@ type releaseListDetails struct {
 	annotations map[string]string
 	err         error
 	loading     chan struct{}
-	revision    release.Revision
+	metadata    release.Metadata
 	storage     release.ReleaseStorager
 	summary     *release.ReleaseSummary
 }
@@ -418,15 +418,15 @@ func buildReleaseListResult(ctx context.Context, storage release.ReleaseStorager
 	releases := make([]*ReleaseListResultRelease, 0, len(summaries))
 	for _, summary := range summaries {
 		if summary.DecodeErr != nil {
-			log.Default.Error(ctx, "Showing release %q (namespace: %q, revision: %d) without its details: %s", summary.Revision.Name, summary.Revision.Namespace, summary.Revision.Version, summary.DecodeErr)
+			log.Default.Error(ctx, "Showing release %q (namespace: %q, revision: %d) without its details: %s", summary.Name, summary.Namespace, summary.Version, summary.DecodeErr)
 		}
 
 		releases = append(releases, &ReleaseListResultRelease{
-			Name:      summary.Revision.Name,
-			Namespace: summary.Revision.Namespace,
-			Revision:  summary.Revision.Version,
-			Status:    helmreleasestatus.Status(summary.Revision.Status),
-			details:   kdutil.NewConcurrent(&releaseListDetails{annotations: maps.Clone(summary.Revision.Annotations), err: summary.DecodeErr, revision: summary.Revision, summary: summary.Summary}),
+			Name:      summary.Name,
+			Namespace: summary.Namespace,
+			Revision:  summary.Version,
+			Status:    helmreleasestatus.Status(summary.Status),
+			details:   kdutil.NewConcurrent(&releaseListDetails{annotations: maps.Clone(summary.Annotations), err: summary.DecodeErr, metadata: summary.Metadata, summary: releaseListSummary(summary)}),
 		})
 	}
 
@@ -449,7 +449,7 @@ func buildReleaseListResultFromMetadata(ctx context.Context, storage release.Rel
 			Namespace: revision.Namespace,
 			Revision:  revision.Version,
 			Status:    helmreleasestatus.Status(revision.Status),
-			details:   kdutil.NewConcurrent(&releaseListDetails{annotations: maps.Clone(revision.Annotations), revision: revision, storage: storage}),
+			details:   kdutil.NewConcurrent(&releaseListDetails{annotations: maps.Clone(revision.Annotations), metadata: revision, storage: storage}),
 		})
 	}
 
@@ -499,6 +499,21 @@ func newReleaseListResult(releases []*ReleaseListResultRelease) *ReleaseListResu
 		APIVersion: "v2",
 		Releases:   releases,
 	}
+}
+
+// releaseListSummary rebuilds the body summary from a listed row, so a release listed with its
+// summary and one whose summary is read later are served the same way.
+func releaseListSummary(row release.MetadataWithSummary) *release.ReleaseSummary {
+	if row.DecodeErr != nil {
+		return nil
+	}
+
+	summary := &release.ReleaseSummary{Annotations: row.Annotations, DeployedAt: row.DeployedAt}
+	if row.ChartName != "" {
+		summary.Chart = &release.ReleaseSummaryChart{AppVersion: row.AppVersion, Name: row.ChartName, Version: row.ChartVersion}
+	}
+
+	return summary
 }
 
 func setReleaseListOutputTableStyle(ctx context.Context, table prtable.Writer) {

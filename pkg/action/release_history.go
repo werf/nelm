@@ -252,31 +252,30 @@ func buildReleaseHistoryResult(ctx context.Context, storage release.ReleaseStora
 
 	for _, summary := range summaries {
 		entry := &ReleaseHistoryResultRelease{
-			Annotations: summary.Revision.Annotations,
-			Name:        summary.Revision.Name,
-			Namespace:   summary.Revision.Namespace,
-			Revision:    summary.Revision.Version,
-			Status:      helmreleasestatus.Status(summary.Revision.Status),
+			Annotations: summary.Annotations,
+			Name:        summary.Name,
+			Namespace:   summary.Namespace,
+			Revision:    summary.Version,
+			Status:      helmreleasestatus.Status(summary.Status),
 		}
 		result.Releases = append(result.Releases, entry)
 
 		if summary.DecodeErr != nil {
-			log.Default.Error(ctx, "Showing revision %d of release %q without its details: %s", summary.Revision.Version, releaseName, summary.DecodeErr)
+			log.Default.Error(ctx, "Showing revision %d of release %q without its details: %s", summary.Version, releaseName, summary.DecodeErr)
 
 			continue
 		}
 
-		entry.Annotations = summary.Summary.Annotations
 		entry.DeployedAt = &ReleaseHistoryResultDeployedAt{
-			Human: summary.Summary.DeployedAt.String(),
-			Unix:  int(summary.Summary.DeployedAt.Unix()),
+			Human: summary.DeployedAt.String(),
+			Unix:  int(summary.DeployedAt.Unix()),
 		}
 
-		if summary.Summary.Chart != nil {
+		if summary.ChartName != "" {
 			entry.Chart = &ReleaseHistoryResultChart{
-				AppVersion: summary.Summary.Chart.AppVersion,
-				Name:       summary.Summary.Chart.Name,
-				Version:    summary.Summary.Chart.Version,
+				AppVersion: summary.AppVersion,
+				Name:       summary.ChartName,
+				Version:    summary.ChartVersion,
 			}
 		}
 	}

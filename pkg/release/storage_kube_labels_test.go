@@ -34,7 +34,7 @@ func TestReleaseStorage_StateUpdateRefreshesKubeModifiedAt(t *testing.T) {
 
 				state := revisionStateFromInfo(rls.Info)
 				state.Status = helmreleasecommon.StatusFailed
-				require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state))
+				require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}, state))
 
 				head, err := s.backend.get(ctx, testNamespace, key)
 				require.NoError(t, err)

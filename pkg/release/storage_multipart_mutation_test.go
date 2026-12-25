@@ -249,7 +249,7 @@ func TestMultipartMetadataUpdateFailureLeavesHeadIntact(t *testing.T) {
 				s := newTestMultipartStorage(t, kind)
 				rls := multipartTestRelease(t, 1)
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-				revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
+				revision := Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}
 				before, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 				require.NoError(t, err)
 
@@ -297,7 +297,7 @@ func TestMultipartMetadataUpdateFailureLeavesHeadIntact(t *testing.T) {
 
 				switch operation {
 				case "state":
-					assert.Equal(t, helmreleasecommon.StatusFailed.String(), data.Revision.Status)
+					assert.Equal(t, helmreleasecommon.StatusFailed.String(), data.Status)
 				case "labels":
 					assert.Equal(t, "new", data.Labels["team"])
 				}
@@ -472,7 +472,7 @@ func TestMultipartStateUpdateRewritesOnlyTheHead(t *testing.T) {
 			rls.Labels = map[string]string{"team": "core"}
 			rls.Info.Annotations = map[string]string{"audit.example/owner": "core"}
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
+			revision := Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}
 			head, before, err := s.backend.readMultipartState(ctx, revision)
 			require.NoError(t, err)
 			parts := multipartTestPartIdentities(ctx, t, s.backend, rls.Name, 1)
@@ -547,7 +547,7 @@ func TestOrdinaryMetadataUpdatePreservesProvenance(t *testing.T) {
 
 			state := revisionStateFromInfo(rls.Info)
 			state.Status = helmreleasecommon.StatusSuperseded
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}, state))
 			head, err := s.backend.get(ctx, testNamespace, obj.Key)
 			require.NoError(t, err)
 			assert.NotContains(t, head.Annotations, storageAnnotationReleaseVersion)
@@ -653,7 +653,7 @@ func TestOrdinaryStateUpdateReusesReadObjects(t *testing.T) {
 
 			state := revisionStateFromInfo(rls.Info)
 			state.Status = helmreleasecommon.StatusFailed
-			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, state))
+			require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}, state))
 
 			for _, action := range s.client.Actions() {
 				if action.GetVerb() == "get" {

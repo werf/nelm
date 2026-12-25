@@ -320,7 +320,7 @@ type fakeRevisionLoader struct {
 	loads []LoadRevisionOptions
 }
 
-func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision Metadata, opts LoadRevisionOptions) (*RevisionData, error) {
 	l.loads = append(l.loads, opts)
 
 	data, found := l.data[revision.Version]
@@ -342,7 +342,7 @@ func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision Revision
 	return &projection, nil
 }
 
-func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Revision) (*storedObject, *multipartState, error) {
+func (b *kubeStorageBackend) readMultipartState(ctx context.Context, revision Metadata) (*storedObject, *multipartState, error) {
 	obj, err := b.get(ctx, revision.Namespace, storageKey(revision.Name, revision.Version))
 	if err != nil {
 		return nil, nil, fmt.Errorf("read multipart state object for test revision %d: %w", revision.Version, err)
@@ -403,7 +403,7 @@ func testMultipartQuotaRetry(t *testing.T, backend *kubeStorageBackend, namespac
 	require.NoError(t, err)
 	require.Equal(t, multipartHeadRole, head.Labels[multipartRoleLabel])
 	require.Equal(t, rel.Config, after.Config)
-	require.Equal(t, helmreleasecommon.StatusSuperseded.String(), after.Revision.Status)
+	require.Equal(t, helmreleasecommon.StatusSuperseded.String(), after.Metadata.Status)
 	require.Equal(t, rel.Info.Description, after.Description)
 }
 
@@ -621,7 +621,7 @@ func assertNoMultipartGeneration(t *testing.T, obj *storedObject) {
 	}
 }
 
-func coldHistoryRevisions(t *testing.T, storage *ReleaseStorage, name string) []Revision {
+func coldHistoryRevisions(t *testing.T, storage *ReleaseStorage, name string) []Metadata {
 	t.Helper()
 
 	history, err := BuildHistory(t.Context(), name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
@@ -631,7 +631,7 @@ func coldHistoryRevisions(t *testing.T, storage *ReleaseStorage, name string) []
 }
 
 func getTestRelease(ctx context.Context, storage *ReleaseStorage, name string, version int) (helmrel.Accessor, error) {
-	data, err := storage.LoadRevision(ctx, Revision{Name: name, Namespace: storage.namespace, Version: version}, LoadRevisionOptions{Resources: true, Archive: true})
+	data, err := storage.LoadRevision(ctx, Metadata{Name: name, Namespace: storage.namespace, Version: version}, LoadRevisionOptions{Resources: true, Archive: true})
 	if err != nil {
 		return nil, fmt.Errorf("load test release %q revision %d: %w", name, version, err)
 	}
@@ -649,7 +649,7 @@ func historyTestRelease(ctx context.Context, history *History, version int) (hel
 		version = revisions[len(revisions)-1].Version
 	}
 
-	revision, found := lo.Find(revisions, func(r Revision) bool { return r.Version == version })
+	revision, found := lo.Find(revisions, func(r Metadata) bool { return r.Version == version })
 	if !found {
 		return nil, ErrReleaseNotFound
 	}
@@ -869,7 +869,7 @@ func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *Releas
 func assertRevisionDataState(t *testing.T, want revisionState, data *RevisionData) {
 	t.Helper()
 
-	assert.Equal(t, want.Status.String(), data.Revision.Status)
+	assert.Equal(t, want.Status.String(), data.Status)
 	assert.Equal(t, want.FirstDeployed, data.FirstDeployed)
 	assert.Equal(t, want.LastDeployed, data.LastDeployed)
 	assert.Equal(t, want.Deleted, data.Deleted)
@@ -944,7 +944,7 @@ func encodeHelmRelease(t *testing.T, rls *helmrelease.Release) []byte {
 	return []byte(base64.StdEncoding.EncodeToString(buf.Bytes()))
 }
 
-func historyRevisions(t *testing.T, history *History) []Revision {
+func historyRevisions(t *testing.T, history *History) []Metadata {
 	t.Helper()
 
 	revisions, err := history.Revisions(t.Context())
@@ -1074,13 +1074,13 @@ func multipartTestReleaseFileEntry(t *testing.T, body map[string]any) map[string
 	return entries[0].(map[string]any)
 }
 
-func newTestHistoryOfRevisions(name string, revisions []Revision) *History {
+func newTestHistoryOfRevisions(name string, revisions []Metadata) *History {
 	history := &History{releaseName: name, storage: newReleaseStorage(testNamespace, newMemoryStorageBackend(), 0)}
 	history.snapshot = historyMetadata{name: name, entries: make([]*historyEntry, 0, len(revisions))}
 
 	for _, revision := range revisions {
 		entry := history.snapshot.ensureEntry(revision.Version)
-		entry.revision, entry.visible = revision, true
+		entry.metadata, entry.visible = revision, true
 	}
 
 	return history
@@ -1300,14 +1300,14 @@ func storedTestReleaseInfo(t *testing.T, head *storedObject, multipart bool) hel
 	return *rel.Info
 }
 
-func summaryVersions(t *testing.T, summaries []RevisionSummary) []int {
+func summaryVersions(t *testing.T, summaries []MetadataWithSummary) []int {
 	t.Helper()
 
 	versions := make([]int, 0, len(summaries))
 	for _, summary := range summaries {
 		require.NoError(t, summary.DecodeErr)
 
-		versions = append(versions, summary.Revision.Version)
+		versions = append(versions, summary.Version)
 	}
 
 	return versions
@@ -1420,7 +1420,7 @@ func updateTestReleaseStatus(ctx context.Context, t *testing.T, storage *Release
 	return history.UpdateReleaseState(ctx, NewReleaseFromAccessor(rel), UpdateReleaseStateOptions{KeepDeployedTimestamps: true})
 }
 
-func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Revision, state revisionState) error {
+func updateTestRevisionState(ctx context.Context, t *testing.T, storage *ReleaseStorage, revision Metadata, state revisionState) error {
 	t.Helper()
 
 	history, err := BuildHistory(ctx, revision.Name, storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
