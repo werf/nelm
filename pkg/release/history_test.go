@@ -432,6 +432,61 @@ func TestHistoryReadsMultipartHeadOncePerUpgrade(t *testing.T) {
 	}
 }
 
+func TestHistoryRecordsFailedOrdinaryCreateAfterPruning(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, committed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/committed=%t", kind, committed), func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+
+				const name = "app"
+				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 1, helmreleasecommon.StatusSuperseded)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 2, helmreleasecommon.StatusDeployed)))
+				s.storage.historyLimit = 2
+				history, err := BuildHistory(ctx, name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+				require.NoError(t, err)
+
+				reactors := slices.Clone(s.client.ReactionChain)
+				s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if committed {
+						for _, reactor := range reactors {
+							if reactor.Handles(action) {
+								handled, _, err := reactor.React(action)
+								require.NoError(t, err)
+
+								if handled {
+									break
+								}
+							}
+						}
+					}
+
+					return true, nil, apierrors.NewTimeoutError("create response lost", 1)
+				})
+
+				create := func() error {
+					return history.CreateRelease(ctx, NewReleaseFromAccessor(newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingUpgrade)))
+				}
+				require.ErrorContains(t, create(), "create response lost")
+
+				s.client.ReactionChain = reactors
+
+				_, err = s.backend.getObjectMetadata(ctx, testNamespace, storageKey(name, 1))
+				require.ErrorIs(t, err, ErrReleaseNotFound, "confirmed pruning survives a later error")
+				assert.Equal(t, coldHistoryRevisions(t, s.storage, name), historyRevisions(t, history))
+
+				if committed {
+					require.ErrorIs(t, create(), ErrReleaseExists)
+				} else {
+					require.NoError(t, create())
+				}
+
+				assert.Equal(t, coldHistoryRevisions(t, s.storage, name), historyRevisions(t, history))
+			})
+		}
+	}
+}
+
 func TestHistoryRecordsPartialMultipartCreateAfterPruning(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, committed := range []bool{false, true} {
