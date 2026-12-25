@@ -102,7 +102,6 @@ func setupSchemaServerWithCounter(t *testing.T, schemas map[string]string) (*htt
 	return server, requestCount
 }
 
-// validationResources wraps installable resources into a carrier the way BuildResources would.
 func validationResources(t *testing.T, installable []*resource.InstallableResource) *resource.Resources {
 	t.Helper()
 
@@ -213,7 +212,6 @@ func testKubeVersion(t *testing.T) string {
 	return kubeVersion
 }
 
-// testRelease is a release whose pending status matches the deploy type.
 func testRelease(t *testing.T, deployType common.DeployType) *release.Release {
 	t.Helper()
 

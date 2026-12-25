@@ -90,7 +90,7 @@ type BuildResourceInfosOptions struct {
 }
 
 // ResourceInfos are the results of analyzing the Resources of a release transition in the cluster:
-// what is to be done with every resource and with every release revision.
+// what is to be done with every resource and with every release revision. Release is required.
 type ResourceInfos struct {
 	Release     *release.Release
 	Installable []*InstallableResourceInfo

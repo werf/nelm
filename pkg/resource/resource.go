@@ -244,7 +244,7 @@ type BuildResourcesOptions struct {
 }
 
 // Resources of one release transition: the resources to install and to delete, with the release
-// they are built for and the runtime metadata applied to them.
+// they are built for and the runtime metadata applied to them. Release is required.
 type Resources struct {
 	Deletable          []*DeletableResource
 	Installable        []*InstallableResource

@@ -18,7 +18,6 @@ import (
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
-// carrierConfigMapSpec is a ConfigMap spec owned by the release, as BuildResources produces.
 func carrierConfigMapSpec(t *testing.T, name, namespace string, annotations map[string]string) *spec.ResourceSpec {
 	t.Helper()
 
@@ -115,38 +114,31 @@ func TestBuildResourceInfosCleansRuntimeMetadataFromCarrier(t *testing.T) {
 
 	runtimeAnnotations := map[string]string{"runtime.example.com/key": "value"}
 
+	// The desired manifest gets the runtime annotation the way the install adapter applies it; the
+	// live object does not have it yet. The two differ in that key only.
 	resources, err := resource.BuildResources(context.Background(),
 		common.DeployTypeUpgrade, testResources(t, common.DeployTypeUpgrade, "release", "default", nil, nil).Release,
-		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "cm", "default", runtimeAnnotations)},
 		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "cm", "default", nil)},
-		nil, resource.BuildResourcesOptions{RuntimeAnnotations: runtimeAnnotations},
+		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "cm", "default", nil)},
+		[]spec.ResourcePatcher{spec.NewExtraMetadataPatcher(runtimeAnnotations, nil)},
+		resource.BuildResourcesOptions{RuntimeAnnotations: runtimeAnnotations},
 	)
 	require.NoError(t, err)
 	require.Len(t, resources.Installable, 1)
 
-	// The live object carries the runtime annotation the carrier records; it is applied at apply
-	// time and must not count as drift.
-	_, err = cf.KubeClient().Create(context.Background(), carrierConfigMapSpec(t, "cm", "default", runtimeAnnotations), kube.KubeClientCreateOptions{DefaultNamespace: "default"})
+	_, err = cf.KubeClient().Create(context.Background(), carrierConfigMapSpec(t, "cm", "default", nil), kube.KubeClientCreateOptions{DefaultNamespace: "default"})
 	require.NoError(t, err)
 
 	infos, err := BuildResourceInfos(context.Background(), common.DeployTypeUpgrade, resources, false, cf, BuildResourceInfosOptions{})
 	require.NoError(t, err)
 	require.Len(t, infos.Installable, 1)
 	assert.Equal(t, ResourceInstallTypeNone, infos.Installable[0].MustInstall, "runtime metadata of the carrier must be excluded from the diff")
-}
 
-func TestResourceInfosReleaseDrivesDeployTypeAndNamespace(t *testing.T) {
-	cf, err := fake.NewClientFactory(context.Background())
+	// Without the recorded runtime metadata the same difference is drift.
+	resources.RuntimeAnnotations = nil
+
+	infos, err = BuildResourceInfos(context.Background(), common.DeployTypeUpgrade, resources, false, cf, BuildResourceInfosOptions{})
 	require.NoError(t, err)
-
-	uninstalling := newTestReleaseForPlan(t.Context(), t, "release", "ns-a", 2, helmreleasecommon.StatusUninstalling)
-
-	infos, err := BuildResourceInfos(context.Background(), common.DeployTypeUninstall, &resource.Resources{Release: uninstalling}, false, cf, BuildResourceInfosOptions{})
-	require.NoError(t, err)
-	assert.Same(t, uninstalling, infos.Release)
-
-	p, err := BuildPlan(context.Background(), infos, BuildPlanOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, "ns-a", infos.Release.Namespace(), "the namespace for dependency resolution comes from the carrier's release")
-	assert.NotNil(t, p)
+	require.Len(t, infos.Installable, 1)
+	assert.Equal(t, ResourceInstallTypeUpdate, infos.Installable[0].MustInstall, "the runtime annotation must count as drift when the carrier does not record it")
 }

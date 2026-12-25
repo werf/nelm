@@ -318,7 +318,6 @@ func makeResourceMeta(name, namespace string, gvk schema.GroupVersionKind) *spec
 	}
 }
 
-// testResources wraps resources into a carrier with the given deploy type's pending status.
 func testResources(t *testing.T, deployType common.DeployType, name, namespace string, inst []*resource.InstallableResource, del []*resource.DeletableResource) *resource.Resources {
 	t.Helper()
 
@@ -337,7 +336,6 @@ func testResources(t *testing.T, deployType common.DeployType, name, namespace s
 	}
 }
 
-// resourceInfosFor wraps resource infos into a carrier of the given release.
 func resourceInfosFor(rel *release.Release, inst []*InstallableResourceInfo, del []*DeletableResourceInfo, rels []*ReleaseInfo) *ResourceInfos {
 	return &ResourceInfos{
 		Release:     rel,

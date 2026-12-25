@@ -88,7 +88,6 @@ func resourceNames(installable []*resource.InstallableResource) []string {
 	return names
 }
 
-// resourceSpecForCarrier is a ConfigMap owned by the release, as the loader produces it.
 func resourceSpecForCarrier(t *testing.T, name string, annotations map[string]string) *spec.ResourceSpec {
 	t.Helper()
 
