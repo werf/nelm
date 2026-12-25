@@ -40,7 +40,7 @@ func TestUpdateReleaseConfigRoundTripAndFailurePlan(t *testing.T) {
 	for _, status := range []OperationStatus{OperationStatusCompleted, OperationStatusPending} {
 		t.Run(string(status), func(t *testing.T) {
 			op := &Operation{Type: OperationTypeUpdateRelease, Version: OperationVersionUpdateRelease, Category: OperationCategoryRelease, Status: status, Config: config}
-			failurePlan, err := BuildFailurePlan(t.Context(), buildTestPlan([]*Operation{op}, nil), nil, []*ReleaseInfo{info}, BuildFailurePlanOptions{})
+			failurePlan, err := BuildFailurePlan(t.Context(), buildTestPlan([]*Operation{op}, nil), resourceInfosFor(config.Release, nil, nil, []*ReleaseInfo{info}), BuildFailurePlanOptions{})
 			require.NoError(t, err)
 
 			if status != OperationStatusCompleted {

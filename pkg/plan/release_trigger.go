@@ -1,7 +1,6 @@
 package plan
 
 import (
-	"github.com/werf/nelm/v2/pkg/resource"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
@@ -35,7 +34,7 @@ func PlanTriggersRelease(p *Plan) bool {
 func operationTriggersRelease(op *Operation) bool {
 	meta, ok := operationConfigResourceMeta(op.Config)
 
-	return !ok || resource.TriggersRelease(meta.Annotations)
+	return !ok || spec.TriggersRelease(meta.Annotations)
 }
 
 func operationConfigResourceMeta(config OperationConfig) (*spec.ResourceMeta, bool) {

@@ -49,7 +49,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts)
 			assert.NoError(t, err)
 		})
 
@@ -71,7 +71,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{configMap}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{configMap}), opts)
 			assert.NoError(t, err)
 		})
 
@@ -100,7 +100,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{service}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{service}), opts)
 			assert.NoError(t, err)
 		})
 
@@ -126,7 +126,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts)
 			assert.NoError(t, err)
 		})
 	})
@@ -146,7 +146,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts)
 			assertValidationError(t, err, "spec")
 		})
 
@@ -168,7 +168,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts)
 			assertValidationError(t, err, "replicas")
 		})
 
@@ -194,7 +194,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{service}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{service}), opts)
 			assertValidationError(t, err, "port")
 		})
 
@@ -215,7 +215,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{configMap}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{configMap}), opts)
 			assertValidationError(t, err, "data")
 		})
 
@@ -241,7 +241,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment1, deployment2}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment1, deployment2}), opts)
 			assertValidationError(t, err, "invalid-deployment-1")
 			assertValidationError(t, err, "invalid-deployment-2")
 		})
@@ -269,7 +269,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaDir})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts)
 			assert.NoError(t, err)
 		})
 
@@ -291,7 +291,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts)
 			assert.NoError(t, err)
 		})
 
@@ -323,7 +323,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL1, schemaURL2})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{configMap}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{configMap}), opts)
 			assert.NoError(t, err)
 		})
 
@@ -354,7 +354,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{configMap}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{configMap}), opts)
 			assert.NoError(t, err)
 		})
 
@@ -375,7 +375,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{crd}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{crd}), opts)
 			assert.NoError(t, err)
 		})
 	})
@@ -415,12 +415,12 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment1}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment1}), opts)
 			require.NoError(t, err)
 
 			firstRequestCount := *requestCount
 
-			err = resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment2}, opts)
+			err = resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment2}), opts)
 			require.NoError(t, err)
 
 			secondRequestCount := *requestCount - firstRequestCount
@@ -436,7 +436,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{}), opts)
 			assert.NoError(t, err)
 		})
 
@@ -457,7 +457,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{configMap}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{configMap}), opts)
 			assert.NoError(t, err)
 		})
 
@@ -506,7 +506,7 @@ func TestKubeConformValidator(t *testing.T) {
 			ctx := context.Background()
 			opts := makeValidationOptions([]string{schemaURL})
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment, configMap, service}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment, configMap, service}), opts)
 			assert.NoError(t, err)
 		})
 	})

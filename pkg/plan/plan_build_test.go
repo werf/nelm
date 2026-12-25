@@ -1441,7 +1441,7 @@ func runBuildPlanTest(tc buildPlanTestCase, s *BuildPlanSuite) func() {
 
 		instInfos, delInfos, relInfos, opts := tc.input()
 
-		plan, err := plan.BuildPlan(context.Background(), instInfos, delInfos, relInfos, s.releaseNamespace, opts)
+		plan, err := plan.BuildPlan(context.Background(), plan.ResourceInfosFor(plan.TestResources(s.T(), common.DeployTypeUpgrade, s.releaseName, s.releaseNamespace, nil, nil).Release, instInfos, delInfos, relInfos), opts)
 		s.Require().NoError(err)
 
 		operations := plan.Operations()

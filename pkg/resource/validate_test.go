@@ -42,7 +42,7 @@ func TestValidateLocal(t *testing.T) {
 				NoResourceValidation: true,
 			}
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{configMap1, configMap2}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{configMap1, configMap2}), opts)
 			assertValidationError(t, err, "duplicated")
 		})
 
@@ -76,7 +76,7 @@ func TestValidateLocal(t *testing.T) {
 				NoResourceValidation: true,
 			}
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{configMap1, configMap2}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{configMap1, configMap2}), opts)
 			assert.NoError(t, err)
 		})
 	})
@@ -98,7 +98,7 @@ func TestValidateLocal(t *testing.T) {
 				NoResourceValidation: true,
 			}
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{namespace}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{namespace}), opts)
 			assertValidationError(t, err, "cannot be deployed")
 		})
 	})
@@ -122,7 +122,7 @@ func TestValidateLocal(t *testing.T) {
 			opts := makeValidationOptions([]string{schemaURL})
 			opts.ValidationSkip = []string{"kind=ConfigMap"}
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{invalidConfigMap}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{invalidConfigMap}), opts)
 			assert.NoError(t, err)
 		})
 
@@ -141,7 +141,7 @@ func TestValidateLocal(t *testing.T) {
 			opts := makeValidationOptions([]string{schemaURL})
 			opts.ValidationSkip = []string{"name=skip-me"}
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{invalidDeployment}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{invalidDeployment}), opts)
 			assert.NoError(t, err)
 		})
 	})
@@ -166,7 +166,7 @@ func TestValidateLocal(t *testing.T) {
 			ctx := context.Background()
 			opts := common.ResourceValidationOptions{}
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{invalidDeployment}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{invalidDeployment}), opts)
 			assertValidationError(t, err, "/spec/replicas")
 		})
 
@@ -189,7 +189,7 @@ func TestValidateLocal(t *testing.T) {
 				NoResourceValidation: true,
 			}
 
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{invalidPod}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{invalidPod}), opts)
 			assert.NoError(t, err)
 		})
 	})
@@ -233,7 +233,7 @@ func TestValidateResourceWithCodec(t *testing.T) {
 		ctx := context.Background()
 		opts := common.ResourceValidationOptions{}
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts)
 		assert.NoError(t, err)
 	})
 
@@ -254,7 +254,7 @@ func TestValidateResourceWithCodec(t *testing.T) {
 		ctx := context.Background()
 		opts := common.ResourceValidationOptions{}
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{configMap}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{configMap}), opts)
 		assert.NoError(t, err)
 	})
 
@@ -275,7 +275,7 @@ func TestValidateResourceWithCodec(t *testing.T) {
 		ctx := context.Background()
 		opts := common.ResourceValidationOptions{}
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{crd}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{crd}), opts)
 		assert.NoError(t, err)
 	})
 
@@ -298,7 +298,7 @@ func TestValidateResourceWithCodec(t *testing.T) {
 
 		// Since validation uses the embedded schemas instead of skipping
 		// schema validation, this is now caught by the schema before the codec ever sees it.
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{pod}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{pod}), opts)
 		assertValidationError(t, err, "/spec/containers")
 	})
 
@@ -331,7 +331,7 @@ func TestValidateResourceWithCodec(t *testing.T) {
 		ctx := context.Background()
 		opts := common.ResourceValidationOptions{}
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{pod}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{pod}), opts)
 		assertValidationError(t, err, "decode")
 	})
 }

@@ -38,7 +38,7 @@ func TestSchemaCacheEntryOfPreviousNelmVersion(t *testing.T) {
 	deployment := makeInstallableResource(t, validDeploymentObject(), testReleaseNamespace)
 	opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 
-	require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts))
+	require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts))
 
 	cacheDir := findRemoteSchemaCacheDir(t, cacheHome)
 
@@ -62,7 +62,7 @@ func TestSchemaCacheEntryOfPreviousNelmVersion(t *testing.T) {
 	expiringOpts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 	expiringOpts.ValidationSchemaCacheLifetime = time.Nanosecond
 
-	require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, expiringOpts))
+	require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), expiringOpts))
 
 	// The entry is rewritten by the current version, so from now on it can be evicted properly.
 	for _, entry := range readTestCacheMetadata(t, cacheDir).Entries {
@@ -79,10 +79,10 @@ func TestSchemaCacheInvalidation(t *testing.T) {
 		ctx := context.Background()
 		opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 
-		require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{
+		require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{
 			makeInstallableResource(t, validDeploymentObject(), testReleaseNamespace),
 			makeInstallableResource(t, validConfigMapObject(), testReleaseNamespace),
-		}, opts))
+		}), opts))
 
 		cacheDir := findRemoteSchemaCacheDir(t, cacheHome)
 		metadata := readTestCacheMetadata(t, cacheDir)
@@ -119,8 +119,8 @@ func TestSchemaCacheInvalidation(t *testing.T) {
 		ctx := context.Background()
 		opts := makeValidationOptions([]string{server.URL})
 
-		require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace,
-			[]*resource.InstallableResource{makeInstallableResource(t, validDeploymentObject(), testReleaseNamespace)}, opts))
+		require.NoError(t, resource.ValidateLocal(ctx, validationResources(t,
+			[]*resource.InstallableResource{makeInstallableResource(t, validDeploymentObject(), testReleaseNamespace)}), opts))
 
 		cacheDir := findRemoteSchemaCacheDir(t, cacheHome)
 		metadata := readTestCacheMetadata(t, cacheDir)
@@ -145,7 +145,7 @@ func TestSchemaCacheInvalidation(t *testing.T) {
 		deployment := makeInstallableResource(t, validDeploymentObject(), testReleaseNamespace)
 
 		opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
-		require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts))
+		require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts))
 
 		cacheDir := findRemoteSchemaCacheDir(t, cacheHome)
 		require.Len(t, cachedSchemaFiles(t, cacheDir), 1)
@@ -155,7 +155,7 @@ func TestSchemaCacheInvalidation(t *testing.T) {
 		expiringOpts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 		expiringOpts.ValidationSchemaCacheLifetime = time.Nanosecond
 
-		require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, expiringOpts))
+		require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), expiringOpts))
 
 		assert.Equal(t, 2, *downloadCount, "the expired schema must have been downloaded again")
 		assert.Len(t, cachedSchemaFiles(t, cacheDir), 1, "the re-downloaded schema must be cached again")
@@ -170,12 +170,12 @@ func TestSchemaCacheInvalidation(t *testing.T) {
 		deployment := makeInstallableResource(t, validDeploymentObject(), testReleaseNamespace)
 		opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 
-		require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts))
+		require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts))
 
 		cacheDir := findRemoteSchemaCacheDir(t, cacheHome)
 		cachedBefore := cachedSchemaFiles(t, cacheDir)
 
-		require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts))
+		require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts))
 
 		assert.ElementsMatch(t, cachedBefore, cachedSchemaFiles(t, cacheDir), "a live entry must not be evicted")
 		assert.Equal(t, 1, *downloadCount, "a live entry must not be downloaded again")
@@ -205,13 +205,13 @@ func TestSchemaCacheMetadataRecovery(t *testing.T) {
 			deployment := makeInstallableResource(t, validDeploymentObject(), testReleaseNamespace)
 			opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 
-			require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts))
+			require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts))
 
 			cacheDir := findRemoteSchemaCacheDir(t, cacheHome)
 			metadataPath := filepath.Join(cacheDir, "metadata.json")
 			require.NoError(t, os.WriteFile(metadataPath, []byte(tt.content), 0o644))
 
-			require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts),
+			require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts),
 				"a broken cache must not fail validation")
 
 			// The broken file is replaced by a usable one, so the cache works again from now on.
@@ -231,7 +231,7 @@ func TestSchemaCacheMetadataWrittenAtomically(t *testing.T) {
 	deployment := makeInstallableResource(t, validDeploymentObject(), testReleaseNamespace)
 	opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 
-	require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{deployment}, opts))
+	require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{deployment}), opts))
 
 	// No staging file may be left behind next to the metadata it was written through.
 	entries, err := os.ReadDir(findRemoteSchemaCacheDir(t, cacheHome))

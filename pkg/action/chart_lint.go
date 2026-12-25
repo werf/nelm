@@ -368,12 +368,14 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	log.Default.Debug(ctx, "Build resources")
 
-	instResources, delResources, err := resource.BuildResources(ctx, deployType, opts.ReleaseNamespace, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
+	resources, err := resource.BuildResources(ctx, newRelease, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 		spec.NewReleaseMetadataPatcher(opts.ReleaseName, opts.ReleaseNamespace),
 		spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
 	}, resource.BuildResourcesOptions{
 		DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
 		DeleteOnlyResSpecs:       lastDeployedOnlyResSpecs,
+		RuntimeLabels:            opts.ExtraRuntimeLabels,
+		RuntimeAnnotations:       opts.ExtraRuntimeAnnotations,
 	})
 	if err != nil {
 		return fmt.Errorf("build resources: %w", err)
@@ -381,7 +383,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	log.Default.Debug(ctx, "Locally validate resources")
 
-	if err := resource.ValidateLocal(ctx, opts.ReleaseNamespace, instResources, opts.ResourceValidationOptions); err != nil {
+	if err := resource.ValidateLocal(ctx, resources, opts.ResourceValidationOptions); err != nil {
 		return fmt.Errorf("locally validate resources: %w", err)
 	}
 
@@ -401,13 +403,11 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		}
 	}
 
-	instResInfos, delResInfos, err := plan.BuildResourceInfos(ctx, deployType, opts.ReleaseName, opts.ReleaseNamespace, instResources, delResources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
+	resInfos, err := plan.BuildResourceInfos(ctx, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
 		DiffPatches:                        patches.Diff,
 		NetworkParallelism:                 opts.NetworkParallelism,
 		NoRemoveManualChanges:              opts.NoRemoveManualChanges,
 		LastDeployedOrLastRelResourceSpecs: lastDeployedOrLastRelResSpecs,
-		ExtraRuntimeAnnotations:            opts.ExtraRuntimeAnnotations,
-		ExtraRuntimeLabels:                 opts.ExtraRuntimeLabels,
 	})
 	if err != nil {
 		return fmt.Errorf("build resource infos: %w", err)
@@ -415,7 +415,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	log.Default.Debug(ctx, "Remotely validate resources")
 
-	if err := plan.ValidateRemote(opts.ReleaseName, opts.ReleaseNamespace, instResInfos, opts.ForceAdoption); err != nil {
+	if err := plan.ValidateRemote(resInfos, opts.ForceAdoption); err != nil {
 		return fmt.Errorf("remotely validate resources: %w", err)
 	}
 
@@ -433,7 +433,9 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	log.Default.Debug(ctx, "Build install plan")
 
-	if _, err := plan.BuildPlan(ctx, instResInfos, delResInfos, relInfos, opts.ReleaseNamespace, plan.BuildPlanOptions{
+	resInfos.Releases = relInfos
+
+	if _, err := plan.BuildPlan(ctx, resInfos, plan.BuildPlanOptions{
 		NoFinalTracking: opts.NoFinalTracking,
 	}); err != nil {
 		return fmt.Errorf("%w: install: %w", ErrBuildPlan, err)

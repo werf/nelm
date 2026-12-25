@@ -31,7 +31,6 @@ import (
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	releaseutil "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1/util"
-	"github.com/werf/nelm/v2/pkg/resource"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 	"github.com/werf/nelm/v2/pkg/util"
 )
@@ -467,6 +466,21 @@ func (r *Release) Status() helmreleasecommon.Status {
 	return r.status
 }
 
+// DeployType is the deploy type the release was built for, read from its pending status. Initial
+// and install transitions share a status and are not told apart.
+func (r *Release) DeployType() common.DeployType {
+	switch r.Status() {
+	case helmreleasecommon.StatusPendingUpgrade:
+		return common.DeployTypeUpgrade
+	case helmreleasecommon.StatusPendingRollback:
+		return common.DeployTypeRollback
+	case helmreleasecommon.StatusUninstalling:
+		return common.DeployTypeUninstall
+	default:
+		return common.DeployTypeInstall
+	}
+}
+
 func (r *Release) UnmarshalJSON(data []byte) error {
 	var env versionedReleaseEnvelope
 	if err := json.Unmarshal(data, &env); err != nil {
@@ -727,7 +741,7 @@ func IsReleaseUpToDate(ctx context.Context, prevRel, newRel *Release) (IsRelease
 			return IsReleaseUpToDateResult{}, fmt.Errorf("decode old hook: %w", err)
 		}
 
-		if !resource.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
+		if !spec.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
 			continue
 		}
 
@@ -750,7 +764,7 @@ func IsReleaseUpToDate(ctx context.Context, prevRel, newRel *Release) (IsRelease
 			return IsReleaseUpToDateResult{}, fmt.Errorf("decode new hook: %w", err)
 		}
 
-		if !resource.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
+		if !spec.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
 			continue
 		}
 
@@ -774,7 +788,7 @@ func IsReleaseUpToDate(ctx context.Context, prevRel, newRel *Release) (IsRelease
 			return IsReleaseUpToDateResult{}, fmt.Errorf("decode old regular resource: %w", err)
 		}
 
-		if !resource.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
+		if !spec.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
 			continue
 		}
 
@@ -794,7 +808,7 @@ func IsReleaseUpToDate(ctx context.Context, prevRel, newRel *Release) (IsRelease
 			return IsReleaseUpToDateResult{}, fmt.Errorf("decode new regular resource: %w", err)
 		}
 
-		if !resource.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
+		if !spec.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
 			continue
 		}
 

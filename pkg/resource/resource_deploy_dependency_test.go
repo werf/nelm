@@ -42,14 +42,14 @@ func TestBuildResourcesMigratesIncompleteSavedDeployDependency(t *testing.T) {
 						current = []*spec.ResourceSpec{defaultDeploymentResourceSpec(testReleaseNamespace)}
 					}
 
-					_, _, err := buildTestResources(common.DeployTypeUpgrade, prev, current)
+					_, _, err := buildTestResources(t, common.DeployTypeUpgrade, prev, current)
 					require.NoError(t, err)
 					require.Equal(t, value, prev[0].Annotations[deployDependencyAnnotation])
 
-					_, _, err = buildTestResources(common.DeployTypeRollback, prev, current)
+					_, _, err = buildTestResources(t, common.DeployTypeRollback, prev, current)
 					require.NoError(t, err)
 
-					_, _, err = buildTestResources(common.DeployTypeUninstall, prev, nil)
+					_, _, err = buildTestResources(t, common.DeployTypeUninstall, prev, nil)
 					require.NoError(t, err)
 				})
 			}
@@ -71,7 +71,7 @@ func TestBuildResourcesNewDeployDependencyFallsBackToInternal(t *testing.T) {
 				prev = []*spec.ResourceSpec{dependent, defaultDeploymentResourceSpec(testReleaseNamespace)}
 			}
 
-			resources, _, err := buildTestResources(deployType, prev, []*spec.ResourceSpec{dependent})
+			resources, _, err := buildTestResources(t, deployType, prev, []*spec.ResourceSpec{dependent})
 			require.NoError(t, err)
 			require.Len(t, resources, 1)
 			require.Len(t, resources[0].ManualDependencies, 1)
@@ -79,7 +79,7 @@ func TestBuildResourcesNewDeployDependencyFallsBackToInternal(t *testing.T) {
 		})
 	}
 
-	_, _, err := buildTestResources(common.DeployTypeUpgrade, []*spec.ResourceSpec{dependent}, []*spec.ResourceSpec{dependent})
+	_, _, err := buildTestResources(t, common.DeployTypeUpgrade, []*spec.ResourceSpec{dependent}, []*spec.ResourceSpec{dependent})
 	require.NoError(t, err)
 }
 
@@ -120,7 +120,7 @@ func TestBuildResourcesSavedDeployDependencyExternality(t *testing.T) {
 
 			ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
 
-			_, _, err := resource.BuildResources(ctx, common.DeployTypeUpgrade, testReleaseNamespace, prev, nil, nil, resource.BuildResourcesOptions{})
+			_, err := resource.BuildResources(ctx, testRelease(t, common.DeployTypeUpgrade), prev, nil, nil, resource.BuildResourcesOptions{})
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				require.Empty(t, out.String())
@@ -131,8 +131,10 @@ func TestBuildResourcesSavedDeployDependencyExternality(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, out.String())
 
-			instResources, _, err := resource.BuildResources(ctx, common.DeployTypeUninstall, testReleaseNamespace, prev, nil, nil, resource.BuildResourcesOptions{})
+			resources, err := resource.BuildResources(ctx, testRelease(t, common.DeployTypeUninstall), prev, nil, nil, resource.BuildResourcesOptions{})
 			require.NoError(t, err)
+
+			instResources := resources.Installable
 
 			var expectedWarnings int
 			if tt.wantWarn {

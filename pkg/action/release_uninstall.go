@@ -288,7 +288,6 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 		}
 
 		prevReleaseFailed := lastRelease.Status() == helmreleasestatus.StatusFailed
-		deployType := common.DeployTypeUninstall
 
 		log.Default.Debug(ctx, "Build last deployed only resource specs")
 
@@ -307,7 +306,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build resources")
 
-		instResources, delResources, err := resource.BuildResources(ctx, deployType, releaseNamespace, prevRelResSpecs, nil, patchers, resource.BuildResourcesOptions{
+		resources, err := resource.BuildResources(ctx, lastRelease.WithStatus(ctx, helmreleasestatus.StatusUninstalling), prevRelResSpecs, nil, patchers, resource.BuildResourcesOptions{
 			DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
 			DeleteOnlyResSpecs:       lastDeployedOnlyResSpecs,
 			NoPodLogs:                opts.NoPodLogs,
@@ -326,12 +325,12 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 		var onResourceAnalyzed func(context.Context)
 		if phaseReporter != nil {
 			phaseReporter.ReportPhase(ctx, progrep.PhaseKindAnalyzing, plan.ReportPhaseOptions{
-				AnalyzeDetails: &progrep.AnalyzeDetails{Total: len(instResources) + len(delResources)},
+				AnalyzeDetails: &progrep.AnalyzeDetails{Total: len(resources.Installable) + len(resources.Deletable)},
 			})
 			onResourceAnalyzed = phaseReporter.ReportAnalyzedResource
 		}
 
-		instResInfos, delResInfos, err := plan.BuildResourceInfos(ctx, deployType, releaseName, releaseNamespace, instResources, delResources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
+		resInfos, err := plan.BuildResourceInfos(ctx, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
 			OnResourceAnalyzed:                 onResourceAnalyzed,
 			DiffPatches:                        patches.Diff,
 			NetworkParallelism:                 opts.NetworkParallelism,
@@ -356,7 +355,9 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build delete plan")
 
-		deletePlan, err := plan.BuildPlan(ctx, instResInfos, delResInfos, relInfos, releaseNamespace, plan.BuildPlanOptions{
+		resInfos.Releases = relInfos
+
+		deletePlan, err := plan.BuildPlan(ctx, resInfos, plan.BuildPlanOptions{
 			NoFinalTracking: opts.NoFinalTracking,
 		})
 		if err != nil {
@@ -429,7 +430,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			failureCtx, failureCtxCancelFn := newFailureContext(trackingCtx, opts.Timeout)
 			defer failureCtxCancelFn()
 
-			runFailurePlanResult, nonCritErrs, critErrs := runFailurePlan(failureCtx, releaseNamespace, deletePlan, instResInfos, relInfos, taskStore, logStore, informerFactory, history, clientFactory, runFailureInstallPlanOptions{
+			runFailurePlanResult, nonCritErrs, critErrs := runFailurePlan(failureCtx, releaseNamespace, deletePlan, resInfos, taskStore, logStore, informerFactory, history, clientFactory, runFailureInstallPlanOptions{
 				LegacyProgressReporter: reporter,
 				TrackingOptions:        opts.TrackingOptions,
 				NetworkParallelism:     opts.NetworkParallelism,

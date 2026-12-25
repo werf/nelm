@@ -54,7 +54,7 @@ func TestReadyDependencyCrossStageDoesNotForceTracking(t *testing.T) {
 
 	infos := buildReadyDepInfos(t, target, dependent, nil)
 
-	targetInfo := findInfo(t, infos, "target")
+	targetInfo := findInfo(t, infos.Installable, "target")
 	require.False(t, targetInfo.MustTrackReadiness,
 		"a cross-stage state=ready dep must not force tracking, since no ordering edge can form")
 	require.Equal(t, statestore.IgnoreAndContinueDeployProcess, targetInfo.FailMode,
@@ -131,7 +131,7 @@ func TestReadyDependencyDoesNotForceExternalDependencyTarget(t *testing.T) {
 
 	infos := buildReadyDepInfos(t, target, dependent, nil)
 
-	targetInfo := findInfo(t, infos, "target")
+	targetInfo := findInfo(t, infos.Installable, "target")
 	require.False(t, targetInfo.MustTrackReadiness,
 		"an external ready-dependency is tracked by its own operation and must not force a same-named local resource")
 	require.Equal(t, statestore.IgnoreAndContinueDeployProcess, targetInfo.FailMode,
@@ -149,7 +149,7 @@ func TestReadyDependencyDoesNotForceSkipCreateAbsentTarget(t *testing.T) {
 
 	infos := buildReadyDepInfos(t, target, dependent, nil)
 
-	targetInfo := findInfo(t, infos, "target")
+	targetInfo := findInfo(t, infos.Installable, "target")
 	require.Equal(t, plan.ResourceInstallTypeNone, targetInfo.MustInstall)
 	require.Nil(t, targetInfo.GetResult, "target is absent")
 	require.False(t, targetInfo.MustTrackReadiness,
@@ -170,14 +170,14 @@ func TestReadyDependencyDoesNotForceTrackingWhenDependentUnchanged(t *testing.T)
 		readyDepCreateInCluster(t, cf, dependentSpec)
 	})
 
-	targetInfo := findInfo(t, infos, "target")
+	targetInfo := findInfo(t, infos.Installable, "target")
 	require.Equal(t, plan.ResourceInstallTypeNone, targetInfo.MustInstall, "target must be an unchanged no-op")
-	require.Equal(t, plan.ResourceInstallTypeNone, findInfo(t, infos, "dependent").MustInstall, "dependent must be an unchanged no-op")
+	require.Equal(t, plan.ResourceInstallTypeNone, findInfo(t, infos.Installable, "dependent").MustInstall, "dependent must be an unchanged no-op")
 	require.False(t, targetInfo.MustTrackReadiness, "unchanged target of an unchanged dependent must not be tracked")
 	require.Equal(t, statestore.IgnoreAndContinueDeployProcess, targetInfo.FailMode,
 		"fail mode must remain the resource's own value when not forced")
 
-	p, err := plan.BuildPlan(context.Background(), infos, nil, nil, readyDepReleaseNamespace, plan.BuildPlanOptions{})
+	p, err := plan.BuildPlan(context.Background(), infos, plan.BuildPlanOptions{})
 	require.NoError(t, err)
 	require.False(t, plan.PlanTriggersRelease(p), "a no-op deploy must not trigger a new release revision")
 }
@@ -192,7 +192,7 @@ func TestReadyDependencyDoesNotForceUnmatchedTarget(t *testing.T) {
 
 	infos := buildReadyDepInfos(t, target, dependent, nil)
 
-	targetInfo := findInfo(t, infos, "target")
+	targetInfo := findInfo(t, infos.Installable, "target")
 	require.False(t, targetInfo.MustTrackReadiness, "NonBlocking target not selected by any dep stays untracked")
 	require.Equal(t, statestore.IgnoreAndContinueDeployProcess, targetInfo.FailMode,
 		"fail mode must remain the resource's own value when not forced")
@@ -211,7 +211,7 @@ func TestReadyDependencyForcesTrackingOnChartAuthoredNonBlockingTarget(t *testin
 
 	infos := buildReadyDepInfos(t, target, dependent, nil)
 
-	targetInfo := findInfo(t, infos, "target")
+	targetInfo := findInfo(t, infos.Installable, "target")
 	require.True(t, targetInfo.MustTrackReadiness)
 	require.Equal(t, statestore.FailWholeDeployProcessImmediately, targetInfo.FailMode)
 }
@@ -226,7 +226,7 @@ func TestReadyDependencyForcesTrackingOnLegacyPatchedTarget(t *testing.T) {
 
 	infos := buildReadyDepInfos(t, target, dependent, nil)
 
-	targetInfo := findInfo(t, infos, "target")
+	targetInfo := findInfo(t, infos.Installable, "target")
 	require.True(t, targetInfo.MustTrackReadiness, "NonBlocking target selected by state=ready dep must be tracked")
 	require.Equal(t, statestore.FailWholeDeployProcessImmediately, targetInfo.FailMode)
 }
@@ -244,24 +244,20 @@ func TestReadyDependencyForcesTrackingOnUnchangedTargetAfterFailedRelease(t *tes
 	readyDepCreateInCluster(t, cf, targetSpec)
 	readyDepCreateInCluster(t, cf, dependentSpec)
 
-	infos, _, err := plan.BuildResourceInfos(
+	infos, err := plan.BuildResourceInfos(
 		context.Background(),
-		common.DeployTypeUpgrade,
-		readyDepReleaseName,
-		readyDepReleaseNamespace,
-		[]*resource.InstallableResource{target, dependent},
-		nil,
+		plan.TestResources(t, common.DeployTypeUpgrade, readyDepReleaseName, readyDepReleaseNamespace, []*resource.InstallableResource{target, dependent}, nil),
 		true,
 		cf,
 		plan.BuildResourceInfosOptions{NetworkParallelism: 10},
 	)
 	require.NoError(t, err)
 
-	dependentInfo := findInfo(t, infos, "dependent")
+	dependentInfo := findInfo(t, infos.Installable, "dependent")
 	require.Equal(t, plan.ResourceInstallTypeNone, dependentInfo.MustInstall, "dependent must be an unchanged no-op")
 	require.True(t, dependentInfo.MustTrackReadiness, "existing dependent must be tracked after a failed release")
 
-	targetInfo := findInfo(t, infos, "target")
+	targetInfo := findInfo(t, infos.Installable, "target")
 	require.Equal(t, plan.ResourceInstallTypeNone, targetInfo.MustInstall, "target must be an unchanged no-op")
 	require.True(t, targetInfo.MustTrackReadiness, "target of a tracked dependent must be tracked")
 	require.Equal(t, statestore.FailWholeDeployProcessImmediately, targetInfo.FailMode)
@@ -280,13 +276,13 @@ func TestReadyDependencyForcesTrackingOnUnchangedTargetOfChangedDependent(t *tes
 		readyDepCreateInCluster(t, cf, staleDependentSpec)
 	})
 
-	targetInfo := findInfo(t, infos, "target")
+	targetInfo := findInfo(t, infos.Installable, "target")
 	require.Equal(t, plan.ResourceInstallTypeNone, targetInfo.MustInstall, "target must be an unchanged no-op")
-	require.Equal(t, plan.ResourceInstallTypeUpdate, findInfo(t, infos, "dependent").MustInstall, "dependent must be updated")
+	require.Equal(t, plan.ResourceInstallTypeUpdate, findInfo(t, infos.Installable, "dependent").MustInstall, "dependent must be updated")
 	require.True(t, targetInfo.MustTrackReadiness, "unchanged target must be tracked when a changed dependent waits for its readiness")
 	require.Equal(t, statestore.FailWholeDeployProcessImmediately, targetInfo.FailMode)
 
-	p, err := plan.BuildPlan(context.Background(), infos, nil, nil, readyDepReleaseNamespace, plan.BuildPlanOptions{})
+	p, err := plan.BuildPlan(context.Background(), infos, plan.BuildPlanOptions{})
 	require.NoError(t, err)
 
 	trackOp := findTrackReadinessOp(t, p, "target")
@@ -310,7 +306,7 @@ func TestReadyDependencyProducesEdgeAndRetainsTrackingWithNoFinalTracking(t *tes
 
 	infos := buildReadyDepInfos(t, target, dependent, nil)
 
-	p, err := plan.BuildPlan(context.Background(), infos, nil, nil, readyDepReleaseNamespace, plan.BuildPlanOptions{NoFinalTracking: true})
+	p, err := plan.BuildPlan(context.Background(), infos, plan.BuildPlanOptions{NoFinalTracking: true})
 	require.NoError(t, err)
 
 	trackOp := findTrackReadinessOp(t, p, "target")
@@ -341,20 +337,11 @@ func TestReadyDependencyReleaseNamespaceSelectorProducesEdge(t *testing.T) {
 	dependent, err := resource.NewInstallableResource(context.Background(), dependentSpec, nil, readyDepReleaseNamespace, resource.InstallableResourceOptions{})
 	require.NoError(t, err)
 
-	instInfos, _, err := plan.BuildResourceInfos(
-		context.Background(),
-		common.DeployTypeInitial,
-		readyDepReleaseName,
-		readyDepReleaseNamespace,
-		[]*resource.InstallableResource{target, dependent},
-		nil,
-		false,
-		cf,
-		plan.BuildResourceInfosOptions{NetworkParallelism: 10},
-	)
+	resources := plan.TestResources(t, common.DeployTypeInitial, readyDepReleaseName, readyDepReleaseNamespace, []*resource.InstallableResource{target, dependent}, nil)
+	infos, err := plan.BuildResourceInfos(context.Background(), resources, false, cf, plan.BuildResourceInfosOptions{NetworkParallelism: 10})
 	require.NoError(t, err)
 
-	p, err := plan.BuildPlan(context.Background(), instInfos, nil, nil, readyDepReleaseNamespace, plan.BuildPlanOptions{NoFinalTracking: true})
+	p, err := plan.BuildPlan(context.Background(), infos, plan.BuildPlanOptions{NoFinalTracking: true})
 	require.NoError(t, err)
 
 	trackOp := findTrackReadinessOp(t, p, "target")
@@ -385,7 +372,7 @@ func readyDependentResource(targetName, targetNamespace string) *resource.Instal
 	return res
 }
 
-func buildReadyDepInfos(t *testing.T, target, dependent *resource.InstallableResource, prepare func(cf *fake.ClientFactory)) []*plan.InstallableResourceInfo {
+func buildReadyDepInfos(t *testing.T, target, dependent *resource.InstallableResource, prepare func(cf *fake.ClientFactory)) *plan.ResourceInfos {
 	t.Helper()
 
 	cf, err := fake.NewClientFactory(context.Background())
@@ -395,20 +382,11 @@ func buildReadyDepInfos(t *testing.T, target, dependent *resource.InstallableRes
 		prepare(cf)
 	}
 
-	instInfos, _, err := plan.BuildResourceInfos(
-		context.Background(),
-		common.DeployTypeInitial,
-		readyDepReleaseName,
-		readyDepReleaseNamespace,
-		[]*resource.InstallableResource{target, dependent},
-		nil,
-		false,
-		cf,
-		plan.BuildResourceInfosOptions{NetworkParallelism: 10},
-	)
+	resources := plan.TestResources(t, common.DeployTypeInitial, readyDepReleaseName, readyDepReleaseNamespace, []*resource.InstallableResource{target, dependent}, nil)
+	infos, err := plan.BuildResourceInfos(context.Background(), resources, false, cf, plan.BuildResourceInfosOptions{NetworkParallelism: 10})
 	require.NoError(t, err)
 
-	return instInfos
+	return infos
 }
 
 func findCreateOp(t *testing.T, p *plan.Plan, name string) *plan.Operation {

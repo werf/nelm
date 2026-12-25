@@ -19,7 +19,7 @@ func TestCalculatePlannedChanges_BlindApplyReasonContainsDryApplyErr(t *testing.
 		MustInstall:   ResourceInstallTypeApply,
 	}
 
-	changes, err := CalculatePlannedChanges([]*InstallableResourceInfo{info}, nil)
+	changes, err := CalculatePlannedChanges(resourceInfosFor(nil, []*InstallableResourceInfo{info}, nil, nil))
 	require.NoError(t, err)
 
 	require.Len(t, changes, 1)

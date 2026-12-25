@@ -27,7 +27,7 @@ func TestEmbeddedSchemasFallback(t *testing.T) {
 		ctx := context.Background()
 		opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{validDeployment}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{validDeployment}), opts)
 		assert.NoError(t, err)
 	})
 
@@ -43,7 +43,7 @@ func TestEmbeddedSchemasFallback(t *testing.T) {
 		ctx := context.Background()
 		opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{invalidDeployment}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{invalidDeployment}), opts)
 		assertValidationError(t, err, "/spec/replicas")
 	})
 
@@ -66,12 +66,12 @@ func TestEmbeddedSchemasFallback(t *testing.T) {
 		// Sanity check: the embedded schemas do reject this resource.
 		embeddedOnlyOpts := makeValidationOptions(nil)
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{invalidDeployment}, embeddedOnlyOpts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{invalidDeployment}), embeddedOnlyOpts)
 		assertValidationError(t, err, "selector")
 
 		opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 
-		err = resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{invalidDeployment}, opts)
+		err = resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{invalidDeployment}), opts)
 		assert.NoError(t, err)
 	})
 
@@ -94,7 +94,7 @@ func TestEmbeddedSchemasFallback(t *testing.T) {
 		ctx := context.Background()
 		opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{customResource}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{customResource}), opts)
 		assert.NoError(t, err)
 	})
 
@@ -106,11 +106,11 @@ func TestEmbeddedSchemasFallback(t *testing.T) {
 
 		// Prometheus is in the CRDs catalog, and spec.replicas is an integer there.
 		valid := makeInstallableResource(t, prometheusObject(int64(2)), testReleaseNamespace)
-		require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{valid}, opts))
+		require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{valid}), opts))
 
 		invalid := makeInstallableResource(t, prometheusObject("should-be-integer"), testReleaseNamespace)
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{invalid}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{invalid}), opts)
 		assertValidationError(t, err, "/spec/replicas")
 	})
 
@@ -126,7 +126,7 @@ func TestEmbeddedSchemasFallback(t *testing.T) {
 
 		invalid := makeInstallableResource(t, prometheusObject("should-be-integer"), testReleaseNamespace)
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{invalid}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{invalid}), opts)
 		assertValidationError(t, err, "/spec/replicas")
 	})
 
@@ -142,7 +142,7 @@ func TestEmbeddedSchemasFallback(t *testing.T) {
 		opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 
 		configMap := makeInstallableResource(t, validConfigMapObject(), testReleaseNamespace)
-		require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{configMap}, opts))
+		require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{configMap}), opts))
 
 		// Exactly one request, the schema lookup for the ConfigMap, and no probe on top of it.
 		assert.Equal(t, 1, *requestCount, "the configured sources must not be probed")
@@ -159,7 +159,7 @@ func TestEmbeddedSchemasFallback(t *testing.T) {
 		ctx := context.Background()
 		opts := makeValidationOptions([]string{"http://127.0.0.1:1/{{ .ResourceKind }}{{ .KindSuffix }}.json"})
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{validDeployment}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{validDeployment}), opts)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed downloading schema")
 	})
@@ -178,7 +178,7 @@ func TestEmbeddedSchemasNotUnpackedWhenNotNeeded(t *testing.T) {
 	ctx := context.Background()
 	opts := makeValidationOptions([]string{server.URL + schemaURLTemplate})
 
-	require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{validDeployment}, opts))
+	require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{validDeployment}), opts))
 
 	assert.False(t, embeddedSchemasUnpacked(t), "embedded schemas must stay packed while the configured sources suffice")
 }
@@ -194,7 +194,7 @@ func TestEmbeddedSchemasOnly(t *testing.T) {
 		ctx := context.Background()
 		opts := common.ResourceValidationOptions{}
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{invalidDeployment}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{invalidDeployment}), opts)
 		assertValidationError(t, err, "/spec/template")
 	})
 
@@ -219,11 +219,11 @@ func TestEmbeddedSchemasOnly(t *testing.T) {
 		opts := common.ResourceValidationOptions{}
 
 		valid := makeInstallableResource(t, serviceCIDRObject([]interface{}{"10.96.0.0/16"}), testReleaseNamespace)
-		require.NoError(t, resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{valid}, opts))
+		require.NoError(t, resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{valid}), opts))
 
 		invalid := makeInstallableResource(t, serviceCIDRObject("should-be-array"), testReleaseNamespace)
 
-		err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{invalid}, opts)
+		err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{invalid}), opts)
 		assertValidationError(t, err, "/spec/cidrs")
 	})
 
@@ -236,7 +236,7 @@ func TestEmbeddedSchemasOnly(t *testing.T) {
 		opts := common.ResourceValidationOptions{}
 
 		for range 2 {
-			err := resource.ValidateLocal(ctx, testReleaseNamespace, []*resource.InstallableResource{validDeployment}, opts)
+			err := resource.ValidateLocal(ctx, validationResources(t, []*resource.InstallableResource{validDeployment}), opts)
 			require.NoError(t, err)
 		}
 	})

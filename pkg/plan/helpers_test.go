@@ -318,6 +318,35 @@ func makeResourceMeta(name, namespace string, gvk schema.GroupVersionKind) *spec
 	}
 }
 
+// testResources wraps resources into a carrier with the given deploy type's pending status.
+func testResources(t *testing.T, deployType common.DeployType, name, namespace string, inst []*resource.InstallableResource, del []*resource.DeletableResource) *resource.Resources {
+	t.Helper()
+
+	status := map[common.DeployType]helmreleasecommon.Status{
+		common.DeployTypeInitial:   helmreleasecommon.StatusPendingInstall,
+		common.DeployTypeInstall:   helmreleasecommon.StatusPendingInstall,
+		common.DeployTypeUpgrade:   helmreleasecommon.StatusPendingUpgrade,
+		common.DeployTypeRollback:  helmreleasecommon.StatusPendingRollback,
+		common.DeployTypeUninstall: helmreleasecommon.StatusUninstalling,
+	}[deployType]
+
+	return &resource.Resources{
+		Release:     newTestReleaseForPlan(t.Context(), t, name, namespace, 1, status),
+		Installable: inst,
+		Deletable:   del,
+	}
+}
+
+// resourceInfosFor wraps resource infos into a carrier of the given release.
+func resourceInfosFor(rel *release.Release, inst []*InstallableResourceInfo, del []*DeletableResourceInfo, rels []*ReleaseInfo) *ResourceInfos {
+	return &ResourceInfos{
+		Release:     rel,
+		Installable: inst,
+		Deletable:   del,
+		Releases:    rels,
+	}
+}
+
 func newTestReleaseForPlan(ctx context.Context, t *testing.T, name, namespace string, version int, status helmreleasecommon.Status) *release.Release {
 	t.Helper()
 
