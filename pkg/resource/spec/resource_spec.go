@@ -85,6 +85,12 @@ type ResourceSpecOptions struct {
 	StoreAs                         common.StoreAs
 }
 
+type renderSubject struct {
+	meta     *ResourceMeta
+	original *ResourceSpec
+	unstruct *unstructured.Unstructured
+}
+
 // Patch ResourceSpecs to make them releasable, after which they can be saved into the Helm release.
 // Don't try to add/delete/expand specs here, use transformers in BuildTransformedResourceSpecs
 // instead.
@@ -143,50 +149,71 @@ func BuildPatchedResourceSpecs(ctx context.Context, releaseNamespace string, tra
 // patches, the result is what gets released and applied to the cluster, so a patch must not change
 // the resource identity. StoreAs is re-derived, because a patch can add or remove the Helm hook
 // annotation, except for StoreAsNone, which is not releasable at all and must survive patching.
+//
+// The rules are applied in order, each one to every resource, so a rule sees the result of all the
+// rules before it: in its input as well as in $Resources, which holds every resource as it stands
+// before the rule. $Resources is only built when some rule mentions it; otherwise it is null.
 func BuildRenderPatchedResourceSpecs(ctx context.Context, releaseNamespace string, resources []*ResourceSpec, patches []*CompiledPatch) ([]*ResourceSpec, error) {
 	if len(patches) == 0 {
 		return resources, nil
 	}
 
-	patchedResources := make([]*ResourceSpec, 0, len(resources))
+	subjects := make([]renderSubject, len(resources))
+	for i, res := range resources {
+		subjects[i] = renderSubject{meta: res.ResourceMeta, original: res, unstruct: res.Unstruct}
+	}
 
-	for _, res := range resources {
-		patchedUnstruct := res.Unstruct
-		patchedMeta := res.ResourceMeta
+	for number, patch := range patches {
+		var resourcesValue interface{}
+		if patch.readsResources {
+			var err error
+			if resourcesValue, err = jqResources(subjects); err != nil {
+				return nil, err
+			}
+		}
 
-		for i, patch := range patches {
+		bound := patch.withResources(resourcesValue)
+
+		for i := range subjects {
+			subject := &subjects[i]
+
 			// There is no live object at render time to take the true namespace from, and
 			// namespaced resources without an explicit namespace end up in the release namespace,
 			// so cluster-scoped resources are indistinguishable from them here.
-			namespace := lo.Ternary(patchedUnstruct.GetNamespace() == "", releaseNamespace, patchedUnstruct.GetNamespace())
+			namespace := lo.Ternary(subject.unstruct.GetNamespace() == "", releaseNamespace, subject.unstruct.GetNamespace())
 
-			if !patch.Match(patchedMeta, namespace) {
+			if !bound.Match(subject.meta, namespace) {
 				continue
 			}
 
-			debugPrefix := fmt.Sprintf("Applying render patch #%d to resource %q", i+1, res.IDHuman())
+			debugPrefix := fmt.Sprintf("Applying render patch #%d to resource %q", number+1, subject.original.IDHuman())
 
-			out, err := patch.transform(ctx, patchedUnstruct, debugPrefix)
+			out, err := bound.transform(ctx, subject.unstruct, debugPrefix)
 			if err != nil {
-				return nil, fmt.Errorf("apply render patches to resource %q: patch #%d: %w", res.IDHuman(), i+1, err)
+				return nil, fmt.Errorf("apply render patches to resource %q: patch #%d: %w", subject.original.IDHuman(), number+1, err)
 			}
 
 			if err := validateMetadataStringMaps(out); err != nil {
-				return nil, fmt.Errorf("apply render patches to resource %q: patch #%d: %w", res.IDHuman(), i+1, err)
+				return nil, fmt.Errorf("apply render patches to resource %q: patch #%d: %w", subject.original.IDHuman(), number+1, err)
 			}
 
-			patchedUnstruct = out
-			patchedMeta = NewResourceMetaFromUnstructured(patchedUnstruct, releaseNamespace, res.FilePath)
+			subject.unstruct = out
+			subject.meta = NewResourceMetaFromUnstructured(out, releaseNamespace, subject.original.FilePath)
+		}
+	}
+
+	patchedResources := make([]*ResourceSpec, len(subjects))
+	for i := range subjects {
+		subject := &subjects[i]
+
+		if err := validateSameResourceIdentity(subject.original.Unstruct, subject.unstruct, releaseNamespace); err != nil {
+			return nil, fmt.Errorf("apply render patches to resource %q: %w", subject.original.IDHuman(), err)
 		}
 
-		if err := validateSameResourceIdentity(res.Unstruct, patchedUnstruct, releaseNamespace); err != nil {
-			return nil, fmt.Errorf("apply render patches to resource %q: %w", res.IDHuman(), err)
-		}
-
-		patchedResources = append(patchedResources, NewResourceSpec(patchedUnstruct, releaseNamespace, ResourceSpecOptions{
-			FilePath: res.FilePath,
-			StoreAs:  lo.Ternary(res.StoreAs == common.StoreAsNone, common.StoreAsNone, common.StoreAs("")),
-		}))
+		patchedResources[i] = NewResourceSpec(subject.unstruct, releaseNamespace, ResourceSpecOptions{
+			FilePath: subject.original.FilePath,
+			StoreAs:  lo.Ternary(subject.original.StoreAs == common.StoreAsNone, common.StoreAsNone, common.StoreAs("")),
+		})
 	}
 
 	return patchedResources, nil
@@ -229,6 +256,20 @@ func BuildTransformedResourceSpecs(ctx context.Context, releaseNamespace string,
 	}
 
 	return transformedResources, nil
+}
+
+func jqResources(subjects []renderSubject) ([]interface{}, error) {
+	resources := make([]interface{}, len(subjects))
+	for i := range subjects {
+		normalized, err := toJQValue(subjects[i].unstruct.Object)
+		if err != nil {
+			return nil, fmt.Errorf("normalize resource %q for jq: %w", subjects[i].original.IDHuman(), err)
+		}
+
+		resources[i] = normalized
+	}
+
+	return resources, nil
 }
 
 // Annotations and labels are read via apimachinery accessors, which silently discard non-string

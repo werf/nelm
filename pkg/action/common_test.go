@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
@@ -328,16 +327,12 @@ func aiApplyOrder(t *testing.T, patches []*spec.CompiledPatch, filePath string) 
 		"order":      []interface{}{},
 	}}
 
-	meta := &spec.ResourceMeta{
-		Name:             "web",
-		GroupVersionKind: schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"},
-		FilePath:         filePath,
-	}
-
-	out, err := spec.ApplyPatches(context.Background(), patches, meta, "prod", obj, spec.ApplyPatchesOptions{})
+	out, err := spec.BuildRenderPatchedResourceSpecs(context.Background(), "prod", []*spec.ResourceSpec{
+		spec.NewResourceSpec(obj, "prod", spec.ResourceSpecOptions{FilePath: filePath}),
+	}, patches)
 	require.NoError(t, err)
 
-	order, ok := out.Object["order"].([]interface{})
+	order, ok := out[0].Unstruct.Object["order"].([]interface{})
 	require.True(t, ok)
 
 	return order

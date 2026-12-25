@@ -11,17 +11,49 @@ import (
 )
 
 func TestCompilePatches_PassesThroughUnrelatedUndefinedVariable(t *testing.T) {
-	_, err := spec.CompilePatches([]spec.Patch{{Patch: `.x = $ValuesFoo.a`}})
-	require.ErrorContains(t, err, "variable not defined: $ValuesFoo")
-	require.NotContains(t, err.Error(), "only available in renderPatches")
+	for _, variable := range []string{"$ValuesFoo", "$ResourcesFoo"} {
+		t.Run(variable, func(t *testing.T) {
+			_, err := spec.CompilePatches([]spec.Patch{{Patch: `.x = ` + variable + `.a`}})
+			require.ErrorContains(t, err, "variable not defined: "+variable)
+			require.NotContains(t, err.Error(), "only available in renderPatches")
+		})
+	}
 }
 
 func TestCompilePatches_RejectsRenderContextVariables(t *testing.T) {
-	for _, variable := range []string{"$Values", "$Release", "$Chart", "$Capabilities"} {
+	for _, variable := range []string{"$Values", "$Release", "$Chart", "$Capabilities", "$Resources"} {
 		t.Run(variable, func(t *testing.T) {
 			_, err := spec.CompilePatches([]spec.Patch{{Patch: `.spec.replicas = ` + variable + `.x`}})
 			require.ErrorContains(t, err, "only available in renderPatches")
 			require.ErrorContains(t, err, variable)
+		})
+	}
+}
+
+func TestCompileRenderPatches_BindsResourcesForRulesThatReadThem(t *testing.T) {
+	tests := []struct {
+		name    string
+		program string
+	}{
+		{name: "direct reference", program: `.metadata.annotations.rendered = ($Resources | length | tostring)`},
+		{name: "in a definition body", program: `def rendered: $Resources | length | tostring; .metadata.annotations.rendered = rendered`},
+		{name: "in a string interpolation", program: `.metadata.annotations.rendered = "\($Resources | length)"`},
+		{name: "through an as binding", program: `($Resources | length) as $count | .metadata.annotations.rendered = ($count | tostring)`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			patches, err := spec.CompileRenderPatches([]spec.Patch{{Patch: tt.program}}, varsRenderContext())
+			require.NoError(t, err)
+
+			out, err := spec.BuildRenderPatchedResourceSpecs(context.Background(), "prod", []*spec.ResourceSpec{
+				renderedSpec(t, "web", "", "myapp/templates/web.yaml", nil),
+				renderedSpec(t, "api", "", "myapp/templates/api.yaml", nil),
+			}, patches)
+			require.NoError(t, err)
+
+			require.Equal(t, "2", out[0].Unstruct.GetAnnotations()["rendered"])
+			require.Equal(t, "2", out[1].Unstruct.GetAnnotations()["rendered"])
 		})
 	}
 }
@@ -35,8 +67,7 @@ func TestCompileRenderPatches_ExposesRenderContextVariables(t *testing.T) {
 	`}}, varsRenderContext())
 	require.NoError(t, err)
 
-	out, err := spec.ApplyPatches(context.Background(), patches, varsMeta("myapp/templates/web.yaml"), "prod", varsObj(), spec.ApplyPatchesOptions{})
-	require.NoError(t, err)
+	out := renderVarsObj(t, patches, "myapp/templates/web.yaml")
 
 	replicas, found, err := unstructured.NestedInt64(out.Object, "spec", "replicas")
 	require.NoError(t, err)
@@ -56,8 +87,7 @@ func TestCompileRenderPatches_NilRenderContextValuesAreNull(t *testing.T) {
 	}}, spec.RenderContext{})
 	require.NoError(t, err)
 
-	out, err := spec.ApplyPatches(context.Background(), patches, varsMeta("myapp/templates/web.yaml"), "prod", varsObj(), spec.ApplyPatchesOptions{})
-	require.NoError(t, err)
+	out := renderVarsObj(t, patches, "myapp/templates/web.yaml")
 
 	labels, _, err := unstructured.NestedStringMap(out.Object, "metadata", "labels")
 	require.NoError(t, err)
@@ -79,8 +109,7 @@ func TestCompileRenderPatches_ScopesSubchartRulesToTheirOwnChart(t *testing.T) {
 	}, varsRenderContext())
 	require.NoError(t, err)
 
-	out, err := spec.ApplyPatches(context.Background(), patches, varsMeta("myapp/charts/cache/templates/redis.yaml"), "prod", varsObj(), spec.ApplyPatchesOptions{})
-	require.NoError(t, err)
+	out := renderVarsObj(t, patches, "myapp/charts/cache/templates/redis.yaml")
 
 	labels, _, err := unstructured.NestedStringMap(out.Object, "metadata", "labels")
 	require.NoError(t, err)
@@ -92,8 +121,7 @@ func TestCompileRenderPatches_UnusedVariablesDoNotBreakPatch(t *testing.T) {
 	patches, err := spec.CompileRenderPatches([]spec.Patch{{Patch: `del(.spec.replicas)`}}, spec.RenderContext{})
 	require.NoError(t, err)
 
-	out, err := spec.ApplyPatches(context.Background(), patches, varsMeta("myapp/templates/web.yaml"), "prod", varsObj(), spec.ApplyPatchesOptions{})
-	require.NoError(t, err)
+	out := renderVarsObj(t, patches, "myapp/templates/web.yaml")
 
 	_, found, err := unstructured.NestedInt64(out.Object, "spec", "replicas")
 	require.NoError(t, err)
