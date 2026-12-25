@@ -3,6 +3,7 @@ package chart
 import (
 	"testing"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -108,6 +109,45 @@ func TestRenderChart_NoDefaultSecretValuesIgnoresSubchartSecretValues(t *testing
 
 			assert.Equal(t, absentValue{}, valueAtPath(t, vals, tt.subchartKey+".s"))
 			assert.Equal(t, "sub-values", valueAtPath(t, vals, tt.subchartKey+".k"))
+		})
+	}
+}
+
+func TestRenderChart_SetValuesKindsPrecedence(t *testing.T) {
+	setFlags := werfDataFlags{
+		SetJSON:    []string{`json="json"`, `set="json"`, `string="json"`, `file="json"`, `literal="json"`, `map={"json":"json","set":"json"}`, `list=["json","json"]`},
+		Set:        []string{"set=set", "string=set", "file=set", "literal=set", "map.set=set", "list[1]=1"},
+		SetString:  []string{"string=1", "file=string", "literal=string"},
+		SetFile:    []werfDataSetFile{{Key: "file", Contents: "a,b=c"}, {Key: "literal", Contents: "file"}},
+		SetLiteral: []string{"literal=a,b=c"},
+	}
+	want := map[string]interface{}{
+		"json": "json", "set": "set", "string": "1", "file": "a,b=c", "literal": "a,b=c",
+		"map.json": "json", "map.set": "set", "map.values": "chart", "list": []interface{}{"json", int64(1)},
+	}
+
+	for _, published := range []bool{false, true} {
+		t.Run(lo.Ternary(published, "published", "deploy"), func(t *testing.T) {
+			chartFiles := werfDataCardChart("", "map:\n  values: chart\nlist: [chart, chart, chart]", "", "")
+
+			var (
+				publishedFiles map[string]string
+				opts           RenderChartOptions
+			)
+
+			if published {
+				publishedFiles = werfDataFlagsAsFiles(t, setFlags)
+			} else {
+				opts = werfDataFlagsAsOptions(t, setFlags, opts)
+			}
+
+			result, err := renderWerfDataTestChart(t, writeWerfDataTestChart(t, chartFiles, publishedFiles), opts)
+			require.NoError(t, err)
+
+			vals := renderedChartValues(t, result)
+			for path, value := range want {
+				assert.Equal(t, value, valueAtPath(t, vals, path), path)
+			}
 		})
 	}
 }

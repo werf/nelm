@@ -15,10 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/werf/logboek"
@@ -204,6 +206,53 @@ func TestReleaseInstall_SuccessMarksStuckPendingRevisionsFailed(t *testing.T) {
 				4: helmreleasestatus.StatusFailed,
 				5: helmreleasestatus.StatusDeployed,
 			}, progressPhaseRevisionStatuses(t, ctx, api))
+		})
+	}
+}
+
+// The target is the deployed revision, though the stuck pending one is newer.
+func TestReleaseRollback_IgnoresStuckPendingRevision(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		t.Run(lo.Ternary(auto, "auto", "manual"), func(t *testing.T) {
+			api := newProgressPhasesAPI(t)
+			ctx := newStuckRevisionContext(t)
+			manifest := addReleaseConfigMap(t, api, "progress-resource", nil)
+			manifestWith := func(value string) string {
+				return strings.Replace(manifest, `"key":"value"`, `"key":"`+value+`"`, 1)
+			}
+
+			addProgressPhaseRevisionWithStatus(t, api, 1, manifestWith("deployed"), helmreleasestatus.StatusDeployed)
+			addProgressPhaseRevisionWithStatus(t, api, 2, manifestWith("pending"), helmreleasestatus.StatusPendingUpgrade)
+			api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
+
+			newRevision := 3
+			if auto {
+				newRevision = 4
+
+				api.state.RWTransaction(func(s *progressPhasesAPIState) {
+					s.failConfigMaps, s.failedApplyPersists = map[string]bool{"progress-resource": true}, true
+				})
+
+				opts := newStuckRevisionInstallOptions(t, api)
+				opts.Chart = newDeleteCandidatesChart(t, manifestWith("failed"))
+				opts.AutoRollback = true
+
+				_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+				require.ErrorContains(t, err, `server-side apply resource "ConfigMap/progress-resource"`)
+			} else {
+				require.NoError(t, ReleaseRollback(ctx, "progress-release", "progress-ns", newTestRollbackOptions(t, api, 0)))
+			}
+
+			stored := getTestReleaseResult(t, ctx, api, newRevision)
+			assert.Equal(t, helmreleasestatus.StatusDeployed, stored.Release.Status)
+			require.Len(t, stored.ResourceSpecs, 1)
+
+			data, _, err := unstructured.NestedStringMap(stored.ResourceSpecs[0].Unstruct.Object, "data")
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"key": "deployed"}, data)
+			api.state.RTransaction(func(s *progressPhasesAPIState) {
+				assert.Equal(t, map[string]string{"key": "deployed"}, s.configMaps["progress-resource"].Data)
+			})
 		})
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,7 @@ import (
 	"github.com/distribution/distribution/v3/configuration"
 	distributionregistry "github.com/distribution/distribution/v3/registry"
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/inmemory"
+	"github.com/gookit/color"
 	"github.com/opencontainers/go-digest"
 	specs "github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -58,6 +60,7 @@ import (
 	"github.com/werf/nelm/v2/pkg/legacy/progrep"
 	"github.com/werf/nelm/v2/pkg/log"
 	"github.com/werf/nelm/v2/pkg/release"
+	"github.com/werf/nelm/v2/pkg/resource/spec"
 	"github.com/werf/nelm/v2/pkg/werfdata"
 )
 
@@ -71,7 +74,18 @@ metadata:
   annotations:
     werf.io/weight: "10"
 `
-	secretValuesTypesSecretKey = "0123456789abcdef0123456789abcdef"
+	secretValuesTypesSecretKey  = "0123456789abcdef0123456789abcdef"
+	testDriftedResourceTemplate = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: drifted-resource
+  annotations:
+    werf.io/track-termination-mode: NonBlocking
+data:
+  chart: value
+  file: value
+  option: value
+`
 )
 
 var (
@@ -185,16 +199,24 @@ type progressPhasesAPIState struct {
 	appliedConfigMaps     []corev1.ConfigMap
 	configMaps            map[string]corev1.ConfigMap
 	deleteNamespaceStatus int
+	// deletePropagations are the propagation policies of the deleted resource ConfigMaps.
+	deletePropagations map[string]metav1.DeletionPropagation
+	// failConfigMapCreates are the names of the ConfigMaps whose creation is forbidden.
+	failConfigMapCreates map[string]bool
 	// failConfigMaps are the names of the ConfigMaps whose next update or apply is forbidden.
 	failConfigMaps map[string]bool
 	// failedApplyPersists makes a forbidden apply of failConfigMaps still store the ConfigMap, as
 	// when the response to a persisted write is lost.
 	failedApplyPersists   bool
 	forbiddenListSelector string
-	namespaceDeleted      bool
-	requests              []string
-	retainNamespace       bool
-	trackNamespaceStatus  int
+	// mergePatchErrs are the errors that merge patches of the ConfigMaps fail with.
+	mergePatchErrs map[string]metav1.Status
+	// mergePatches are the bodies of the merge patches of the ConfigMaps, in order.
+	mergePatches         []string
+	namespaceDeleted     bool
+	requests             []string
+	retainNamespace      bool
+	trackNamespaceStatus int
 	// updateMissingConfigMapNotFound makes PUT of a missing ConfigMap fail as in a real cluster
 	// instead of creating it.
 	updateMissingConfigMapNotFound bool
@@ -210,7 +232,8 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 	t.Helper()
 
 	api := &progressPhasesAPI{state: kdutil.NewConcurrent(&progressPhasesAPIState{
-		configMaps: make(map[string]corev1.ConfigMap),
+		configMaps:         make(map[string]corev1.ConfigMap),
+		deletePropagations: make(map[string]metav1.DeletionPropagation),
 	})}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if api.onRequest != nil {
@@ -218,6 +241,36 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
+
+		// Nothing happens while a resource is watched, so a watch only stays open. Watches that also
+		// send the initial objects are not supported: the client lists the objects instead.
+		if r.URL.Query().Get("watch") == "true" {
+			api.state.RWTransaction(func(s *progressPhasesAPIState) { s.requests = append(s.requests, r.Method+" "+r.URL.Path) })
+
+			if resource, found := strings.CutPrefix(r.URL.Path, "/api/v1/namespaces/progress-ns/"); !found || (resource != "configmaps" && resource != "events") {
+				t.Errorf("unexpected Kubernetes watch: %s", r.URL)
+				w.WriteHeader(http.StatusNotFound)
+
+				return
+			}
+
+			if r.URL.Query().Get("sendInitialEvents") == "true" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+
+				return
+			}
+
+			w.WriteHeader(http.StatusOK)
+
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				return
+			}
+
+			<-r.Context().Done()
+
+			return
+		}
+
 		api.state.RWTransaction(func(s *progressPhasesAPIState) {
 			s.requests = append(s.requests, r.Method+" "+r.URL.Path)
 
@@ -231,6 +284,8 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 				response = metav1.APIVersions{TypeMeta: metav1.TypeMeta{Kind: "APIVersions", APIVersion: "v1"}, Versions: []string{"v1"}}
 			case r.Method == http.MethodGet && r.URL.Path == "/apis":
 				response = metav1.APIGroupList{TypeMeta: metav1.TypeMeta{Kind: "APIGroupList", APIVersion: "v1"}, Groups: []metav1.APIGroup{}}
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/progress-ns/events":
+				response = corev1.EventList{TypeMeta: metav1.TypeMeta{Kind: "EventList", APIVersion: "v1"}, Items: []corev1.Event{}}
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1":
 				response = metav1.APIResourceList{
 					TypeMeta: metav1.TypeMeta{Kind: "APIResourceList", APIVersion: "v1"}, GroupVersion: "v1",
@@ -261,8 +316,8 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 
 					status = http.StatusNotFound
 				}
-			case strings.HasPrefix(r.URL.Path, "/api/v1/namespaces/progress-ns/configmaps"):
-				key := strings.TrimPrefix(r.URL.Path, "/api/v1/namespaces/progress-ns/configmaps")
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/configmaps", strings.HasPrefix(r.URL.Path, "/api/v1/namespaces/progress-ns/configmaps"):
+				key := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/api/v1/configmaps"), "/api/v1/namespaces/progress-ns/configmaps")
 
 				key = strings.TrimPrefix(key, "/")
 				switch r.Method {
@@ -336,6 +391,12 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 					cm.Kind, cm.APIVersion = "ConfigMap", "v1"
 					cm.Namespace, cm.ResourceVersion, cm.UID = "progress-ns", fmt.Sprint(len(s.requests)), types.UID("uid-"+cm.Name)
 
+					if r.Method == http.MethodPost && s.failConfigMapCreates[cm.Name] {
+						status = http.StatusForbidden
+
+						break
+					}
+
 					if r.Method == http.MethodPut && s.failConfigMaps[cm.Name] {
 						delete(s.failConfigMaps, cm.Name)
 
@@ -347,6 +408,12 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 					s.configMaps[cm.Name] = cm
 					response = cm
 				case http.MethodPatch:
+					if r.Header.Get("Content-Type") == string(types.MergePatchType) {
+						status, response = mergePatchManagedFields(t, s, key, r.Body)
+
+						break
+					}
+
 					dryRun := r.URL.Query().Get("dryRun") == "All"
 					if !s.allowApply {
 						assert.True(t, dryRun, "unexpected apply of ConfigMap %q", key)
@@ -361,7 +428,12 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 						break
 					}
 
-					cm.Namespace = "progress-ns"
+					cm.Namespace, cm.UID = "progress-ns", types.UID("uid-"+key)
+
+					// Tests that don't care about managed fields add resources without them.
+					if live, found := s.configMaps[key]; !found || len(live.ManagedFields) > 0 {
+						cm.ManagedFields = appliedTestManagedFields(t, live.ManagedFields, r.URL.Query().Get("fieldManager"), cm.Data)
+					}
 
 					if !dryRun {
 						cm.Kind, cm.APIVersion, cm.ResourceVersion = "ConfigMap", "v1", "1"
@@ -384,6 +456,16 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 
 					response = cm
 				case http.MethodDelete:
+					// The release storage sends protobuf.
+					if r.Header.Get("Content-Type") == "application/json" {
+						var opts metav1.DeleteOptions
+						if err := json.NewDecoder(r.Body).Decode(&opts); err != nil {
+							t.Errorf("decode options of ConfigMap deletion: %s", err)
+						}
+
+						s.deletePropagations[key] = lo.FromPtr(opts.PropagationPolicy)
+					}
+
 					delete(s.configMaps, key)
 
 					response = metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusSuccess}
@@ -398,7 +480,7 @@ func newProgressPhasesAPI(t *testing.T) *progressPhasesAPI {
 				status = http.StatusNotFound
 			}
 
-			if status != http.StatusOK {
+			if status != http.StatusOK && response == nil {
 				reason := metav1.StatusReasonForbidden
 				if status == http.StatusNotFound {
 					reason = metav1.StatusReasonNotFound
@@ -536,6 +618,23 @@ func (l *fakeRevisionLoader) Revisions(ctx context.Context) ([]release.Revision,
 	return l.revisions, nil
 }
 
+// installTestValuesRelease installs revision 1 of the release with newTestValuesChart, so that the
+// cluster and the release storage are up to date with the returned options.
+func installTestValuesRelease(t *testing.T, ctx context.Context, api *progressPhasesAPI) ReleaseInstallOptions {
+	t.Helper()
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
+
+	opts := newStuckRevisionInstallOptions(t, api)
+	opts.Chart = newTestValuesChart(t)
+
+	result, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Release.Revision)
+
+	return opts
+}
+
 func newDeleteCandidatesInstallOptions(t *testing.T, api *progressPhasesAPI, manifest string) ReleaseInstallOptions {
 	t.Helper()
 
@@ -552,6 +651,27 @@ func newDeleteCandidatesInstallOptions(t *testing.T, api *progressPhasesAPI, man
 		TempDirPath:     t.TempDir(),
 		TrackingOptions: common.TrackingOptions{NoProgressTablePrint: true},
 	}
+}
+
+// newTestValuesChart returns a chart with a ConfigMap and notes that depend on the values key and
+// note.
+func newTestValuesChart(t *testing.T) string {
+	t.Helper()
+
+	// The fake API serves no events, so readiness tracking must not block on them.
+	chartPath := newDeleteCandidatesChart(t, `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: progress-resource
+  annotations:
+    werf.io/track-termination-mode: NonBlocking
+data:
+  key: {{ .Values.key }}
+`)
+	addTestChartFile(t, chartPath, "values.yaml", "key: value\nnote: note\n")
+	addTestChartFile(t, chartPath, "templates/NOTES.txt", "{{ .Values.note }}")
+
+	return chartPath
 }
 
 func newTriggersReleaseChart(t *testing.T, api *progressPhasesAPI, annotations map[string]string) string {
@@ -587,6 +707,19 @@ func addProgressPhaseRevision(t *testing.T, api *progressPhasesAPI, revision int
 	t.Helper()
 
 	addProgressPhaseRevisionWithStatus(t, api, revision, manifest, helmreleasestatus.StatusDeployed)
+}
+
+// addTestDiffPatches adds diff patches to the chart and returns the ones for the options. Only all of
+// them together hide the drift from driftTestResource.
+func addTestDiffPatches(t *testing.T, chartPath string) ([]string, spec.Patches) {
+	t.Helper()
+
+	addTestChartFile(t, chartPath, "patches.yaml", "diffPatches:\n- patch: del(.data.chart)\n")
+
+	patchesFile := filepath.Join(t.TempDir(), "patches.yaml")
+	require.NoError(t, os.WriteFile(patchesFile, []byte("diffPatches:\n- patch: del(.data.file)\n"), 0o600))
+
+	return []string{patchesFile}, spec.Patches{Diff: []spec.Patch{{Patch: "del(.data.option)"}}}
 }
 
 func newCanceledDeployChart(t *testing.T, api *progressPhasesAPI, keptManifest string) string {
@@ -864,6 +997,12 @@ func addReleaseConfigMap(t *testing.T, api *progressPhasesAPI, name string, anno
 	return string(body)
 }
 
+func addTestChartFile(t *testing.T, chartPath, name, contents string) {
+	t.Helper()
+
+	require.NoError(t, os.WriteFile(filepath.Join(chartPath, name), []byte(contents), 0o600))
+}
+
 func appliedKeptResourceValues(api *progressPhasesAPI) []string {
 	var values []string
 	api.state.RTransaction(func(s *progressPhasesAPIState) {
@@ -875,6 +1014,30 @@ func appliedKeptResourceValues(api *progressPhasesAPI) []string {
 	})
 
 	return values
+}
+
+// appliedTestManagedFields returns the managed fields after a server-side apply by the manager,
+// which owns exactly the applied data. Fields of metadata are left out.
+func appliedTestManagedFields(t *testing.T, live []metav1.ManagedFieldsEntry, manager string, data map[string]string) []metav1.ManagedFieldsEntry {
+	fields, err := json.Marshal(map[string]any{"f:data": lo.MapEntries(data, func(key, _ string) (string, any) {
+		return "f:" + key, map[string]any{}
+	})})
+	if err != nil {
+		t.Errorf("marshal managed fields: %s", err)
+	}
+
+	applied := newTestManagedFields(manager, metav1.ManagedFieldsOperationApply, string(fields))
+	result := slices.Clone(live)
+
+	for i, entry := range result {
+		if entry.Manager == applied.Manager && entry.Operation == applied.Operation {
+			result[i] = applied
+
+			return result
+		}
+	}
+
+	return append(result, applied)
 }
 
 func authenticatedMultipartProxy(token string, next http.Handler) http.Handler {
@@ -920,6 +1083,27 @@ func cancelOnRequest(cancel context.CancelFunc, method string) func(r *http.Requ
 	}
 }
 
+func captureTestStdout(t *testing.T, fn func()) string {
+	t.Helper()
+
+	output, err := os.CreateTemp(t.TempDir(), "stdout")
+	require.NoError(t, err)
+
+	defer output.Close()
+
+	stdout, colorEnabled := os.Stdout, color.Enable
+	os.Stdout, color.Enable = output, false
+
+	defer func() { os.Stdout, color.Enable = stdout, colorEnabled }()
+
+	fn()
+
+	data, err := os.ReadFile(output.Name())
+	require.NoError(t, err)
+
+	return string(data)
+}
+
 func chartCopyTestBlobPath(dgst digest.Digest) string {
 	return path.Join(ocispec.ImageBlobsDir, dgst.Algorithm().String(), dgst.Encoded())
 }
@@ -956,6 +1140,18 @@ func collectSlowProgressPhaseReports(ch <-chan progrep.ProgressReport) <-chan []
 	return done
 }
 
+func corruptTestRevision(t *testing.T, api *progressPhasesAPI, revision int) {
+	t.Helper()
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		cm, found := s.configMaps[fmt.Sprintf("sh.helm.release.v1.progress-release.v%d", revision)]
+		require.True(t, found)
+
+		cm.Data = map[string]string{"release": base64.StdEncoding.EncodeToString([]byte("corrupt"))}
+		s.configMaps[cm.Name] = cm
+	})
+}
+
 func deletedResourceConfigMaps(api *progressPhasesAPI) []string {
 	var names []string
 	api.state.RTransaction(func(s *progressPhasesAPIState) {
@@ -970,6 +1166,16 @@ func deletedResourceConfigMaps(api *progressPhasesAPI) []string {
 	return names
 }
 
+// driftTestResource changes the data of the ConfigMap, whose manifest must have the same keys.
+// The drift is hidden by addTestDiffPatches.
+func driftTestResource(api *progressPhasesAPI, name string) {
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		cm := s.configMaps[name]
+		cm.Data = map[string]string{"chart": "drifted", "file": "drifted", "option": "drifted"}
+		s.configMaps[name] = cm
+	})
+}
+
 func encryptSecretValuesTypesFile(t *testing.T, outputPath string) {
 	t.Helper()
 
@@ -978,6 +1184,17 @@ func encryptSecretValuesTypesFile(t *testing.T, outputPath string) {
 		SecretKey:      secretValuesTypesSecretKey,
 		TempDirPath:    t.TempDir(),
 	}))
+}
+
+// failTestApplies makes every apply of the ConfigMap fail after it is stored.
+func failTestApplies(api *progressPhasesAPI, name string) {
+	api.state.RWTransaction(func(s *progressPhasesAPIState) { s.failedApplyPersists = true })
+
+	api.onRequest = func(r *http.Request) {
+		if r.Method == http.MethodPatch && r.URL.Query().Get("dryRun") == "" && path.Base(r.URL.Path) == name {
+			api.state.RWTransaction(func(s *progressPhasesAPIState) { s.failConfigMaps = map[string]bool{name: true} })
+		}
+	}
 }
 
 // getTestRelease reads a stored revision whole through the public release codec; version 0 is the
@@ -1029,6 +1246,17 @@ func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namesp
 	return accessor, nil
 }
 
+func getTestReleaseResult(t *testing.T, ctx context.Context, api *progressPhasesAPI, revision int) *ReleaseGetResultV3 {
+	t.Helper()
+
+	result, err := ReleaseGet(ctx, "progress-release", "progress-ns", ReleaseGetOptions{
+		KubeConnectionOptions: api.kubeOpts, OutputNoPrint: true, ReleaseStorageDriver: "configmap", Revision: revision, TempDirPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+
+	return result
+}
+
 func gzipChartCopyTestData(t *testing.T, data []byte) []byte {
 	t.Helper()
 
@@ -1039,6 +1267,47 @@ func gzipChartCopyTestData(t *testing.T, data []byte) []byte {
 	require.NoError(t, gzipWriter.Close())
 
 	return buf.Bytes()
+}
+
+// mergePatchManagedFields merge patches the ConfigMap, only with metadata.managedFields.
+func mergePatchManagedFields(t *testing.T, s *progressPhasesAPIState, name string, body io.Reader) (int, any) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		t.Errorf("read ConfigMap merge patch: %s", err)
+
+		return http.StatusBadRequest, nil
+	}
+
+	s.mergePatches = append(s.mergePatches, string(data))
+
+	if patchErr, found := s.mergePatchErrs[name]; found {
+		return int(patchErr.Code), patchErr
+	}
+
+	var patch struct {
+		Metadata struct {
+			ManagedFields []metav1.ManagedFieldsEntry `json:"managedFields"`
+		} `json:"metadata"`
+	}
+
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&patch); err != nil {
+		t.Errorf("a merge patch must change only managed fields: %s", err)
+
+		return http.StatusBadRequest, nil
+	}
+
+	cm, found := s.configMaps[name]
+	if !found {
+		return http.StatusNotFound, nil
+	}
+
+	cm.ManagedFields = patch.Metadata.ManagedFields
+	s.configMaps[name] = cm
+
+	return http.StatusOK, cm
 }
 
 func newChartCopyTestOptions(t *testing.T) ChartCopyOptions {
@@ -1243,6 +1512,36 @@ func newTestReleaseSummary() *release.ReleaseSummary {
 	}
 }
 
+func newTestRollbackOptions(t *testing.T, api *progressPhasesAPI, revision int) ReleaseRollbackOptions {
+	t.Helper()
+
+	return ReleaseRollbackOptions{
+		KubeConnectionOptions: api.kubeOpts,
+		TrackingOptions:       common.TrackingOptions{NoProgressTablePrint: true},
+		LegacyNoReleaseLock:   true,
+		NoShowNotes:           true,
+		ReleaseStorageDriver:  "configmap",
+		Revision:              revision,
+		RollbackGraphPath:     filepath.Join(t.TempDir(), "graph.dot"),
+		RollbackReportPath:    filepath.Join(t.TempDir(), "report.json"),
+		TempDirPath:           t.TempDir(),
+	}
+}
+
+func newTestUninstallOptions(t *testing.T, api *progressPhasesAPI) ReleaseUninstallOptions {
+	t.Helper()
+
+	return ReleaseUninstallOptions{
+		KubeConnectionOptions: api.kubeOpts,
+		TrackingOptions:       common.TrackingOptions{NoProgressTablePrint: true},
+		LegacyNoReleaseLock:   true,
+		ReleaseStorageDriver:  "configmap",
+		TempDirPath:           t.TempDir(),
+		UninstallGraphPath:    filepath.Join(t.TempDir(), "graph.dot"),
+		UninstallReportPath:   filepath.Join(t.TempDir(), "report.json"),
+	}
+}
+
 // newWerfDataChart copies the werf-data test chart and gives it a .werf-data/metadata.yaml with
 // the given contents.
 func newWerfDataChart(t *testing.T, metadata string) string {
@@ -1359,6 +1658,18 @@ func readChartCopyTestTarFiles(t *testing.T, archivePath string) map[string][]by
 	}
 }
 
+func readTestReleaseReport(t *testing.T, path string) ReleaseReportV3 {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	var report ReleaseReportV3
+	require.NoError(t, json.Unmarshal(data, &report))
+
+	return report
+}
+
 func readWerfDataTestMetadata(t *testing.T) string {
 	t.Helper()
 
@@ -1389,6 +1700,31 @@ func renderedValuesJSON(t *testing.T, res *ChartRenderResultV2) string {
 	require.True(t, found)
 
 	return valuesJSON
+}
+
+func requireTestGraph(t *testing.T, path string) {
+	t.Helper()
+
+	graph, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(graph), "digraph")
+}
+
+func setTestRevisionStatus(t *testing.T, api *progressPhasesAPI, revision int, status helmreleasestatus.Status) {
+	t.Helper()
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		cm, found := s.configMaps[fmt.Sprintf("sh.helm.release.v1.progress-release.v%d", revision)]
+		require.True(t, found)
+
+		body := decodeMultipartTestHead(t, cm)
+		body["info"].(map[string]any)["status"] = status.String()
+
+		cm.Labels = maps.Clone(cm.Labels)
+		cm.Labels["status"] = status.String()
+		cm.Data = map[string]string{"release": encodeMultipartTestHead(t, body)}
+		s.configMaps[cm.Name] = cm
+	})
 }
 
 // setWerfDataMergedClusterConfigMap puts the werf-data test chart's ConfigMap into the cluster as
@@ -1521,6 +1857,22 @@ func tarChartCopyTestFiles(t *testing.T, files map[string][]byte) []byte {
 	require.NoError(t, tarWriter.Close())
 
 	return buf.Bytes()
+}
+
+// testClusterWrites returns the requests that change the cluster.
+func testClusterWrites(requests []multipartTestRequest) []string {
+	var writes []string
+	for _, request := range requests {
+		if request.method != http.MethodGet && !strings.Contains(request.query, "dryRun=All") {
+			writes = append(writes, request.method+" "+request.path)
+		}
+	}
+
+	return writes
+}
+
+func testResourceSpecID(res *spec.ResourceSpec, _ int) string {
+	return res.IDHuman()
 }
 
 func verifyChartCopyTestSignature(t *testing.T, chartData, provData []byte, archiveName string) {

@@ -205,6 +205,24 @@ func TestReleaseInstallInstallsChartRenderResult(t *testing.T) {
 	assert.Equal(t, "value-patched", data["key"])
 }
 
+func TestReleaseInstallRejectsChartRenderResultInLintMode(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	chartPath := newChartRenderInstallChart(t, api)
+	ctx := newChartRenderInstallContext(t)
+
+	renderOpts := newChartRenderInstallRenderOptions(t, api, chartPath, "progress-release")
+	renderOpts.LintMode = true
+
+	renderResult, err := ChartRender(ctx, renderOpts)
+	require.NoError(t, err)
+
+	requests := recordMultipartTestRequests(api)
+
+	_, err = ReleaseInstall(ctx, "progress-release", "progress-ns", newChartRenderInstallOptions(t, api, chartPath, renderResult))
+	require.ErrorContains(t, err, "chart render result can't be installed: it must be rendered with Remote and without LintMode")
+	assert.Empty(t, requests())
+}
+
 func TestReleaseInstallRejectsChartRenderResultOfOtherDeployType(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	chartPath := newChartRenderInstallChart(t, api)
@@ -223,6 +241,21 @@ func TestReleaseInstallRejectsChartRenderResultOfOtherDeployType(t *testing.T) {
 
 	_, err = ReleaseInstall(ctx, "progress-release", "progress-ns", newChartRenderInstallOptions(t, api, chartPath, renderResult))
 	require.ErrorContains(t, err, `chart render result deploy type mismatch: expected "Upgrade", got "Install"`)
+}
+
+func TestReleaseInstallRejectsChartRenderResultOfOtherNamespace(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	chartPath := newChartRenderInstallChart(t, api)
+	ctx := newChartRenderInstallContext(t)
+
+	renderResult, err := ChartRender(ctx, newChartRenderInstallRenderOptions(t, api, chartPath, "progress-release"))
+	require.NoError(t, err)
+
+	requests := recordMultipartTestRequests(api)
+
+	_, err = ReleaseInstall(ctx, "progress-release", "other-ns", newChartRenderInstallOptions(t, api, chartPath, renderResult))
+	require.ErrorContains(t, err, `chart render result release mismatch: expected "progress-release" (namespace: "progress-ns"), got "progress-release" (namespace: "other-ns")`)
+	assert.Empty(t, requests())
 }
 
 func TestReleaseInstallRejectsChartRenderResultOfOtherRelease(t *testing.T) {
