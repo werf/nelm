@@ -645,7 +645,7 @@ func TestSavedPatchesPreserveScopeOrderAndDisable(t *testing.T) {
 		t.Run(map[bool]string{false: "enabled", true: "disabled"}[disable], func(t *testing.T) {
 			ctx := context.Background()
 			data := &release.RevisionData{
-				Chart:     &release.ReleaseSummaryChart{Name: "app"},
+				ChartName: "app",
 				Resources: &release.RevisionResources{Patches: []byte("diffPatches:\n- patch: '.data.value += \"R\"'\n")},
 			}
 			stored := release.NewReleaseFromRevision(ctx, release.Metadata{Name: "app", Namespace: "ns", Version: 1}, fixedRevisionLoader{data: data})

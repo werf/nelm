@@ -243,7 +243,7 @@ func TestMultipartHeadRejectsDelayedStatusWrite(t *testing.T) {
 
 			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
 			require.NoError(t, err)
-			assert.Equal(t, helmreleasecommon.StatusFailed.String(), data.Metadata.Status)
+			assert.Equal(t, helmreleasecommon.StatusFailed.String(), data.Status)
 		})
 	}
 }

@@ -297,7 +297,7 @@ func TestMultipartMetadataUpdateFailureLeavesHeadIntact(t *testing.T) {
 
 				switch operation {
 				case "state":
-					assert.Equal(t, helmreleasecommon.StatusFailed.String(), data.Metadata.Status)
+					assert.Equal(t, helmreleasecommon.StatusFailed.String(), data.Status)
 				case "labels":
 					assert.Equal(t, "new", data.Labels["team"])
 				}

@@ -84,13 +84,3 @@ func cachedObjectMatches(observed, expected *storedObject) bool {
 	return expected != nil && observed != nil && expected.UID != "" && expected.ResourceVersion != "" &&
 		observed.Namespace == expected.Namespace && observed.Key == expected.Key && sameHistoryObject(observed, expected)
 }
-
-func copyMultipartChartSummary(summary *ReleaseSummaryChart) *ReleaseSummaryChart {
-	if summary == nil {
-		return nil
-	}
-
-	copied := *summary
-
-	return &copied
-}

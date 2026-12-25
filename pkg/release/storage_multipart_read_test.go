@@ -68,7 +68,7 @@ func TestLoadLatestRevisionReadsOnlySelectedHead(t *testing.T) {
 
 			data, err := s.storage.LoadRevision(ctx, Metadata{Name: source.Name, Namespace: testNamespace}, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
-			assert.Equal(t, 4, data.Metadata.Version)
+			assert.Equal(t, 4, data.Version)
 			require.Len(t, s.client.Actions(), 1)
 			assert.Equal(t, storageKey(source.Name, 4), s.client.Actions()[0].(k8stesting.GetAction).GetName())
 			require.Len(t, s.metadataClient.Actions(), 1)
@@ -126,7 +126,7 @@ func TestLoadLatestRevisionRelistsAfterPruning(t *testing.T) {
 				data, err := s.storage.LoadRevision(ctx, Metadata{Name: name, Namespace: testNamespace}, LoadRevisionOptions{Resources: true})
 				require.NoError(t, err)
 				require.True(t, pruned)
-				assert.Equal(t, tc.want, data.Metadata.Version)
+				assert.Equal(t, tc.want, data.Version)
 				assert.Equal(t, 2, lo.CountBy(s.metadataClient.Actions(), func(action k8stesting.Action) bool {
 					list, ok := action.(k8stesting.ListAction)
 
@@ -304,7 +304,7 @@ func TestMultipartPartDisappearsAfterReadingHead(t *testing.T) {
 				switch head {
 				case "latest pruned":
 					require.NoError(t, err)
-					assert.Equal(t, 1, data.Metadata.Version)
+					assert.Equal(t, 1, data.Version)
 				case "unchanged":
 					require.ErrorIs(t, err, ErrReleaseUndecodable)
 				default:

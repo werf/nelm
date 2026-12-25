@@ -99,6 +99,11 @@ func (b *kubeStorageBackend) headPayload(ctx context.Context, head *storedObject
 }
 
 func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
+	var chartName, chartVersion, appVersion string
+	if state.ChartSummary != nil {
+		chartName, chartVersion, appVersion = state.ChartSummary.Name, state.ChartSummary.Version, state.ChartSummary.AppVersion
+	}
+
 	data := &RevisionData{
 		Metadata: Metadata{
 			Name:        state.Name,
@@ -106,18 +111,17 @@ func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedO
 			Version:     state.Revision,
 			Status:      state.Info.Status.String(),
 			Annotations: maps.Clone(obj.Annotations),
+			Labels:      withoutMultipartMarkers(obj.Labels),
 		},
+		AppVersion:    appVersion,
 		ApplyMethod:   state.ApplyMethod,
+		ChartName:     chartName,
+		ChartVersion:  chartVersion,
 		FirstDeployed: state.Info.FirstDeployed,
 		LastDeployed:  state.Info.LastDeployed,
 		Deleted:       state.Info.Deleted,
 		Description:   state.Info.Description,
-		Chart:         copyMultipartChartSummary(state.ChartSummary),
-		Labels:        maps.Clone(obj.Labels),
 		Loaded:        opts,
-	}
-	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartPlaceholderLabel} {
-		delete(data.Labels, key)
 	}
 
 	if opts.Resources {
@@ -340,7 +344,6 @@ func revisionDataFromRelease(rls *helmrelease.Release) *RevisionData {
 		LastDeployed:  rls.Info.LastDeployed,
 		Deleted:       rls.Info.Deleted,
 		Description:   rls.Info.Description,
-		Labels:        maps.Clone(rls.Labels),
 		Loaded:        LoadRevisionOptions{Archive: true, Resources: true},
 		Resources:     revisionResourcesFromRelease(rls),
 		Config:        rls.Config,
@@ -350,11 +353,7 @@ func revisionDataFromRelease(rls *helmrelease.Release) *RevisionData {
 		data.Archive = rls.Chart
 
 		if rls.Chart.Metadata != nil {
-			data.Chart = &ReleaseSummaryChart{
-				Name:       rls.Chart.Metadata.Name,
-				Version:    rls.Chart.Metadata.Version,
-				AppVersion: rls.Chart.Metadata.AppVersion,
-			}
+			data.ChartName, data.ChartVersion, data.AppVersion = rls.Chart.Metadata.Name, rls.Chart.Metadata.Version, rls.Chart.Metadata.AppVersion
 		}
 	}
 
@@ -412,19 +411,19 @@ func revisionDataRelease(data *RevisionData) *helmrelease.Release {
 	}
 
 	info := &helmrelease.Info{
-		Status:        helmreleasecommon.Status(data.Metadata.Status),
+		Status:        helmreleasecommon.Status(data.Status),
 		FirstDeployed: data.FirstDeployed,
 		LastDeployed:  data.LastDeployed,
 		Deleted:       data.Deleted,
 		Description:   data.Description,
-		Annotations:   maps.Clone(data.Metadata.Annotations),
+		Annotations:   maps.Clone(data.Annotations),
 	}
 
 	rls := &helmrelease.Release{
 		ApplyMethod: data.ApplyMethod,
-		Name:        data.Metadata.Name,
-		Namespace:   data.Metadata.Namespace,
-		Version:     data.Metadata.Version,
+		Name:        data.Name,
+		Namespace:   data.Namespace,
+		Version:     data.Version,
 		Info:        info,
 		Labels:      maps.Clone(data.Labels),
 		Config:      data.Config,
@@ -443,10 +442,11 @@ func revisionDataRelease(data *RevisionData) *helmrelease.Release {
 
 func revisionFromRelease(rls *helmrelease.Release) Metadata {
 	return Metadata{
+		Annotations: maps.Clone(rls.Info.Annotations),
+		Labels:      maps.Clone(rls.Labels),
 		Name:        rls.Name,
 		Namespace:   rls.Namespace,
-		Version:     rls.Version,
 		Status:      rls.Info.Status.String(),
-		Annotations: maps.Clone(rls.Info.Annotations),
+		Version:     rls.Version,
 	}
 }

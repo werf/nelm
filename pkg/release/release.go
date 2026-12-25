@@ -318,9 +318,7 @@ func (r *Release) ChartPatches(ctx context.Context) (spec.Patches, error) {
 			saved = data.Resources.Patches
 		}
 
-		if data.Chart != nil {
-			chartScope = data.Chart.Name
-		}
+		chartScope = data.ChartName
 	}
 
 	if saved == nil {
@@ -463,7 +461,7 @@ func (r *Release) ResourceSpecs(ctx context.Context) ([]*spec.ResourceSpec, erro
 // Status is the status of this value or, until one is known, the stored one.
 func (r *Release) Status() helmreleasecommon.Status {
 	if r.status == "" && r.body.data != nil {
-		return helmreleasecommon.Status(r.body.data.Metadata.Status)
+		return helmreleasecommon.Status(r.body.data.Status)
 	}
 
 	return r.status

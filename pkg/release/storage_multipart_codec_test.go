@@ -314,7 +314,7 @@ func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {
 			}
 
 			if data.Resources.Patches != nil {
-				patches, err := spec.ParseChartPatchesData(ctx, data.Resources.Patches, data.Chart.Name)
+				patches, err := spec.ParseChartPatchesData(ctx, data.Resources.Patches, data.ChartName)
 				require.NoError(t, err)
 
 				actualRules = patches.Diff

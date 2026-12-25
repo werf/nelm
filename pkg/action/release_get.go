@@ -239,10 +239,7 @@ func buildReleaseGetProjectionResult(ctx context.Context, data *release.Revision
 		return nil, fmt.Errorf("build release resource specs: %w", err)
 	}
 
-	chart := &ReleaseGetResultChart{}
-	if data.Chart != nil {
-		chart.Name, chart.Version, chart.AppVersion = data.Chart.Name, data.Chart.Version, data.Chart.AppVersion
-	}
+	chart := &ReleaseGetResultChart{AppVersion: data.AppVersion, Name: data.ChartName, Version: data.ChartVersion}
 
 	var values map[string]any
 	if withValues {
@@ -266,11 +263,11 @@ func buildReleaseGetProjectionResult(ctx context.Context, data *release.Revision
 		Chart:      chart,
 		Notes:      data.Resources.Notes,
 		Release: &ReleaseGetResultRelease{
-			Name:        data.Metadata.Name,
-			Namespace:   data.Metadata.Namespace,
-			Revision:    data.Metadata.Version,
-			Status:      helmreleasestatus.Status(data.Metadata.Status),
-			Annotations: data.Metadata.Annotations,
+			Name:        data.Name,
+			Namespace:   data.Namespace,
+			Revision:    data.Version,
+			Status:      helmreleasestatus.Status(data.Status),
+			Annotations: data.Annotations,
 			Labels:      data.Labels,
 			DeployedAt: &ReleaseGetResultDeployedAt{
 				Human: data.LastDeployed.String(),

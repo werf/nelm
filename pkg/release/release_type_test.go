@@ -275,7 +275,7 @@ func TestRelease_RevisionOfStoredRevision(t *testing.T) {
 	} {
 		t.Run("read revision with "+tc.name+" annotations", func(t *testing.T) {
 			data := testFakeRevisionData("app", 1)
-			data.Metadata.Annotations = tc.annotations
+			data.Annotations = tc.annotations
 			data.Labels = map[string]string{"owner": "head"}
 			loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: data}}
 			rel := NewReleaseFromRevision(ctx, listing, loader)
@@ -292,7 +292,7 @@ func TestRelease_RevisionOfStoredRevision(t *testing.T) {
 			if tc.want != nil {
 				revision.Annotations["owner"] = "changed"
 				assert.Equal(t, "team", ReleaseToMetadata(rel).Annotations["owner"], "the annotations of the read revision are not changed")
-				assert.Equal(t, "team", data.Metadata.Annotations["owner"])
+				assert.Equal(t, "team", data.Annotations["owner"])
 			}
 
 			revision.Labels["owner"] = "changed"
@@ -472,7 +472,7 @@ func TestRelease_StoredLabelsNeedNoHeadRead(t *testing.T) {
 
 func TestRelease_StoredMetadataIsNotShared(t *testing.T) {
 	data := testFakeRevisionData("app", 1)
-	data.Metadata.Annotations = map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "user": "annotation"}
+	data.Annotations = map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "user": "annotation"}
 	data.Config = map[string]any{"nested": map[string]any{"user": "config"}}
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: data}}
 	rel := NewReleaseFromRevision(t.Context(), Metadata{Name: "app", Namespace: testNamespace, Version: 1, Labels: map[string]string{"user": "label"}}, loader)
@@ -482,7 +482,7 @@ func TestRelease_StoredMetadataIsNotShared(t *testing.T) {
 
 	annotations["user"] = "changed"
 
-	assert.NotContains(t, data.Metadata.Annotations, "changed")
+	assert.NotContains(t, data.Annotations, "changed")
 
 	labels, err := rel.Labels(t.Context())
 	require.NoError(t, err)

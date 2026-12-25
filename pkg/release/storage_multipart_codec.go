@@ -52,17 +52,19 @@ type LoadRevisionOptions struct {
 // RevisionData is a read projection of a revision. Loaded tells groups that were not read from
 // empty ones. An ordinary revision is a single object and always comes whole.
 type RevisionData struct {
+	Metadata
+
+	AppVersion    string
 	ApplyMethod   string
 	Archive       *chartv2.Chart
-	Chart         *ReleaseSummaryChart
+	ChartName     string
+	ChartVersion  string
 	Config        map[string]any
 	Deleted       time.Time
 	Description   string
 	FirstDeployed time.Time
-	Labels        map[string]string
 	LastDeployed  time.Time
 	Loaded        LoadRevisionOptions
-	Metadata      Metadata
 	Resources     *RevisionResources
 
 	ordinary *helmrelease.Release
@@ -449,4 +451,15 @@ func validateMultipartUserLabels(labels map[string]string) error {
 	}
 
 	return nil
+}
+
+// withoutMultipartMarkers returns the labels of a storage object without the labels that locate
+// the parts of a multipart revision; they are not labels of the release.
+func withoutMultipartMarkers(labels map[string]string) map[string]string {
+	result := maps.Clone(labels)
+	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartPlaceholderLabel} {
+		delete(result, key)
+	}
+
+	return result
 }

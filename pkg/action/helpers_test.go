@@ -1498,10 +1498,11 @@ func newTestReleaseGetData(t *testing.T, accessor helmrelease.Accessor) *release
 	require.NoError(t, err)
 
 	return &release.RevisionData{
-		Metadata:     release.Metadata{Name: accessor.Name(), Namespace: accessor.Namespace(), Version: accessor.Version(), Status: accessor.Status(), Annotations: accessor.Annotations()},
+		Metadata:     release.Metadata{Name: accessor.Name(), Namespace: accessor.Namespace(), Version: accessor.Version(), Status: accessor.Status(), Annotations: accessor.Annotations(), Labels: rls.Labels},
 		LastDeployed: accessor.DeployedAt(),
-		Chart:        &release.ReleaseSummaryChart{Name: rls.Chart.Name(), Version: rls.Chart.Metadata.Version, AppVersion: rls.Chart.Metadata.AppVersion},
-		Labels:       rls.Labels,
+		AppVersion:   rls.Chart.Metadata.AppVersion,
+		ChartName:    rls.Chart.Name(),
+		ChartVersion: rls.Chart.Metadata.Version,
 		Loaded:       release.LoadRevisionOptions{Resources: true, Archive: true},
 		Resources:    &release.RevisionResources{Manifest: rls.Manifest, Hooks: rls.Hooks, UnstoredManifest: rls.UnstoredManifest, Notes: rls.Info.Notes},
 		Config:       rls.Config,

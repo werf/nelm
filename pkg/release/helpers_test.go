@@ -869,7 +869,7 @@ func writeTestOrdinaryRelease(ctx context.Context, t *testing.T, storage *Releas
 func assertRevisionDataState(t *testing.T, want revisionState, data *RevisionData) {
 	t.Helper()
 
-	assert.Equal(t, want.Status.String(), data.Metadata.Status)
+	assert.Equal(t, want.Status.String(), data.Status)
 	assert.Equal(t, want.FirstDeployed, data.FirstDeployed)
 	assert.Equal(t, want.LastDeployed, data.LastDeployed)
 	assert.Equal(t, want.Deleted, data.Deleted)
