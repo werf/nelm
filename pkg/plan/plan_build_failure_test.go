@@ -153,13 +153,13 @@ func TestBuildFailurePlanAfterPlanWithoutFinalTracking(t *testing.T) {
 }
 
 func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
-	revision := release.Revision{Name: "app", Namespace: "test-ns", Version: 2, Status: helmreleasestatus.StatusDeployed.String()}
+	revision := release.Metadata{Name: "app", Namespace: "test-ns", Version: 2, Status: helmreleasestatus.StatusDeployed.String()}
 	loader := &resourcesOnlyLoader{}
 	stored := release.NewReleaseFromRevision(t.Context(), revision, loader)
 	_, err := stored.ResourceSpecs(context.Background())
 	require.NoError(t, err)
 
-	infos, err := BuildUninstallReleaseInfos(context.Background(), []release.Revision{revision}, stored)
+	infos, err := BuildUninstallReleaseInfos(context.Background(), []release.Metadata{revision}, stored)
 	require.NoError(t, err)
 	uninstall, err := BuildPlan(context.Background(), nil, nil, infos, revision.Namespace, BuildPlanOptions{})
 	require.NoError(t, err)

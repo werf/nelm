@@ -159,7 +159,7 @@ func decodeStoredSummary(obj *storedObject, kubernetes bool) (*ReleaseSummary, b
 			return nil, false, fmt.Errorf("%w: object %q: decode deletion time: %w", ErrReleaseUndecodable, obj.Key, err)
 		}
 
-		revision := Revision{Name: body.Name, Namespace: body.Namespace, Version: body.Version, Status: body.Info.Status}
+		revision := Metadata{Name: body.Name, Namespace: body.Namespace, Version: body.Version, Status: body.Info.Status}
 		if _, err := publishedReleaseFile(obj, revision, files); err != nil {
 			return nil, false, fmt.Errorf("verify multipart head: %w", err)
 		}
@@ -262,24 +262,24 @@ func releaseTime(raw json.RawMessage) (time.Time, error) {
 	return t, nil
 }
 
-func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
+func revisionFromStoredObject(obj *storedObject) (Metadata, bool, error) {
 	name := obj.Labels[storageLabelName]
 	if name == "" {
-		return Revision{}, false, nil
+		return Metadata{}, false, nil
 	}
 
 	suffix, found := strings.CutPrefix(obj.Key, "sh.helm.release.v1."+name+".v")
 	if !found {
-		return Revision{}, false, nil
+		return Metadata{}, false, nil
 	}
 
 	version, err := strconv.Atoi(suffix)
 	if err != nil || version <= 0 || strconv.Itoa(version) != suffix {
-		return Revision{}, false, nil
+		return Metadata{}, false, nil
 	}
 
 	if label := obj.Labels[storageLabelVersion]; label != suffix {
-		return Revision{}, false, fmt.Errorf("release object %q (namespace: %q): inconsistent version label %q", obj.Key, obj.Namespace, label)
+		return Metadata{}, false, fmt.Errorf("release object %q (namespace: %q): inconsistent version label %q", obj.Key, obj.Namespace, label)
 	}
 
 	var annotations map[string]string
@@ -288,16 +288,10 @@ func revisionFromStoredObject(obj *storedObject) (Revision, bool, error) {
 		annotations = maps.Clone(obj.Annotations)
 	}
 
-	// The multipart markers locate the parts of a revision and are not labels of the release.
-	labels := maps.Clone(obj.Labels)
-	for _, key := range []string{multipartRoleLabel, multipartGroupLabel, multipartPlaceholderLabel} {
-		delete(labels, key)
-	}
-
-	return Revision{
+	return Metadata{
 		Annotations: annotations,
 		Deleting:    obj.deleting,
-		Labels:      labels,
+		Labels:      withoutMultipartMarkers(obj.Labels),
 		Name:        name,
 		Namespace:   obj.Namespace,
 		Status:      obj.Labels[storageLabelStatus],

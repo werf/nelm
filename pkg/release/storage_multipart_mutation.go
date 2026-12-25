@@ -279,13 +279,13 @@ func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, h
 
 // updateRevisionHeadState sets deployment times to deployedAt unless it is zero.
 func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *historyEntry, rel *Release, deployedAt time.Time, metadata *historyMetadata) error {
-	if entry.revision.Deleting {
-		return deletingRevisionError(entry.revision)
+	if entry.metadata.Deleting {
+		return deletingRevisionError(entry.metadata)
 	}
 
 	head := entry.helmHead
 	if backend, ok := s.backend.(*kubeStorageBackend); ok && multipartMarked(head) {
-		current, state, err := backend.loadHistoryState(ctx, head, entry.revision, metadata)
+		current, state, err := backend.loadHistoryState(ctx, head, entry.metadata, metadata)
 		if err != nil {
 			return fmt.Errorf("load multipart head: %w", err)
 		}
@@ -298,7 +298,7 @@ func (s *ReleaseStorage) updateRevisionHeadState(ctx context.Context, entry *his
 	}
 
 	// The history lock is held, so the body is read through the snapshot directly.
-	full, err := rel.fullAccessor(ctx, func(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+	full, err := rel.fullAccessor(ctx, func(ctx context.Context, revision Metadata, opts LoadRevisionOptions) (*RevisionData, error) {
 		return s.loadRevision(ctx, revision, metadata, opts)
 	})
 	if err != nil {

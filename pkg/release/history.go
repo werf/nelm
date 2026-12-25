@@ -94,7 +94,7 @@ func (h *History) DeleteRelease(ctx context.Context, name string, revision int) 
 	return nil
 }
 
-func (h *History) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+func (h *History) LoadRevision(ctx context.Context, revision Metadata, opts LoadRevisionOptions) (*RevisionData, error) {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
@@ -110,7 +110,7 @@ func (h *History) LoadRevision(ctx context.Context, revision Revision, opts Load
 	return data, nil
 }
 
-func (h *History) Revisions(ctx context.Context) ([]Revision, error) {
+func (h *History) Revisions(ctx context.Context) ([]Metadata, error) {
 	h.updateLock.Lock()
 	defer h.updateLock.Unlock()
 
@@ -123,20 +123,20 @@ func (h *History) Revisions(ctx context.Context) ([]Revision, error) {
 
 // RollbackRevision selects metadata only; payload availability is checked when loaded.
 // Version zero selects the latest successful revision other than the occupied tail.
-func (h *History) RollbackRevision(ctx context.Context, version int) (Revision, error) {
+func (h *History) RollbackRevision(ctx context.Context, version int) (Metadata, error) {
 	revisions, err := h.Revisions(ctx)
 	if err != nil {
-		return Revision{}, fmt.Errorf("get release revisions: %w", err)
+		return Metadata{}, fmt.Errorf("get release revisions: %w", err)
 	}
 
 	if version != 0 {
-		revision, found := lo.Find(revisions, func(revision Revision) bool { return revision.Version == version })
+		revision, found := lo.Find(revisions, func(revision Metadata) bool { return revision.Version == version })
 		if !found {
-			return Revision{}, fmt.Errorf("%w: revision %d of release %q", ErrReleaseNotFound, version, h.releaseName)
+			return Metadata{}, fmt.Errorf("%w: revision %d of release %q", ErrReleaseNotFound, version, h.releaseName)
 		}
 
 		if revision.Deleting {
-			return Revision{}, deletingRevisionError(revision)
+			return Metadata{}, deletingRevisionError(revision)
 		}
 
 		return revision, nil
@@ -145,14 +145,14 @@ func (h *History) RollbackRevision(ctx context.Context, version int) (Revision, 
 	deployed := DeployedRevisions(revisions)
 
 	if last, found := lo.Last(revisions); found {
-		if previous, _, found := lo.FindLastIndexOf(deployed, func(revision Revision) bool {
+		if previous, _, found := lo.FindLastIndexOf(deployed, func(revision Metadata) bool {
 			return revision.Version != last.Version
 		}); found {
 			return previous, nil
 		}
 	}
 
-	return Revision{}, fmt.Errorf("%w: no previous successfully deployed revision for release %q", ErrReleaseNotFound, h.releaseName)
+	return Metadata{}, fmt.Errorf("%w: no previous successfully deployed revision for release %q", ErrReleaseNotFound, h.releaseName)
 }
 
 func (h *History) UpdateReleaseState(ctx context.Context, rel *Release, opts UpdateReleaseStateOptions) error {
@@ -192,7 +192,7 @@ func (h *History) UpdateReleaseState(ctx context.Context, rel *Release, opts Upd
 		return fmt.Errorf("update state of revision %d: %w", rel.Version(), err)
 	}
 
-	if !entry.visible || entry.revision.Deleting || entry.revision.Status != rel.Status().String() {
+	if !entry.visible || entry.metadata.Deleting || entry.metadata.Status != rel.Status().String() {
 		h.snapshot.stale = true
 
 		return fmt.Errorf("updated revision %d of release %q was not stored as a readable %s revision", rel.Version(), rel.Name(), rel.Status())

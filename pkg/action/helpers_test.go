@@ -95,7 +95,7 @@ var (
 
 type latestReleaseListLoads struct {
 	errs      []error
-	revisions []release.Revision
+	revisions []release.Metadata
 }
 
 type latestReleaseListStorager struct {
@@ -104,18 +104,18 @@ type latestReleaseListStorager struct {
 	err              error
 	historyLimit     int
 	historyName      string
-	historySummaries []release.RevisionSummary
-	latestSummaries  []release.RevisionSummary
+	historySummaries []release.MetadataWithSummary
+	latestSummaries  []release.MetadataWithSummary
 	loadGate         chan struct{}
 	loadStarted      chan struct{}
 	loads            *kdutil.Concurrent[*latestReleaseListLoads]
-	revisions        []release.Revision
+	revisions        []release.Metadata
 	selector         string
 	skipAnnotations  bool
 	summaries        map[string]*release.ReleaseSummary
 }
 
-func (s *latestReleaseListStorager) LatestRevisions(ctx context.Context, opts release.LatestRevisionsOptions) ([]release.Revision, error) {
+func (s *latestReleaseListStorager) LatestRevisions(ctx context.Context, opts release.LatestRevisionsOptions) ([]release.Metadata, error) {
 	s.selector = opts.LabelSelector
 
 	s.skipAnnotations = opts.SkipAnnotations
@@ -133,7 +133,7 @@ func (s *latestReleaseListStorager) LatestRevisions(ctx context.Context, opts re
 	return revisions, nil
 }
 
-func (s *latestReleaseListStorager) ListLatestSummaries(ctx context.Context, opts release.ListLatestSummariesOptions) ([]release.RevisionSummary, error) {
+func (s *latestReleaseListStorager) ListLatestSummaries(ctx context.Context, opts release.ListLatestSummariesOptions) ([]release.MetadataWithSummary, error) {
 	s.selector = opts.LabelSelector
 	if s.err != nil {
 		return nil, s.err
@@ -142,7 +142,7 @@ func (s *latestReleaseListStorager) ListLatestSummaries(ctx context.Context, opt
 	return s.latestSummaries, nil
 }
 
-func (s *latestReleaseListStorager) ListRevisionSummaries(ctx context.Context, name string, opts release.ListRevisionSummariesOptions) ([]release.RevisionSummary, error) {
+func (s *latestReleaseListStorager) ListRevisionSummaries(ctx context.Context, name string, opts release.ListRevisionSummariesOptions) ([]release.MetadataWithSummary, error) {
 	s.historyName, s.historyLimit = name, opts.Limit
 	if s.err != nil {
 		return nil, s.err
@@ -151,7 +151,7 @@ func (s *latestReleaseListStorager) ListRevisionSummaries(ctx context.Context, n
 	return s.historySummaries, nil
 }
 
-func (s *latestReleaseListStorager) LoadRevisionSummary(ctx context.Context, revision release.Revision) (*release.ReleaseSummary, error) {
+func (s *latestReleaseListStorager) LoadRevisionSummary(ctx context.Context, revision release.Metadata) (*release.ReleaseSummary, error) {
 	if s.loadGate != nil {
 		s.loadStarted <- struct{}{}
 
@@ -179,12 +179,12 @@ func (s *latestReleaseListStorager) LoadRevisionSummary(ctx context.Context, rev
 	return s.summaries[revision.Namespace+"/"+revision.Name], nil
 }
 
-func (s *latestReleaseListStorager) loadedRevisions() []release.Revision {
+func (s *latestReleaseListStorager) loadedRevisions() []release.Metadata {
 	if s.loads == nil {
 		return nil
 	}
 
-	var revisions []release.Revision
+	var revisions []release.Metadata
 
 	s.loads.RTransaction(func(loads *latestReleaseListLoads) {
 		revisions = append(revisions, loads.revisions...)
@@ -587,12 +587,12 @@ type fakeRevisionLoader struct {
 	getErr         error
 	gets           []int
 	prunedSet      map[int]bool
-	revisions      []release.Revision
+	revisions      []release.Metadata
 	revisionsErr   error
 	undecodableSet map[int]bool
 }
 
-func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
+func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision release.Metadata, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
 	l.gets = append(l.gets, revision.Version)
 
 	if l.prunedSet[revision.Version] {
@@ -607,10 +607,10 @@ func (l *fakeRevisionLoader) LoadRevision(ctx context.Context, revision release.
 		return nil, l.getErr
 	}
 
-	return &release.RevisionData{Revision: revision, Loaded: opts, Resources: &release.RevisionResources{}}, nil
+	return &release.RevisionData{Metadata: revision, Loaded: opts, Resources: &release.RevisionResources{}}, nil
 }
 
-func (l *fakeRevisionLoader) Revisions(ctx context.Context) ([]release.Revision, error) {
+func (l *fakeRevisionLoader) Revisions(ctx context.Context) ([]release.Metadata, error) {
 	if l.revisionsErr != nil {
 		return nil, l.revisionsErr
 	}
@@ -782,10 +782,14 @@ func newDeleteCandidatesChart(t *testing.T, manifest string) string {
 	return chartPath
 }
 
-func newLatestRevisionSummary(namespace, name string, version int) release.RevisionSummary {
-	return release.RevisionSummary{
-		Revision: release.Revision{Namespace: namespace, Name: name, Version: version, Status: "deployed"},
-		Summary:  newTestReleaseSummary(),
+func newLatestRevisionSummary(namespace, name string, version int) release.MetadataWithSummary {
+	summary := newTestReleaseSummary()
+
+	return release.MetadataWithSummary{
+		Metadata:     release.Metadata{Annotations: summary.Annotations, Namespace: namespace, Name: name, Version: version, Status: "deployed"},
+		AppVersion:   summary.Chart.AppVersion,
+		ChartName:    summary.Chart.Name,
+		ChartVersion: summary.Chart.Version,
 	}
 }
 
@@ -1213,7 +1217,7 @@ func getTestRelease(ctx context.Context, storage release.ReleaseStorager, namesp
 		version = revisions[len(revisions)-1].Version
 	}
 
-	rel := release.NewReleaseFromRevision(ctx, release.Revision{Name: name, Namespace: namespace, Version: version}, storage)
+	rel := release.NewReleaseFromRevision(ctx, release.Metadata{Name: name, Namespace: namespace, Version: version}, storage)
 	if err := rel.LoadFull(ctx); err != nil {
 		return nil, fmt.Errorf("load release: %w", err)
 	}
@@ -1461,7 +1465,7 @@ func newLogCapturingContext(t *testing.T) (context.Context, *bytes.Buffer) {
 	return ctx, &logs
 }
 
-func newMetadataReleaseListStorager(revisions []release.Revision, summaries map[string]*release.ReleaseSummary, loadErrs ...error) *latestReleaseListStorager {
+func newMetadataReleaseListStorager(revisions []release.Metadata, summaries map[string]*release.ReleaseSummary, loadErrs ...error) *latestReleaseListStorager {
 	return &latestReleaseListStorager{
 		loads:     kdutil.NewConcurrent(&latestReleaseListLoads{errs: loadErrs}),
 		revisions: revisions,
@@ -1494,10 +1498,11 @@ func newTestReleaseGetData(t *testing.T, accessor helmrelease.Accessor) *release
 	require.NoError(t, err)
 
 	return &release.RevisionData{
-		Revision:     release.Revision{Name: accessor.Name(), Namespace: accessor.Namespace(), Version: accessor.Version(), Status: accessor.Status(), Annotations: accessor.Annotations()},
+		Metadata:     release.Metadata{Name: accessor.Name(), Namespace: accessor.Namespace(), Version: accessor.Version(), Status: accessor.Status(), Annotations: accessor.Annotations(), Labels: rls.Labels},
 		LastDeployed: accessor.DeployedAt(),
-		Chart:        &release.ReleaseSummaryChart{Name: rls.Chart.Name(), Version: rls.Chart.Metadata.Version, AppVersion: rls.Chart.Metadata.AppVersion},
-		Labels:       rls.Labels,
+		AppVersion:   rls.Chart.Metadata.AppVersion,
+		ChartName:    rls.Chart.Name(),
+		ChartVersion: rls.Chart.Metadata.Version,
 		Loaded:       release.LoadRevisionOptions{Resources: true, Archive: true},
 		Resources:    &release.RevisionResources{Manifest: rls.Manifest, Hooks: rls.Hooks, UnstoredManifest: rls.UnstoredManifest, Notes: rls.Info.Notes},
 		Config:       rls.Config,

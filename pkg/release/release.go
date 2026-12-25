@@ -53,7 +53,7 @@ var (
 
 type ReleaseOutdatedReason string
 
-type loadRevisionFunc func(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
+type loadRevisionFunc func(ctx context.Context, revision Metadata, opts LoadRevisionOptions) (*RevisionData, error)
 
 // The aliases keep the keyed literals of the Helm releases in NewRelease apart from
 // release.Release: wormatter orders the fields of a keyed literal by the bare name of its type
@@ -66,7 +66,7 @@ type helmReleaseV1 = helmrelease.Release
 type helmReleaseV2 = v2release.Release
 
 type RevisionLoader interface {
-	LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
+	LoadRevision(ctx context.Context, revision Metadata, opts LoadRevisionOptions) (*RevisionData, error)
 }
 
 type ReleaseOptions struct {
@@ -219,7 +219,7 @@ func NewRelease(name, namespace string, revision int, deployType common.DeployTy
 // NewReleaseFromRevision returns a stored revision without reading its body. The revision is a
 // concrete row of the history metadata: its number and labels are known at once, and the latest
 // revision is selected by the caller before.
-func NewReleaseFromRevision(ctx context.Context, revision Revision, loader RevisionLoader) *Release {
+func NewReleaseFromRevision(ctx context.Context, revision Metadata, loader RevisionLoader) *Release {
 	if revision.Version <= 0 {
 		panic(fmt.Sprintf("revision of release %q in namespace %q has no version: select a concrete revision", revision.Name, revision.Namespace))
 	}
@@ -227,7 +227,7 @@ func NewReleaseFromRevision(ctx context.Context, revision Revision, loader Revis
 	return &Release{
 		body: &releaseBody{
 			loader:   loader,
-			revision: revision,
+			metadata: revision,
 		},
 		status: helmreleasecommon.Status(revision.Status),
 	}
@@ -237,7 +237,7 @@ func newReleaseFromAccessor(acc helmrel.Accessor) *Release {
 	return &Release{
 		body: &releaseBody{
 			full:     acc,
-			revision: NewRevisionFromAccessor(acc),
+			metadata: NewMetadataFromAccessor(acc),
 		},
 		status: helmreleasecommon.Status(acc.Status()),
 	}
@@ -247,8 +247,8 @@ func newReleaseFromAccessor(acc helmrel.Accessor) *Release {
 // takes them from the history metadata when they are there; a release stored by Helm keeps them
 // only in its body, which is read then.
 func (r *Release) Annotations(ctx context.Context) (map[string]string, error) {
-	if r.body.data == nil && r.body.revision.Annotations != nil {
-		return maps.Clone(r.body.revision.Annotations), nil
+	if r.body.data == nil && r.body.metadata.Annotations != nil {
+		return maps.Clone(r.body.metadata.Annotations), nil
 	}
 
 	acc, err := r.accessor(ctx, LoadRevisionOptions{})
@@ -318,9 +318,7 @@ func (r *Release) ChartPatches(ctx context.Context) (spec.Patches, error) {
 			saved = data.Resources.Patches
 		}
 
-		if data.Chart != nil {
-			chartScope = data.Chart.Name
-		}
+		chartScope = data.ChartName
 	}
 
 	if saved == nil {
@@ -350,7 +348,7 @@ func (r *Release) Config(ctx context.Context) (map[string]any, error) {
 // without reading the storage: the labels of the history snapshot the revision was selected from,
 // or those the release was built with. Labels written after the snapshot are seen by the next one.
 func (r *Release) Labels(_ context.Context) (map[string]string, error) {
-	return maps.Clone(r.body.revision.Labels), nil
+	return maps.Clone(r.body.metadata.Labels), nil
 }
 
 // LoadFull reads the groups of a stored revision that were not read yet, so the whole revision is
@@ -427,11 +425,11 @@ func (r *Release) MarshalJSON() ([]byte, error) {
 }
 
 func (r *Release) Name() string {
-	return r.body.revision.Name
+	return r.body.metadata.Name
 }
 
 func (r *Release) Namespace() string {
-	return r.body.revision.Namespace
+	return r.body.metadata.Namespace
 }
 
 // Notes returns the release notes, reading the resources group of a stored revision if needed.
@@ -460,31 +458,10 @@ func (r *Release) ResourceSpecs(ctx context.Context) ([]*spec.ResourceSpec, erro
 	return specs, nil
 }
 
-// Revision is the storage metadata of the revision with the status of this value, read without the
-// storage. The maps of the result are copies.
-func (r *Release) Revision() Revision {
-	body := r.body
-	revision := body.revision
-
-	if body.loader != nil && body.data != nil {
-		// A release stored by Helm keeps its annotations only in its body.
-		revision.Annotations = nil
-		if annotations := body.data.Revision.Annotations; annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
-			revision.Annotations = annotations
-		}
-	}
-
-	revision.Annotations = maps.Clone(revision.Annotations)
-	revision.Labels = maps.Clone(revision.Labels)
-	revision.Status = r.Status().String()
-
-	return revision
-}
-
 // Status is the status of this value or, until one is known, the stored one.
 func (r *Release) Status() helmreleasecommon.Status {
 	if r.status == "" && r.body.data != nil {
-		return helmreleasecommon.Status(r.body.data.Revision.Status)
+		return helmreleasecommon.Status(r.body.data.Status)
 	}
 
 	return r.status
@@ -535,7 +512,7 @@ func (r *Release) UnmarshalJSON(data []byte) error {
 }
 
 func (r *Release) Version() int {
-	return r.body.revision.Version
+	return r.body.metadata.Version
 }
 
 // WithStatus returns a view of the same revision with its own status. The body and the groups read
@@ -579,12 +556,12 @@ func (r *Release) data(ctx context.Context, opts LoadRevisionOptions, load loadR
 	body := r.body
 
 	if body.data == nil {
-		data, err := load(ctx, body.revision, opts)
+		data, err := load(ctx, body.metadata, opts)
 		if err != nil {
-			return nil, fmt.Errorf("load revision %d of release %q: %w", body.revision.Version, body.revision.Name, err)
+			return nil, fmt.Errorf("load revision %d of release %q: %w", body.metadata.Version, body.metadata.Name, err)
 		}
 
-		want, got := body.revision, data.Revision
+		want, got := body.metadata, data.Metadata
 		if got.Name != want.Name || got.Namespace != want.Namespace || got.Version != want.Version {
 			return nil, fmt.Errorf("%w: loaded revision %d of release %q (namespace: %q) instead of revision %d of release %q (namespace: %q)", ErrReleaseUndecodable, got.Version, got.Name, got.Namespace, want.Version, want.Name, want.Namespace)
 		}
@@ -602,9 +579,9 @@ func (r *Release) data(ctx context.Context, opts LoadRevisionOptions, load loadR
 		return body.data, nil
 	}
 
-	extra, err := load(ctx, body.revision, missing)
+	extra, err := load(ctx, body.metadata, missing)
 	if err != nil {
-		return nil, fmt.Errorf("load missing groups of revision %d of release %q: %w", body.revision.Version, body.revision.Name, err)
+		return nil, fmt.Errorf("load missing groups of revision %d of release %q: %w", body.metadata.Version, body.metadata.Name, err)
 	}
 
 	if missing.Resources {
@@ -646,7 +623,7 @@ func (r *Release) fullAccessor(ctx context.Context, load loadRevisionFunc) (helm
 	return rel, nil
 }
 
-func (r *Release) loadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+func (r *Release) loadRevision(ctx context.Context, revision Metadata, opts LoadRevisionOptions) (*RevisionData, error) {
 	data, err := r.body.loader.LoadRevision(ctx, revision, opts)
 	if err != nil {
 		return nil, fmt.Errorf("read stored revision: %w", err)
@@ -685,7 +662,7 @@ type releaseBody struct {
 	full helmrel.Accessor
 	// loader is nil for a release held in memory as a whole.
 	loader   RevisionLoader
-	revision Revision
+	metadata Metadata
 }
 
 type versionedReleaseEnvelope struct {

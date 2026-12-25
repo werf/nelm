@@ -58,7 +58,7 @@ func TestDeletingRevisionOnlyAffectsSelectedResults(t *testing.T) {
 			sums, err = s.storage.ListRevisionSummaries(ctx, rls.Name, ListRevisionSummariesOptions{Limit: 1})
 			require.NoError(t, err)
 			require.Len(t, sums, 1)
-			assert.Equal(t, 2, sums[0].Revision.Version)
+			assert.Equal(t, 2, sums[0].Version)
 
 			revs, err = s.storage.LatestRevisions(ctx, LatestRevisionsOptions{LabelSelector: "team=blue"})
 			require.NoError(t, err)
@@ -69,7 +69,7 @@ func TestDeletingRevisionOnlyAffectsSelectedResults(t *testing.T) {
 			sums, err = s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{LabelSelector: "team=blue"})
 			require.NoError(t, err)
 			require.Len(t, sums, 1)
-			assert.Equal(t, revs[0], sums[0].Revision)
+			assert.Equal(t, revs[0], sums[0].Metadata)
 			require.ErrorIs(t, sums[0].DecodeErr, ErrRevisionDeleting)
 		})
 	}
@@ -146,13 +146,11 @@ func TestKubeLatestSummariesListBodiesWithoutReadingParts(t *testing.T) {
 			require.Len(t, summaries, 2)
 			require.NoError(t, summaries[0].DecodeErr)
 			require.NoError(t, summaries[1].DecodeErr)
-			assert.Equal(t, "multipart", summaries[0].Revision.Name)
-			require.NotNil(t, summaries[0].Summary)
-			require.NotNil(t, summaries[0].Summary.Chart)
-			assert.Equal(t, "chart", summaries[0].Summary.Chart.Name)
-			assert.Equal(t, "ordinary", summaries[1].Revision.Name)
-			require.NotNil(t, summaries[1].Summary)
-			assert.Equal(t, "ordinary", summaries[1].Summary.Annotations["source"])
+			assert.Equal(t, "multipart", summaries[0].Name)
+			require.NotEmpty(t, summaries[0].ChartName)
+			assert.Equal(t, "chart", summaries[0].ChartName)
+			assert.Equal(t, "ordinary", summaries[1].Name)
+			assert.Equal(t, "ordinary", summaries[1].Annotations["source"])
 
 			assert.Empty(t, s.metadataClient.Actions())
 			require.Len(t, s.client.Actions(), 1)
@@ -195,10 +193,8 @@ func TestKubeLatestSummariesSelectInterleavedOrdinaryRevisions(t *testing.T) {
 			require.Len(t, summaries, 2)
 			require.NoError(t, summaries[0].DecodeErr)
 			require.NoError(t, summaries[1].DecodeErr)
-			require.NotNil(t, summaries[0].Summary)
-			require.NotNil(t, summaries[1].Summary)
-			assert.Equal(t, "app-3", summaries[0].Summary.Annotations["selected"])
-			assert.Equal(t, "other-2", summaries[1].Summary.Annotations["selected"])
+			assert.Equal(t, "app-3", summaries[0].Annotations["selected"])
+			assert.Equal(t, "other-2", summaries[1].Annotations["selected"])
 		})
 	}
 }
@@ -261,16 +257,15 @@ func TestKubeListingsKeepDeletingRevisions(t *testing.T) {
 				assert.Zero(t, countActions(s.client.Actions(), "get"))
 
 				for i, summary := range summaries {
-					assert.Equal(t, revisions[i].Name, summary.Revision.Name)
+					assert.Equal(t, revisions[i].Name, summary.Name)
 
-					if key, deleting := deletingKeys[summary.Revision.Name]; deleting {
-						assert.True(t, summary.Revision.Deleting)
-						assert.Nil(t, summary.Summary)
+					if key, deleting := deletingKeys[summary.Name]; deleting {
+						assert.True(t, summary.Deleting)
+						assert.Empty(t, summary.ChartName)
 						require.ErrorIs(t, summary.DecodeErr, ErrRevisionDeleting)
 						require.ErrorContains(t, summary.DecodeErr, key)
 					} else {
 						require.NoError(t, summary.DecodeErr)
-						assert.NotNil(t, summary.Summary)
 					}
 				}
 			}
@@ -282,7 +277,7 @@ func TestKubeListingsKeepDeletingRevisions(t *testing.T) {
 					require.ErrorContains(t, err, key)
 				}
 
-				_, err := s.storage.LoadRevisionSummary(ctx, Revision{Name: name, Namespace: testNamespace, Version: 1})
+				_, err := s.storage.LoadRevisionSummary(ctx, Metadata{Name: name, Namespace: testNamespace, Version: 1})
 				require.ErrorIs(t, err, ErrRevisionDeleting)
 				require.ErrorContains(t, err, key)
 			}
@@ -358,22 +353,21 @@ func TestLimitedRevisionSummariesDetectChangedBody(t *testing.T) {
 				assert.Zero(t, countActions(s.metadataClient.Actions(), "get"))
 
 				require.Len(t, rows, 2)
-				rows = lo.Filter(rows, func(row RevisionSummary, _ int) bool { return row.Revision.Version == 2 })
+				rows = lo.Filter(rows, func(row MetadataWithSummary, _ int) bool { return row.Version == 2 })
 				require.Len(t, rows, 1)
-				assert.Equal(t, changed.Name, rows[0].Revision.Name)
-				assert.Equal(t, changed.Namespace, rows[0].Revision.Namespace)
-				assert.Equal(t, helmreleasecommon.StatusFailed.String(), rows[0].Revision.Status)
+				assert.Equal(t, changed.Name, rows[0].Name)
+				assert.Equal(t, changed.Namespace, rows[0].Namespace)
+				assert.Equal(t, helmreleasecommon.StatusFailed.String(), rows[0].Status)
 
 				if change == "none" {
 					require.NoError(t, rows[0].DecodeErr)
-					require.NotNil(t, rows[0].Summary)
 
 					return
 				}
 
 				require.ErrorContains(t, rows[0].DecodeErr, "changed since its metadata was read")
 				require.ErrorContains(t, rows[0].DecodeErr, head.Key)
-				assert.Nil(t, rows[0].Summary)
+				assert.Empty(t, rows[0].ChartName)
 			})
 		}
 	}
@@ -428,12 +422,11 @@ func TestLimitedRevisionSummariesDuringPrune(t *testing.T) {
 					assert.Zero(t, countActions(s.metadataClient.Actions(), "get"))
 
 					if limit == 1 {
-						require.Equal(t, []RevisionSummary{}, rows)
+						require.Equal(t, []MetadataWithSummary{}, rows)
 					} else {
 						require.Len(t, rows, 1)
-						require.Equal(t, 1, rows[0].Revision.Version)
+						require.Equal(t, 1, rows[0].Version)
 						require.NoError(t, rows[0].DecodeErr)
-						require.NotNil(t, rows[0].Summary)
 					}
 				}
 			})
@@ -627,7 +620,7 @@ func TestMultipartLatestSummariesSelectAcrossPages(t *testing.T) {
 				}
 
 				require.Len(t, summaries, 1)
-				assert.Equal(t, test.version, summaries[0].Revision.Version)
+				assert.Equal(t, test.version, summaries[0].Version)
 
 				if test.corrupt {
 					require.ErrorIs(t, summaries[0].DecodeErr, ErrReleaseUndecodable)
@@ -636,7 +629,6 @@ func TestMultipartLatestSummariesSelectAcrossPages(t *testing.T) {
 				}
 
 				require.NoError(t, summaries[0].DecodeErr)
-				assert.NotNil(t, summaries[0].Summary)
 			})
 		}
 	}
@@ -731,7 +723,7 @@ func TestMultipartSummaryClassifiesRoleAndGuard(t *testing.T) {
 				partLists := countActions(s.metadataClient.Actions(), "list")
 
 				_, loadErr := getTestRelease(ctx, s.storage, "multipart", 1)
-				_, summaryErr := s.storage.LoadRevisionSummary(ctx, Revision{Name: "multipart", Namespace: testNamespace, Version: 1})
+				_, summaryErr := s.storage.LoadRevisionSummary(ctx, Metadata{Name: "multipart", Namespace: testNamespace, Version: 1})
 
 				if test.err != nil {
 					require.ErrorIs(t, summaries[0].DecodeErr, test.err)
@@ -764,22 +756,22 @@ func TestMultipartSummaryRejectsCopiedStub(t *testing.T) {
 
 	revisions, err := s.storage.Revisions(ctx, rls.Name)
 	require.NoError(t, err)
-	assert.Equal(t, []int{1, 2}, lo.Map(revisions, func(revision Revision, _ int) int { return revision.Version }))
+	assert.Equal(t, []int{1, 2}, lo.Map(revisions, func(revision Metadata, _ int) int { return revision.Version }))
 
 	summaries, err := s.storage.ListRevisionSummaries(ctx, rls.Name, ListRevisionSummariesOptions{})
 	require.NoError(t, err)
 	require.Len(t, summaries, 2)
 	require.NoError(t, summaries[0].DecodeErr)
 	require.ErrorIs(t, summaries[1].DecodeErr, ErrReleaseUndecodable)
-	assert.Nil(t, summaries[1].Summary)
+	assert.Empty(t, summaries[1].ChartName)
 
 	summaries, err = s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
 	require.NoError(t, err)
 	require.Len(t, summaries, 1)
-	assert.Equal(t, 2, summaries[0].Revision.Version)
+	assert.Equal(t, 2, summaries[0].Version)
 	require.ErrorIs(t, summaries[0].DecodeErr, ErrReleaseUndecodable, "the latest row must not fall back to the source revision")
 
-	_, err = s.storage.LoadRevisionSummary(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 2})
+	_, err = s.storage.LoadRevisionSummary(ctx, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 2})
 	require.ErrorIs(t, err, ErrReleaseUndecodable)
 
 	_, err = getTestRelease(ctx, s.storage, rls.Name, 0)
@@ -849,9 +841,8 @@ func TestMultipartSummaryWithoutChartFieldsOrVersionMarker(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, summaries, 1)
 			require.NoError(t, summaries[0].DecodeErr)
-			assert.Nil(t, summaries[0].Revision.Annotations)
-			assert.Nil(t, summaries[0].Summary.Chart)
-			assert.Equal(t, map[string]string{"team": "platform"}, summaries[0].Summary.Annotations)
+			assert.Equal(t, map[string]string{"team": "platform"}, summaries[0].Annotations)
+			assert.Empty(t, summaries[0].ChartName)
 		})
 	}
 }
@@ -875,20 +866,27 @@ func TestSummaryIgnoresInvalidPayloadFieldsButFullReadRejectsThem(t *testing.T) 
 
 				for _, row := range latest {
 					require.NoError(t, row.DecodeErr)
-					require.NotNil(t, row.Summary)
-					history, err := s.storage.ListRevisionSummaries(ctx, row.Revision.Name, ListRevisionSummariesOptions{})
+					history, err := s.storage.ListRevisionSummaries(ctx, row.Name, ListRevisionSummariesOptions{})
 					require.NoError(t, err)
-					require.Equal(t, []RevisionSummary{row}, history)
-					summary, err := s.storage.LoadRevisionSummary(ctx, row.Revision)
+					require.Equal(t, []MetadataWithSummary{row}, history)
+					summary, err := s.storage.LoadRevisionSummary(ctx, row.Metadata)
 					require.NoError(t, err)
-					assert.Equal(t, row.Summary, summary)
 
-					_, err = getTestRelease(ctx, s.storage, row.Revision.Name, 1)
+					if summary.Chart == nil {
+						assert.Empty(t, row.ChartName)
+					} else {
+						assert.Equal(t, &ReleaseSummaryChart{AppVersion: row.AppVersion, Name: row.ChartName, Version: row.ChartVersion}, summary.Chart)
+					}
+
+					assert.True(t, summary.DeployedAt.Equal(row.DeployedAt))
+					assert.Equal(t, summary.Annotations, row.Annotations)
+
+					_, err = getTestRelease(ctx, s.storage, row.Name, 1)
 					require.ErrorIs(t, err, ErrReleaseUndecodable)
 					s.client.ClearActions()
 
-					err = deleteTestRevision(ctx, t, s.storage, row.Revision.Name, 1)
-					if row.Revision.Name == "ordinary" {
+					err = deleteTestRevision(ctx, t, s.storage, row.Name, 1)
+					if row.Name == "ordinary" {
 						require.NoError(t, err, "an ordinary head is deleted without reading its body")
 						continue
 					}
@@ -937,7 +935,7 @@ func TestSummaryIgnoresOrdinaryChartFiles(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, latest, 1)
 				require.NoError(t, latest[0].DecodeErr)
-				assert.Equal(t, &ReleaseSummaryChart{Name: "chart", Version: "1.2.3"}, latest[0].Summary.Chart)
+				assert.Equal(t, ReleaseSummaryChart{Name: "chart", Version: "1.2.3"}, ReleaseSummaryChart{Name: latest[0].ChartName, Version: latest[0].ChartVersion, AppVersion: latest[0].AppVersion})
 
 				history, err := s.storage.ListRevisionSummaries(ctx, "ordinary", ListRevisionSummariesOptions{})
 				require.NoError(t, err)

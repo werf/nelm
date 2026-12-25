@@ -15,7 +15,7 @@ import (
 )
 
 func TestUpdateReleaseConfigRoundTripAndFailurePlan(t *testing.T) {
-	revision := release.Revision{Name: "app", Namespace: "test-namespace", Version: 7}
+	revision := release.Metadata{Name: "app", Namespace: "test-namespace", Version: 7}
 	config := &OperationConfigUpdateRelease{Release: test.NewRelease(t.Context(), t, &helmrelease.Release{
 		Name: revision.Name, Namespace: revision.Namespace, Version: revision.Version,
 		Info: &helmrelease.Info{Status: helmreleasecommon.StatusPendingInstall},

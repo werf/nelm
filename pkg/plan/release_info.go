@@ -34,7 +34,7 @@ type ReleaseType string
 // Data class, which stores all info to make a decision on what to do with the release revision
 // in the plan.
 type ReleaseInfo struct {
-	Revision release.Revision `json:"revision"`
+	Revision release.Metadata `json:"revision"`
 	Release  *release.Release `json:"release"`
 
 	Must                   ReleaseType `json:"must"`
@@ -53,21 +53,21 @@ func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevRe
 			Must:                   ReleaseTypeInstall,
 			MustFailOnFailedDeploy: true,
 			Release:                newRel,
-			Revision:               newRel.Revision(),
+			Revision:               release.ReleaseToMetadata(newRel),
 		})
 	case common.DeployTypeUpgrade:
 		infos = append(infos, &ReleaseInfo{
 			Must:                   ReleaseTypeUpgrade,
 			MustFailOnFailedDeploy: true,
 			Release:                newRel,
-			Revision:               newRel.Revision(),
+			Revision:               release.ReleaseToMetadata(newRel),
 		})
 	case common.DeployTypeRollback:
 		infos = append(infos, &ReleaseInfo{
 			Must:                   ReleaseTypeRollback,
 			MustFailOnFailedDeploy: true,
 			Release:                newRel,
-			Revision:               newRel.Revision(),
+			Revision:               release.ReleaseToMetadata(newRel),
 		})
 	default:
 		panic("unexpected deploy type")
@@ -87,7 +87,7 @@ func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevRe
 		infos = append(infos, &ReleaseInfo{
 			Must:     must,
 			Release:  rel,
-			Revision: rel.Revision(),
+			Revision: release.ReleaseToMetadata(rel),
 		})
 	}
 
@@ -96,7 +96,7 @@ func BuildReleaseInfos(ctx context.Context, deployType common.DeployType, prevRe
 
 // BuildUninstallReleaseInfos requires the release only for the last revision, whose status
 // is updated during uninstall. Older revisions are deleted by name and version.
-func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Revision, lastRel *release.Release) ([]*ReleaseInfo, error) {
+func BuildUninstallReleaseInfos(ctx context.Context, revisions []release.Metadata, lastRel *release.Release) ([]*ReleaseInfo, error) {
 	if len(revisions) == 0 {
 		return nil, nil
 	}

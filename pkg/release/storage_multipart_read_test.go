@@ -43,7 +43,7 @@ func TestArchiveProjectionIncludesDefaults(t *testing.T) {
 				}
 
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-				data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{Archive: true})
+				data, err := s.storage.LoadRevision(ctx, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{Archive: true})
 				require.NoError(t, err)
 				require.NotNil(t, data.Archive)
 				assert.Equal(t, rls.Chart.Values, data.Archive.Values)
@@ -66,9 +66,9 @@ func TestLoadLatestRevisionReadsOnlySelectedHead(t *testing.T) {
 			s.client.ClearActions()
 			s.metadataClient.ClearActions()
 
-			data, err := s.storage.LoadRevision(ctx, Revision{Name: source.Name, Namespace: testNamespace}, LoadRevisionOptions{Resources: true})
+			data, err := s.storage.LoadRevision(ctx, Metadata{Name: source.Name, Namespace: testNamespace}, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
-			assert.Equal(t, 4, data.Revision.Version)
+			assert.Equal(t, 4, data.Version)
 			require.Len(t, s.client.Actions(), 1)
 			assert.Equal(t, storageKey(source.Name, 4), s.client.Actions()[0].(k8stesting.GetAction).GetName())
 			require.Len(t, s.metadataClient.Actions(), 1)
@@ -123,10 +123,10 @@ func TestLoadLatestRevisionRelistsAfterPruning(t *testing.T) {
 					return false, nil, nil
 				})
 
-				data, err := s.storage.LoadRevision(ctx, Revision{Name: name, Namespace: testNamespace}, LoadRevisionOptions{Resources: true})
+				data, err := s.storage.LoadRevision(ctx, Metadata{Name: name, Namespace: testNamespace}, LoadRevisionOptions{Resources: true})
 				require.NoError(t, err)
 				require.True(t, pruned)
-				assert.Equal(t, tc.want, data.Revision.Version)
+				assert.Equal(t, tc.want, data.Version)
 				assert.Equal(t, 2, lo.CountBy(s.metadataClient.Actions(), func(action k8stesting.Action) bool {
 					list, ok := action.(k8stesting.ListAction)
 
@@ -230,14 +230,14 @@ func TestMultipartDeletingReadEntrypoints(t *testing.T) {
 			summaries, err := s.storage.ListRevisionSummaries(ctx, rls.Name, ListRevisionSummariesOptions{})
 			require.NoError(t, err)
 			require.Len(t, summaries, 1)
-			assert.Equal(t, revs[0], summaries[0].Revision)
+			assert.Equal(t, revs[0], summaries[0].Metadata)
 			require.ErrorIs(t, summaries[0].DecodeErr, ErrRevisionDeleting)
 			require.ErrorContains(t, summaries[0].DecodeErr, obj.Key)
 
 			summaries, err = s.storage.ListLatestSummaries(ctx, ListLatestSummariesOptions{})
 			require.NoError(t, err)
 			require.Len(t, summaries, 1)
-			assert.Equal(t, revs[0], summaries[0].Revision)
+			assert.Equal(t, revs[0], summaries[0].Metadata)
 			require.ErrorIs(t, summaries[0].DecodeErr, ErrRevisionDeleting)
 			require.ErrorContains(t, summaries[0].DecodeErr, obj.Key)
 
@@ -304,7 +304,7 @@ func TestMultipartPartDisappearsAfterReadingHead(t *testing.T) {
 				switch head {
 				case "latest pruned":
 					require.NoError(t, err)
-					assert.Equal(t, 1, data.Revision.Version)
+					assert.Equal(t, 1, data.Version)
 				case "unchanged":
 					require.ErrorIs(t, err, ErrReleaseUndecodable)
 				default:
@@ -459,7 +459,7 @@ func TestMultipartRequestedGroupsCheckIntegrityWithoutLoadingOthers(t *testing.T
 				s := newTestMultipartStorage(t, kind)
 				rls := multipartTestRelease(t, 1)
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-				revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
+				revision := Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}
 				head, state, err := s.backend.readMultipartState(ctx, revision)
 				require.NoError(t, err)
 
@@ -509,7 +509,7 @@ func TestMultipartRevisionLabelsMatchOrdinary(t *testing.T) {
 				rls.Labels = map[string]string{"user": "label"}
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
 
-				data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{})
+				data, err := s.storage.LoadRevision(ctx, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{})
 				require.NoError(t, err)
 				assert.Equal(t, rls.Name, data.Labels[storageLabelName])
 				labels[name] = slices.Sorted(maps.Keys(data.Labels))
@@ -544,7 +544,7 @@ func TestMultipartRoundTripAndProjection(t *testing.T) {
 			assert.Equal(t, "annotation", decoded.Info.Annotations["user"])
 			assert.Equal(t, "label", decoded.Labels["user"])
 			s.client.ClearActions()
-			data, err := s.storage.LoadRevision(ctx, Revision{
+			data, err := s.storage.LoadRevision(ctx, Metadata{
 				Name:      rls.Name,
 				Namespace: testNamespace,
 				Version:   1,

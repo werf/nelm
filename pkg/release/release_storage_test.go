@@ -199,11 +199,11 @@ func TestMultipartCreateDoesNotRewriteExistingRevisions(t *testing.T) {
 	s := newTestMultipartStorage(t, kubeStorageKindSecret)
 	rls := multipartTestRelease(t, 1)
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-	before, _, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
+	before, _, err := s.backend.readMultipartState(ctx, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1})
 	require.NoError(t, err)
 
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, newTestReleaseWithStatus(rls.Name, 2, helmreleasecommon.StatusDeployed))))
-	after, _, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1})
+	after, _, err := s.backend.readMultipartState(ctx, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1})
 	require.NoError(t, err)
 	assert.Equal(t, before.Body, after.Body)
 	assert.Equal(t, before.ResourceVersion, after.ResourceVersion)
@@ -284,7 +284,7 @@ func TestMultipartFormatBoundary(t *testing.T) {
 			require.NoError(t, err)
 			require.Greater(t, len(encoded.Body), multipartObjectLimit)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			_, _, err = s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 2})
+			_, _, err = s.backend.readMultipartState(ctx, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 2})
 			require.NoError(t, err)
 			original, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
 			require.NoError(t, err)
@@ -589,7 +589,7 @@ func TestReleaseStorage_LatestRevisionsPaginates(t *testing.T) {
 
 	revisions, err := storage.LatestRevisions(context.Background(), LatestRevisionsOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, []Revision{
+	assert.Equal(t, []Metadata{
 		{Name: "a", Namespace: testNamespace, Status: "deployed", Version: 2},
 		{Name: "b", Namespace: testNamespace, Status: "failed", Version: 1},
 	}, withoutTestLabels(revisions))
@@ -625,8 +625,8 @@ func TestReleaseStorage_LatestRevisionsSameNameInManyNamespaces(t *testing.T) {
 
 		rel, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
 		require.NoError(t, err)
-		assert.Equal(t, revision.Namespace, rel.Revision.Namespace)
-		assert.Equal(t, 3, rel.Revision.Version)
+		assert.Equal(t, revision.Namespace, rel.Metadata.Namespace)
+		assert.Equal(t, 3, rel.Metadata.Version)
 	}
 
 	headReads := 0
@@ -654,7 +654,7 @@ func TestReleaseStorage_LatestRevisionsSkipsObjectsThatAreNotRevisions(t *testin
 
 	revisions, err := s.storage.LatestRevisions(context.Background(), LatestRevisionsOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, []Revision{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "myrel", Namespace: testNamespace, Status: "deployed", Version: 1}}, withoutTestLabels(revisions))
+	assert.Equal(t, []Metadata{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "myrel", Namespace: testNamespace, Status: "deployed", Version: 1}}, withoutTestLabels(revisions))
 }
 
 func TestReleaseStorage_ListRevisionSummariesPaginates(t *testing.T) {
@@ -682,10 +682,9 @@ func TestReleaseStorage_ListRevisionSummariesReportsUndecodableRevision(t *testi
 	require.Len(t, summaries, 2)
 
 	require.NoError(t, summaries[0].DecodeErr)
-	assert.NotNil(t, summaries[0].Summary)
 	require.ErrorIs(t, summaries[1].DecodeErr, ErrReleaseUndecodable)
-	assert.Nil(t, summaries[1].Summary)
-	assert.Equal(t, "deployed", summaries[1].Revision.Status)
+	assert.Empty(t, summaries[1].ChartName)
+	assert.Equal(t, "deployed", summaries[1].Status)
 	assert.Equal(t, 1, countActions(s.client.Actions(), "list"))
 }
 
@@ -724,9 +723,9 @@ func TestReleaseStorage_ListRevisionSummariesWithLimitReadsOnlyNewestBodies(t *t
 	summaries, err := s.storage.ListRevisionSummaries(context.Background(), "myrel", ListRevisionSummariesOptions{Limit: 2})
 	require.NoError(t, err)
 	require.Len(t, summaries, 2)
-	assert.Equal(t, 10, summaries[0].Revision.Version)
+	assert.Equal(t, 10, summaries[0].Version)
 	require.NoError(t, summaries[0].DecodeErr)
-	assert.Equal(t, 11, summaries[1].Revision.Version)
+	assert.Equal(t, 11, summaries[1].Version)
 	require.ErrorIs(t, summaries[1].DecodeErr, ErrReleaseUndecodable)
 	assert.Equal(t, 0, countActions(s.client.Actions(), "get"))
 	require.Equal(t, 1, countActions(s.client.Actions(), "list"))
@@ -836,11 +835,11 @@ func TestReleaseStorage_PruningIgnoresObjectsOutsideTheirStorageKey(t *testing.T
 
 	revisions, err := s.Revisions(ctx, "app")
 	require.NoError(t, err)
-	assert.Equal(t, []int{1, 3}, lo.Map(revisions, func(revision Revision, _ int) int { return revision.Version }))
+	assert.Equal(t, []int{1, 3}, lo.Map(revisions, func(revision Metadata, _ int) int { return revision.Version }))
 
 	latest, err := s.LatestRevisions(ctx, LatestRevisionsOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, []Revision{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "app", Namespace: testNamespace, Status: "pending-upgrade", Version: 3}}, withoutTestLabels(latest))
+	assert.Equal(t, []Metadata{{Annotations: map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, Name: "app", Namespace: testNamespace, Status: "pending-upgrade", Version: 3}}, withoutTestLabels(latest))
 }
 
 func TestReleaseStorage_RevisionsAreSortedAndUnparseableVersionIsAnError(t *testing.T) {

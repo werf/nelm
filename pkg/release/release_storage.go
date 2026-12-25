@@ -40,21 +40,21 @@ var (
 // ReleaseStorager requires callers to serialize mutations of a release.
 // Disabling the action lock requires equivalent external serialization.
 type ReleaseStorager interface {
-	LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error)
+	LoadRevision(ctx context.Context, revision Metadata, opts LoadRevisionOptions) (*RevisionData, error)
 	// UpdateLabels requires the Kubernetes patch verb on the configured Secrets or ConfigMaps.
 	UpdateLabels(ctx context.Context, name string, version int, labels map[string]string) error
 	FinalizeUninstall(ctx context.Context, name string) error
 	// LoadRevisionSummary fails with ErrReleaseUndecodable on an undecodable body.
-	LoadRevisionSummary(ctx context.Context, revision Revision) (*ReleaseSummary, error)
+	LoadRevisionSummary(ctx context.Context, revision Metadata) (*ReleaseSummary, error)
 	// Revisions reads no bodies; sorted by version.
-	Revisions(ctx context.Context, name string) ([]Revision, error)
+	Revisions(ctx context.Context, name string) ([]Metadata, error)
 	// LatestRevisions reads no bodies; sorted by namespace and name.
-	LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Revision, error)
+	LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Metadata, error)
 	// ListLatestSummaries streams bodies and keeps only summaries; sorted by namespace and name.
-	ListLatestSummaries(ctx context.Context, opts ListLatestSummariesOptions) ([]RevisionSummary, error)
+	ListLatestSummaries(ctx context.Context, opts ListLatestSummariesOptions) ([]MetadataWithSummary, error)
 	// ListRevisionSummaries returns summaries sorted by version. A nil slice means no revisions were found.
 	// With a limit, revisions pruned after selection are omitted, so a successful selection can return an empty, non-nil slice.
-	ListRevisionSummaries(ctx context.Context, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error)
+	ListRevisionSummaries(ctx context.Context, name string, opts ListRevisionSummariesOptions) ([]MetadataWithSummary, error)
 }
 
 type storageBackend interface {
@@ -145,13 +145,13 @@ func newReleaseStorage(namespace string, backend storageBackend, historyLimit in
 	}
 }
 
-func (s *ReleaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Revision, error) {
+func (s *ReleaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisionsOptions) ([]Metadata, error) {
 	selector, err := labels.Parse(opts.LabelSelector)
 	if err != nil {
 		return nil, fmt.Errorf("parse release label selector: %w", err)
 	}
 
-	latest := map[string]Revision{}
+	latest := map[string]Metadata{}
 	if err := s.backend.scanLatestCandidates(ctx, s.namespace, selector, false, !opts.SkipAnnotations, func(obj *storedObject) error {
 		revision, ok, err := s.listedRevision(ctx, obj)
 		if err != nil || !ok {
@@ -187,17 +187,17 @@ func (s *ReleaseStorage) LatestRevisions(ctx context.Context, opts LatestRevisio
 	return result, nil
 }
 
-func (s *ReleaseStorage) ListLatestSummaries(ctx context.Context, opts ListLatestSummariesOptions) ([]RevisionSummary, error) {
+func (s *ReleaseStorage) ListLatestSummaries(ctx context.Context, opts ListLatestSummariesOptions) ([]MetadataWithSummary, error) {
 	selector, err := labels.Parse(opts.LabelSelector)
 	if err != nil {
 		return nil, fmt.Errorf("parse release label selector: %w", err)
 	}
 
-	latest := map[string]RevisionSummary{}
+	latest := map[string]MetadataWithSummary{}
 
 	var (
 		candidate         *storedObject
-		candidateRevision Revision
+		candidateRevision Metadata
 	)
 
 	// Only one raw body, the current candidate, is retained at a time.
@@ -224,7 +224,7 @@ func (s *ReleaseStorage) ListLatestSummaries(ctx context.Context, opts ListLates
 		}
 
 		// Revisions of a release may be non-adjacent; an older one never replaces a newer one.
-		if current, found := latest[id]; found && revision.Version <= current.Revision.Version {
+		if current, found := latest[id]; found && revision.Version <= current.Version {
 			return nil
 		}
 
@@ -242,17 +242,17 @@ func (s *ReleaseStorage) ListLatestSummaries(ctx context.Context, opts ListLates
 	result := lo.Values(latest)
 
 	sort.Slice(result, func(i, j int) bool {
-		if result[i].Revision.Namespace != result[j].Revision.Namespace {
-			return result[i].Revision.Namespace < result[j].Revision.Namespace
+		if result[i].Namespace != result[j].Namespace {
+			return result[i].Namespace < result[j].Namespace
 		}
 
-		return result[i].Revision.Name < result[j].Revision.Name
+		return result[i].Name < result[j].Name
 	})
 
 	return result, nil
 }
 
-func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string, opts ListRevisionSummariesOptions) ([]RevisionSummary, error) {
+func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string, opts ListRevisionSummariesOptions) ([]MetadataWithSummary, error) {
 	namespace, err := s.requireNamespace()
 	if err != nil {
 		return nil, err
@@ -263,7 +263,7 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 	}
 
 	var (
-		result        []RevisionSummary
+		result        []MetadataWithSummary
 		versions      []int
 		expectedHeads map[string]revisionHead
 	)
@@ -274,13 +274,13 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 		}
 
 		heads = heads[max(0, len(heads)-opts.Limit):]
-		result = make([]RevisionSummary, 0, len(heads))
+		result = make([]MetadataWithSummary, 0, len(heads))
 
 		expectedHeads = make(map[string]revisionHead)
 
 		for _, head := range heads {
-			if head.revision.Deleting {
-				result = append(result, RevisionSummary{Revision: head.revision, DecodeErr: deletingRevisionError(head.revision)})
+			if head.metadata.Deleting {
+				result = append(result, MetadataWithSummary{Metadata: head.metadata, DecodeErr: deletingRevisionError(head.metadata)})
 				continue
 			}
 
@@ -288,7 +288,7 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 				expectedHeads[head.object.Key] = head
 			}
 
-			versions = append(versions, head.revision.Version)
+			versions = append(versions, head.metadata.Version)
 		}
 
 		if len(versions) == 0 {
@@ -297,11 +297,11 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 	}
 
 	if err := s.backend.listWithBodies(ctx, namespace, name, versions, func(obj *storedObject) error {
-		var revision Revision
+		var revision Metadata
 		if head, ok := expectedHeads[obj.Key]; ok {
-			revision = head.revision
+			revision = head.metadata
 			if err := checkHeadIdentity(head, obj); err != nil {
-				result = append(result, RevisionSummary{Revision: revision, DecodeErr: err})
+				result = append(result, MetadataWithSummary{Metadata: revision, DecodeErr: err})
 
 				return nil
 			}
@@ -328,12 +328,12 @@ func (s *ReleaseStorage) ListRevisionSummaries(ctx context.Context, name string,
 		return nil, fmt.Errorf("list revision summaries for release %q (namespace: %q): %w", name, namespace, err)
 	}
 
-	sort.Slice(result, func(i, j int) bool { return result[i].Revision.Version < result[j].Revision.Version })
+	sort.Slice(result, func(i, j int) bool { return result[i].Version < result[j].Version })
 
 	return result, nil
 }
 
-func (s *ReleaseStorage) LoadRevisionSummary(ctx context.Context, revision Revision) (*ReleaseSummary, error) {
+func (s *ReleaseStorage) LoadRevisionSummary(ctx context.Context, revision Metadata) (*ReleaseSummary, error) {
 	if revision.Namespace == "" {
 		return nil, fmt.Errorf("load revision %d of release %q: namespace is required", revision.Version, revision.Name)
 	}
@@ -356,18 +356,18 @@ func (s *ReleaseStorage) LoadRevisionSummary(ctx context.Context, revision Revis
 		}
 	}
 
-	row := s.revisionSummary(ctx, revision, obj)
+	_, summary, err := s.storedSummary(ctx, revision, obj)
 
-	return row.Summary, row.DecodeErr
+	return summary, err
 }
 
-func (s *ReleaseStorage) Revisions(ctx context.Context, name string) ([]Revision, error) {
+func (s *ReleaseStorage) Revisions(ctx context.Context, name string) ([]Metadata, error) {
 	objects, err := s.revisionSnapshot(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("load revision metadata for release %q: %w", name, err)
 	}
 
-	var revisions []Revision
+	var revisions []Metadata
 	for _, obj := range objects {
 		revision, ok, err := revisionFromHead(obj)
 		if err != nil {
@@ -463,7 +463,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 	}
 
 	revisions := metadata.revisions()
-	if revision, found := lo.Find(revisions, func(revision Revision) bool { return revision.Deleting }); found {
+	if revision, found := lo.Find(revisions, func(revision Metadata) bool { return revision.Deleting }); found {
 		return deletingRevisionError(revision)
 	}
 
@@ -584,7 +584,7 @@ func (s *ReleaseStorage) deleteRevision(ctx context.Context, name string, versio
 	return nil
 }
 
-func (s *ReleaseStorage) listedRevision(ctx context.Context, obj *storedObject) (Revision, bool, error) {
+func (s *ReleaseStorage) listedRevision(ctx context.Context, obj *storedObject) (Metadata, bool, error) {
 	if _, ok := s.backend.(*kubeStorageBackend); ok {
 		return listedHeadRevision(ctx, obj)
 	}
@@ -611,26 +611,26 @@ func (s *ReleaseStorage) readableRevisions(ctx context.Context, namespace, name 
 		}
 
 		if ok {
-			byVersion[revision.Version] = revisionHead{revision: revision, object: obj}
+			byVersion[revision.Version] = revisionHead{metadata: revision, object: obj}
 		}
 	}
 
 	heads := lo.Values(byVersion)
-	sort.Slice(heads, func(i, j int) bool { return heads[i].revision.Version < heads[j].revision.Version })
+	sort.Slice(heads, func(i, j int) bool { return heads[i].metadata.Version < heads[j].metadata.Version })
 
 	return heads, nil
 }
 
-func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Revision, inventory multipartCleanupInventory) error {
+func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int, metadata *historyMetadata, revisions []Metadata, inventory multipartCleanupInventory) error {
 	if len(revisions) <= maximum {
 		return nil
 	}
 
-	lastDeployed, _, lastDeployedFound := lo.FindLastIndexOf(revisions, func(revision Revision) bool {
+	lastDeployed, _, lastDeployedFound := lo.FindLastIndexOf(revisions, func(revision Metadata) bool {
 		return !revision.Deleting && revision.Status == helmreleasecommon.StatusDeployed.String()
 	})
 
-	var toDelete []Revision
+	var toDelete []Metadata
 	for _, revision := range revisions {
 		if len(revisions)-len(toDelete) == maximum {
 			break
@@ -643,7 +643,7 @@ func (s *ReleaseStorage) removeOldestRevisions(ctx context.Context, maximum int,
 		toDelete = append(toDelete, revision)
 	}
 
-	if lastDeployedFound && lo.SomeBy(toDelete, func(r Revision) bool { return r.Status == helmreleasecommon.StatusDeployed.String() }) {
+	if lastDeployedFound && lo.SomeBy(toDelete, func(r Metadata) bool { return r.Status == helmreleasecommon.StatusDeployed.String() }) {
 		if backend, ok := s.backend.(*kubeStorageBackend); ok {
 			head := metadata.head(lastDeployed.Namespace, lastDeployed.Version)
 			if _, _, err := backend.loadHistoryState(ctx, head, lastDeployed, metadata); err != nil {
@@ -698,28 +698,40 @@ func (s *ReleaseStorage) revisionSnapshot(ctx context.Context, name string) ([]*
 	return s.backend.listMetadata(ctx, namespace, name, true)
 }
 
-func (s *ReleaseStorage) revisionSummary(ctx context.Context, revision Revision, obj *storedObject) RevisionSummary {
+func (s *ReleaseStorage) revisionSummary(ctx context.Context, revision Metadata, obj *storedObject) MetadataWithSummary {
+	revision, summary, err := s.storedSummary(ctx, revision, obj)
+	if err != nil {
+		return MetadataWithSummary{Metadata: revision, DecodeErr: err}
+	}
+
+	return metadataWithSummary(revision, summary)
+}
+
+// storedSummary decodes the body summary of a stored object, verifying an ordinary Kubernetes head
+// against the revision. A revision found being deleted fails with ErrRevisionDeleting and is
+// returned marked so.
+func (s *ReleaseStorage) storedSummary(ctx context.Context, revision Metadata, obj *storedObject) (Metadata, *ReleaseSummary, error) {
 	backend, kubernetes := s.backend.(*kubeStorageBackend)
 	if kubernetes && obj.deleting && !revision.Deleting {
 		revision.Deleting, revision.deletingObject = true, obj.Key
 	}
 
 	if kubernetes && revision.Deleting {
-		return RevisionSummary{Revision: revision, DecodeErr: deletingRevisionError(revision)}
+		return revision, nil, deletingRevisionError(revision)
 	}
 
 	summary, multipart, err := decodeStoredSummary(obj, kubernetes)
 	if err != nil {
-		return RevisionSummary{Revision: revision, DecodeErr: err}
+		return revision, nil, err
 	}
 
 	if kubernetes && !multipart {
 		if err := backend.checkOrdinaryHead(ctx, obj, revision); err != nil {
-			return RevisionSummary{Revision: revision, DecodeErr: err}
+			return revision, nil, err
 		}
 	}
 
-	return RevisionSummary{Revision: revision, Summary: summary}
+	return revision, summary, nil
 }
 
 func (s *ReleaseStorage) updateOrdinaryRevisionState(ctx context.Context, head *storedObject, rel helmrel.Accessor, metadata *historyMetadata) error {

@@ -170,7 +170,7 @@ func TestMultipartKubernetesAPI(t *testing.T) {
 						requests.Store(0)
 
 						start = time.Now()
-						revision := Revision{Name: rls.Name, Namespace: namespace.Name, Version: 1}
+						revision := Metadata{Name: rls.Name, Namespace: namespace.Name, Version: 1}
 						projection, err := storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 						require.NoError(t, err)
 						assert.Equal(t, rls.Manifest, projection.Resources.Manifest)
@@ -288,7 +288,7 @@ func TestMultipartKubernetesReadOnly(t *testing.T) {
 			rls := multipartTestRelease(t, 1)
 			rls.Namespace = ns.Name
 			require.NoError(t, createTestRevision(ctx, t, storage, multipartTestAccessor(t, rls)))
-			revision := Revision{Name: rls.Name, Namespace: ns.Name, Version: 1}
+			revision := Metadata{Name: rls.Name, Namespace: ns.Name, Version: 1}
 			head, err := backend.get(ctx, ns.Name, storageKey(rls.Name, 1))
 			require.NoError(t, err)
 			release, err := decodeStoredObject(head)
@@ -313,7 +313,7 @@ func TestMultipartKubernetesReadOnly(t *testing.T) {
 			summaries, err := readerStorage.ListRevisionSummaries(ctx, rls.Name, ListRevisionSummariesOptions{})
 			require.NoError(t, err)
 			require.Len(t, summaries, 1)
-			assert.Equal(t, helmreleasecommon.StatusUninstalling.String(), summaries[0].Revision.Status)
+			assert.Equal(t, helmreleasecommon.StatusUninstalling.String(), summaries[0].Status)
 
 			latest, err := readerStorage.ListLatestSummaries(ctx, ListLatestSummariesOptions{LabelSelector: "status=uninstalling"})
 			require.NoError(t, err)

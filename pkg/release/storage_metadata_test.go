@@ -34,8 +34,8 @@ func TestKubeMetadataConfirmsMultipartHeadOnlyWithReleaseVersion(t *testing.T) {
 				assert.Equal(t, "list", s.metadataClient.Actions()[0].GetVerb())
 
 				require.Len(t, revisions, 2)
-				assert.Equal(t, Revision{Name: "genuine", Namespace: testNamespace, Version: 1, Status: common.StatusDeployed.String()}, withoutTestAnnotations(revisions[0]))
-				assert.Equal(t, Revision{Name: "multipart", Namespace: testNamespace, Version: 2, Status: common.StatusPendingRollback.String()}, withoutTestAnnotations(revisions[1]))
+				assert.Equal(t, Metadata{Name: "genuine", Namespace: testNamespace, Version: 1, Status: common.StatusDeployed.String()}, withoutTestAnnotations(revisions[0]))
+				assert.Equal(t, Metadata{Name: "multipart", Namespace: testNamespace, Version: 2, Status: common.StatusPendingRollback.String()}, withoutTestAnnotations(revisions[1]))
 				assert.Nil(t, revisions[1].Annotations)
 
 				if skip {
@@ -75,7 +75,7 @@ func TestKubeMultipartStateUpdateOfAmbiguousHeadChecksHistory(t *testing.T) {
 
 				s.metadataClient.ClearActions()
 
-				revision := Revision{Name: "multipart", Namespace: testNamespace, Version: 1}
+				revision := Metadata{Name: "multipart", Namespace: testNamespace, Version: 1}
 				err = h.UpdateReleaseState(ctx, NewReleaseFromAccessor(newTestReleaseAccessor(t, revision.Name, revision.Version, common.StatusFailed)), UpdateReleaseStateOptions{})
 
 				assert.Empty(t, s.metadataClient.Actions())
@@ -162,7 +162,7 @@ func TestReleaseStorage_VersionReadsDoNotKeepAnnotations(t *testing.T) {
 	heads, err := storage.readableRevisions(ctx, testNamespace, "app")
 	require.NoError(t, err)
 	require.Len(t, heads, 1)
-	assert.Nil(t, heads[0].revision.Annotations)
+	assert.Nil(t, heads[0].metadata.Annotations)
 
 	revisions, err := storage.Revisions(ctx, "app")
 	require.NoError(t, err)
@@ -175,14 +175,14 @@ func TestReleaseStorage_VersionReadsDoNotKeepAnnotations(t *testing.T) {
 	assert.Equal(t, revisions[0].Annotations, loaded.Annotations())
 }
 
-func withoutTestAnnotations(revision Revision) Revision {
+func withoutTestAnnotations(revision Metadata) Metadata {
 	revision.Annotations, revision.Labels = nil, nil
 
 	return revision
 }
 
-func withoutTestLabels(revisions []Revision) []Revision {
-	return lo.Map(revisions, func(revision Revision, _ int) Revision {
+func withoutTestLabels(revisions []Metadata) []Metadata {
+	return lo.Map(revisions, func(revision Metadata, _ int) Metadata {
 		revision.Labels = nil
 
 		return revision

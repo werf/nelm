@@ -39,11 +39,11 @@ func TestBuildReleaseHistoryOutputTable_RevisionWithoutDetails(t *testing.T) {
 func TestBuildReleaseHistoryResult(t *testing.T) {
 	ctx := logboek.NewContext(context.Background(), logboek.NewLogger(io.Discard, io.Discard))
 	withoutChart := newLatestRevisionSummary("ns", "myrel", 2)
-	withoutChart.Summary.Chart = nil
-	storage := &latestReleaseListStorager{historySummaries: []release.RevisionSummary{
+	withoutChart.ChartName, withoutChart.ChartVersion, withoutChart.AppVersion = "", "", ""
+	storage := &latestReleaseListStorager{historySummaries: []release.MetadataWithSummary{
 		newLatestRevisionSummary("ns", "myrel", 1),
 		withoutChart,
-		{Revision: release.Revision{Namespace: "ns", Name: "myrel", Version: 3, Status: "failed"}, DecodeErr: release.ErrReleaseUndecodable},
+		{Metadata: release.Metadata{Namespace: "ns", Name: "myrel", Version: 3, Status: "failed"}, DecodeErr: release.ErrReleaseUndecodable},
 	}}
 
 	result, err := buildReleaseHistoryResult(ctx, storage, "myrel", "ns", 5)
@@ -71,7 +71,7 @@ func TestBuildReleaseHistoryResultEmptySelection(t *testing.T) {
 	_, err := buildReleaseHistoryResult(t.Context(), storage, "myrel", "ns", 1)
 	require.Equal(t, &ReleaseNotFoundError{ReleaseName: "myrel", ReleaseNamespace: "ns"}, err)
 
-	storage.historySummaries = []release.RevisionSummary{}
+	storage.historySummaries = []release.MetadataWithSummary{}
 	result, err := buildReleaseHistoryResult(t.Context(), storage, "myrel", "ns", 1)
 	require.NoError(t, err)
 	assert.Equal(t, []*ReleaseHistoryResultRelease{}, result.Releases)
@@ -97,7 +97,7 @@ func TestBuildReleaseListResultEmpty(t *testing.T) {
 
 func TestBuildReleaseListResultFromMetadataCachesUndecodable(t *testing.T) {
 	ctx := context.Background()
-	storage := newMetadataReleaseListStorager([]release.Revision{{Namespace: "ns", Name: "a", Version: 1}}, nil, fmt.Errorf("decode: %w", release.ErrReleaseUndecodable))
+	storage := newMetadataReleaseListStorager([]release.Metadata{{Namespace: "ns", Name: "a", Version: 1}}, nil, fmt.Errorf("decode: %w", release.ErrReleaseUndecodable))
 
 	result, err := buildReleaseListResultFromMetadata(ctx, storage, ReleaseListOptions{OutputNoPrint: true})
 	require.NoError(t, err)
@@ -112,7 +112,7 @@ func TestBuildReleaseListResultFromMetadataCachesUndecodable(t *testing.T) {
 
 func TestBuildReleaseListResultFromMetadataLoadsOnce(t *testing.T) {
 	ctx := context.Background()
-	storage := newMetadataReleaseListStorager([]release.Revision{
+	storage := newMetadataReleaseListStorager([]release.Metadata{
 		{Namespace: "ns", Name: "a", Version: 2, Status: "deployed"},
 		{Namespace: "ns", Name: "b", Version: 1, Status: "failed"},
 	}, map[string]*release.ReleaseSummary{"ns/a": newTestReleaseSummary(), "ns/b": newTestReleaseSummary()})
@@ -148,7 +148,7 @@ func TestBuildReleaseListResultFromMetadataLoadsOnce(t *testing.T) {
 	require.NoError(t, err)
 	_, err = rel.DeployedAt(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, []release.Revision{{Namespace: "ns", Name: "a", Version: 2, Status: "deployed"}}, storage.loadedRevisions())
+	assert.Equal(t, []release.Metadata{{Namespace: "ns", Name: "a", Version: 2, Status: "deployed"}}, storage.loadedRevisions())
 
 	annotations, err := rel.Annotations(ctx)
 	require.NoError(t, err)
@@ -163,7 +163,7 @@ func TestBuildReleaseListResultFromMetadataLoadsOnce(t *testing.T) {
 func TestBuildReleaseListResultFromMetadataRetriesTransientErrors(t *testing.T) {
 	ctx := context.Background()
 	transient := errors.New("connection refused")
-	storage := newMetadataReleaseListStorager([]release.Revision{{Namespace: "ns", Name: "a", Version: 1}}, map[string]*release.ReleaseSummary{"ns/a": newTestReleaseSummary()}, transient, release.ErrReleaseNotFound)
+	storage := newMetadataReleaseListStorager([]release.Metadata{{Namespace: "ns", Name: "a", Version: 1}}, map[string]*release.ReleaseSummary{"ns/a": newTestReleaseSummary()}, transient, release.ErrReleaseNotFound)
 
 	result, err := buildReleaseListResultFromMetadata(ctx, storage, ReleaseListOptions{OutputNoPrint: true})
 	require.NoError(t, err)
@@ -191,7 +191,7 @@ func TestBuildReleaseListResultMetadataAnnotationsOnlyForLibrary(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			annotations := map[string]string{"werf.io/release-version": "v1", "team": "platform"}
-			storage := newMetadataReleaseListStorager([]release.Revision{{Name: "app", Namespace: "ns", Version: 1, Status: "deployed", Annotations: annotations}}, nil)
+			storage := newMetadataReleaseListStorager([]release.Metadata{{Name: "app", Namespace: "ns", Version: 1, Status: "deployed", Annotations: annotations}}, nil)
 			result, err := buildReleaseListResultFromMetadata(ctx, storage, ReleaseListOptions{
 				OutputFormat: common.OutputFormatTable, OutputNoPrint: outputNoPrint, LegacyMetadataOnly: true, ReleaseLabelSelector: "packageChecksum",
 			})
@@ -225,7 +225,7 @@ func TestBuildReleaseListResultMetadataAnnotationsOnlyForLibrary(t *testing.T) {
 
 func TestBuildReleaseListResultProjectsStorageSummaries(t *testing.T) {
 	ctx := context.Background()
-	storage := &latestReleaseListStorager{latestSummaries: []release.RevisionSummary{
+	storage := &latestReleaseListStorager{latestSummaries: []release.MetadataWithSummary{
 		newLatestRevisionSummary("a", "other", 1),
 		newLatestRevisionSummary("a", "same", 10),
 		newLatestRevisionSummary("z", "same", 3),
@@ -259,8 +259,8 @@ func TestBuildReleaseListResultProjectsStorageSummaries(t *testing.T) {
 
 func TestBuildReleaseListResultUndecodableLatest(t *testing.T) {
 	ctx := logboek.NewContext(context.Background(), logboek.NewLogger(io.Discard, io.Discard))
-	storage := &latestReleaseListStorager{latestSummaries: []release.RevisionSummary{
-		{Revision: release.Revision{Namespace: "ns", Name: "myrel", Version: 2, Status: "failed"}, DecodeErr: release.ErrReleaseUndecodable},
+	storage := &latestReleaseListStorager{latestSummaries: []release.MetadataWithSummary{
+		{Metadata: release.Metadata{Namespace: "ns", Name: "myrel", Version: 2, Status: "failed"}, DecodeErr: release.ErrReleaseUndecodable},
 	}}
 
 	result, err := buildReleaseListResult(ctx, storage, "")
@@ -371,9 +371,9 @@ func TestReleaseListKeepsHealthyReleaseWithDeletingLatest(t *testing.T) {
 
 func TestReleaseListResultMarshalsEagerDetails(t *testing.T) {
 	entry := newLatestRevisionSummary("ns", "myrel", 1)
-	entry.Summary.DeployedAt = time.Unix(1735689600, 0).UTC()
+	entry.DeployedAt = time.Unix(1735689600, 0).UTC()
 
-	result, err := buildReleaseListResult(context.Background(), &latestReleaseListStorager{latestSummaries: []release.RevisionSummary{entry}}, "")
+	result, err := buildReleaseListResult(context.Background(), &latestReleaseListStorager{latestSummaries: []release.MetadataWithSummary{entry}}, "")
 	require.NoError(t, err)
 
 	data, err := json.Marshal(result)
@@ -388,7 +388,7 @@ func TestReleaseListResultMarshalsEagerDetails(t *testing.T) {
 }
 
 func TestReleaseListResultReleaseCancelledReaderLetsWaiterRead(t *testing.T) {
-	storage := newMetadataReleaseListStorager([]release.Revision{{Namespace: "ns", Name: "a", Version: 1}}, map[string]*release.ReleaseSummary{"ns/a": newTestReleaseSummary()})
+	storage := newMetadataReleaseListStorager([]release.Metadata{{Namespace: "ns", Name: "a", Version: 1}}, map[string]*release.ReleaseSummary{"ns/a": newTestReleaseSummary()})
 	storage.loadGate, storage.loadStarted = make(chan struct{}), make(chan struct{}, 10)
 
 	result, err := buildReleaseListResultFromMetadata(context.Background(), storage, ReleaseListOptions{OutputNoPrint: true})
@@ -423,7 +423,7 @@ func TestReleaseListResultReleaseCancelledReaderLetsWaiterRead(t *testing.T) {
 func TestReleaseListResultReleaseEmptyMetadataAnnotationsReadNoBody(t *testing.T) {
 	ctx := context.Background()
 	annotations := map[string]string{"werf.io/release-version": "v1"}
-	storage := newMetadataReleaseListStorager([]release.Revision{{Namespace: "ns", Name: "a", Version: 1, Annotations: annotations}}, nil)
+	storage := newMetadataReleaseListStorager([]release.Metadata{{Namespace: "ns", Name: "a", Version: 1, Annotations: annotations}}, nil)
 	result, err := buildReleaseListResultFromMetadata(ctx, storage, ReleaseListOptions{OutputNoPrint: true})
 	require.NoError(t, err)
 
@@ -435,7 +435,7 @@ func TestReleaseListResultReleaseEmptyMetadataAnnotationsReadNoBody(t *testing.T
 
 func TestReleaseListResultReleaseMarshalsByValue(t *testing.T) {
 	entry := newLatestRevisionSummary("ns", "myrel", 1)
-	result, err := buildReleaseListResult(context.Background(), &latestReleaseListStorager{latestSummaries: []release.RevisionSummary{entry}}, "")
+	result, err := buildReleaseListResult(context.Background(), &latestReleaseListStorager{latestSummaries: []release.MetadataWithSummary{entry}}, "")
 	require.NoError(t, err)
 
 	byPointer, err := json.Marshal(result.Releases[0])
@@ -454,7 +454,7 @@ func TestReleaseListResultReleaseMarshalsByValue(t *testing.T) {
 func TestReleaseListResultReleaseMetadataAnnotationsReadNoBody(t *testing.T) {
 	ctx := context.Background()
 	annotations := map[string]string{"werf.io/release-version": "v1", "team": "platform"}
-	storage := newMetadataReleaseListStorager([]release.Revision{{Namespace: "ns", Name: "a", Version: 1, Annotations: annotations}}, nil, release.ErrReleaseUndecodable)
+	storage := newMetadataReleaseListStorager([]release.Metadata{{Namespace: "ns", Name: "a", Version: 1, Annotations: annotations}}, nil, release.ErrReleaseUndecodable)
 	result, err := buildReleaseListResultFromMetadata(ctx, storage, ReleaseListOptions{OutputNoPrint: true})
 	require.NoError(t, err)
 
@@ -481,8 +481,8 @@ func TestReleaseListResultReleaseMetadataAnnotationsReadNoBody(t *testing.T) {
 func TestReleaseListResultReleaseMetadataAnnotationsSurviveBrokenBody(t *testing.T) {
 	ctx := logboek.NewContext(context.Background(), logboek.NewLogger(io.Discard, io.Discard))
 	annotations := map[string]string{"werf.io/release-version": "v1", "team": "platform"}
-	summary := release.RevisionSummary{Revision: release.Revision{Namespace: "ns", Name: "a", Version: 1, Annotations: annotations}, DecodeErr: release.ErrReleaseUndecodable}
-	storage := &latestReleaseListStorager{latestSummaries: []release.RevisionSummary{summary}, historySummaries: []release.RevisionSummary{summary}}
+	summary := release.MetadataWithSummary{Metadata: release.Metadata{Namespace: "ns", Name: "a", Version: 1, Annotations: annotations}, DecodeErr: release.ErrReleaseUndecodable}
+	storage := &latestReleaseListStorager{latestSummaries: []release.MetadataWithSummary{summary}, historySummaries: []release.MetadataWithSummary{summary}}
 	result, err := buildReleaseListResult(ctx, storage, "")
 	require.NoError(t, err)
 
@@ -512,7 +512,7 @@ func TestReleaseListResultReleaseNotFromList(t *testing.T) {
 }
 
 func TestReleaseListResultReleaseWaiterHonoursItsContext(t *testing.T) {
-	storage := newMetadataReleaseListStorager([]release.Revision{{Namespace: "ns", Name: "a", Version: 1}}, map[string]*release.ReleaseSummary{"ns/a": newTestReleaseSummary()})
+	storage := newMetadataReleaseListStorager([]release.Metadata{{Namespace: "ns", Name: "a", Version: 1}}, map[string]*release.ReleaseSummary{"ns/a": newTestReleaseSummary()})
 	storage.loadGate, storage.loadStarted = make(chan struct{}), make(chan struct{}, 10)
 
 	result, err := buildReleaseListResultFromMetadata(context.Background(), storage, ReleaseListOptions{OutputNoPrint: true})
@@ -552,9 +552,9 @@ func TestReleaseListResultReleaseWaiterHonoursItsContext(t *testing.T) {
 func TestReleaseListResultReleaseWithoutChart(t *testing.T) {
 	ctx := context.Background()
 	entry := newLatestRevisionSummary("ns", "myrel", 1)
-	entry.Summary.Chart = nil
+	entry.ChartName, entry.ChartVersion, entry.AppVersion = "", "", ""
 
-	result, err := buildReleaseListResult(ctx, &latestReleaseListStorager{latestSummaries: []release.RevisionSummary{entry}}, "")
+	result, err := buildReleaseListResult(ctx, &latestReleaseListStorager{latestSummaries: []release.MetadataWithSummary{entry}}, "")
 	require.NoError(t, err)
 
 	_, err = result.Releases[0].Chart(ctx)
@@ -562,5 +562,5 @@ func TestReleaseListResultReleaseWithoutChart(t *testing.T) {
 
 	annotations, err := result.Releases[0].Annotations(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, entry.Summary.Annotations, annotations)
+	assert.Equal(t, entry.Annotations, annotations)
 }

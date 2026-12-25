@@ -223,7 +223,7 @@ func TestMultipartHeadRejectsDelayedStatusWrite(t *testing.T) {
 			s := newTestMultipartStorage(t, kind)
 			rel := multipartTestRelease(t, 1)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
-			revision := Revision{Name: rel.Name, Namespace: testNamespace, Version: 1}
+			revision := Metadata{Name: rel.Name, Namespace: testNamespace, Version: 1}
 
 			var delayed *storedObject
 			s.client.PrependReactor("update", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -243,7 +243,7 @@ func TestMultipartHeadRejectsDelayedStatusWrite(t *testing.T) {
 
 			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{})
 			require.NoError(t, err)
-			assert.Equal(t, helmreleasecommon.StatusFailed.String(), data.Revision.Status)
+			assert.Equal(t, helmreleasecommon.StatusFailed.String(), data.Status)
 		})
 	}
 }
@@ -557,7 +557,7 @@ func TestMultipartPublicationFailures(t *testing.T) {
 
 				s.client.ReactionChain = s.client.ReactionChain[1:]
 
-				revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
+				revision := Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}
 
 				_, _, stateErr := s.backend.readMultipartState(ctx, revision)
 				if failure == "reservation" {
@@ -711,7 +711,7 @@ func TestMultipartRevisionKeepsPartsAcrossStateUpdates(t *testing.T) {
 
 				state := revisionStateFromInfo(rls.Info)
 				state.Status = helmreleasecommon.StatusSuperseded
-				require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Revision{Name: rls.Name, Namespace: testNamespace, Version: rls.Version}, state))
+				require.NoError(t, updateTestRevisionState(ctx, t, s.storage, Metadata{Name: rls.Name, Namespace: testNamespace, Version: rls.Version}, state))
 				require.NoError(t, s.storage.UpdateLabels(ctx, rls.Name, rls.Version, map[string]string{"owner-marker": "set"}))
 
 				assert.Equal(t, written, multipartTestPartIdentities(ctx, t, s.backend, rls.Name, rls.Version))

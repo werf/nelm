@@ -144,7 +144,7 @@ func TestMultipartEmptyFieldsMatchOrdinaryCodec(t *testing.T) {
 				assert.Equal(t, ordinary.Config, multipart.Config)
 				assert.Equal(t, ordinary.Hooks, multipart.Hooks)
 
-				data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{Resources: true})
+				data, err := s.storage.LoadRevision(ctx, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{Resources: true})
 				require.NoError(t, err)
 				assert.Equal(t, ordinary.Chart.Files[0].Data, data.Resources.Patches)
 			})
@@ -224,7 +224,7 @@ func TestMultipartLargeDescriptionStaysInHead(t *testing.T) {
 			rls := multipartTestRelease(t, 1)
 			rls.Info.Description = strings.Repeat("Upgrade complete. ", multipartObjectLimit/18)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			data, err := s.storage.LoadRevision(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{})
+			data, err := s.storage.LoadRevision(ctx, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}, LoadRevisionOptions{})
 			require.NoError(t, err)
 			assert.Equal(t, rls.Info.Description, data.Description)
 			head, err := s.backend.get(ctx, testNamespace, storageKey(rls.Name, 1))
@@ -299,7 +299,7 @@ func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {
 			ordinary, err := decodeRelease(encoded)
 			require.NoError(t, err)
 			require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-			revision := Revision{Name: rls.Name, Namespace: testNamespace, Version: 1}
+			revision := Metadata{Name: rls.Name, Namespace: testNamespace, Version: 1}
 			data, err := s.storage.LoadRevision(ctx, revision, LoadRevisionOptions{Resources: true})
 			require.NoError(t, err)
 
@@ -314,7 +314,7 @@ func TestMultipartPatchesMatchOrdinaryCodec(t *testing.T) {
 			}
 
 			if data.Resources.Patches != nil {
-				patches, err := spec.ParseChartPatchesData(ctx, data.Resources.Patches, data.Chart.Name)
+				patches, err := spec.ParseChartPatchesData(ctx, data.Resources.Patches, data.ChartName)
 				require.NoError(t, err)
 
 				actualRules = patches.Diff
