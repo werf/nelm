@@ -5,12 +5,34 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/werf/logboek"
+	"github.com/werf/nelm/v2/pkg/common"
 	"github.com/werf/nelm/v2/pkg/log"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
+
+func renderVarsObj(t *testing.T, patches []*spec.CompiledPatch, filePath string) *unstructured.Unstructured {
+	t.Helper()
+
+	out, err := spec.BuildRenderPatchedResourceSpecs(context.Background(), "prod", []*spec.ResourceSpec{
+		spec.NewResourceSpec(varsObj(), "prod", spec.ResourceSpecOptions{FilePath: filePath}),
+	}, patches)
+	require.NoError(t, err)
+
+	return out[0].Unstruct
+}
+
+func renderedSpec(t *testing.T, name, namespace, filePath string, annotations map[string]interface{}) *spec.ResourceSpec {
+	t.Helper()
+
+	res := resourceSpec(t, "apps/v1", "Deployment", name, namespace, filePath, annotations, "")
+	res.Unstruct.Object["spec"] = map[string]interface{}{"replicas": int64(3)}
+
+	return res
+}
 
 func patchDebugContext(t *testing.T, lvl log.Level) (context.Context, *bytes.Buffer) {
 	t.Helper()
@@ -25,7 +47,7 @@ func patchDebugContext(t *testing.T, lvl log.Level) (context.Context, *bytes.Buf
 	return ctx, &output
 }
 
-func renderedSpec(t *testing.T, name, namespace, filePath string, annotations map[string]interface{}) *spec.ResourceSpec {
+func resourceSpec(t *testing.T, apiVersion, kind, name, namespace, filePath string, annotations map[string]interface{}, storeAs common.StoreAs) *spec.ResourceSpec {
 	t.Helper()
 
 	metadata := map[string]interface{}{"name": name}
@@ -38,17 +60,12 @@ func renderedSpec(t *testing.T, name, namespace, filePath string, annotations ma
 	}
 
 	unstruct := &unstructured.Unstructured{Object: map[string]interface{}{
-		"apiVersion": "apps/v1",
-		"kind":       "Deployment",
+		"apiVersion": apiVersion,
+		"kind":       kind,
 		"metadata":   metadata,
-		"spec":       map[string]interface{}{"replicas": int64(3)},
 	}}
 
-	return spec.NewResourceSpec(unstruct, "prod", spec.ResourceSpecOptions{FilePath: filePath})
-}
-
-func varsMeta(filePath string) *spec.ResourceMeta {
-	return metaFor("Deployment", "apps", "v1", "web", "", filePath, nil, nil)
+	return spec.NewResourceSpec(unstruct, "prod", spec.ResourceSpecOptions{FilePath: filePath, StoreAs: storeAs})
 }
 
 func varsObj() *unstructured.Unstructured {

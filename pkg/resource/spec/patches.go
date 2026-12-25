@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/itchyny/gojq"
@@ -24,7 +25,8 @@ const (
 	jqDebugContextVariable = "$__nelm_debug_context"
 	jqDebugFunction        = "_nelm_debug"
 	// patchesFileName is the conventional name of a chart-shipped patches file.
-	patchesFileName = "patches.yaml"
+	patchesFileName   = "patches.yaml"
+	resourcesVariable = "$Resources"
 )
 
 var (
@@ -78,7 +80,8 @@ type Patch struct {
 // RenderContext is what the chart's templates saw, exposed to render patches as
 // the jq variables $Values, $Release, $Chart and $Capabilities. A rule shipped by
 // a subchart gets that subchart's own Values and Chart, matching what its
-// templates saw; Subcharts is keyed by chart path.
+// templates saw; Subcharts is keyed by chart path. $Resources is not part of it:
+// the resources are only known when the rules are applied.
 type RenderContext struct {
 	Capabilities interface{}
 	Chart        interface{}
@@ -126,7 +129,12 @@ type CompiledPatch struct {
 	chartScope string
 	code       *gojq.Code
 	matcher    ResourceMatcher
-	variables  []interface{}
+	// readsResources is set when the program text mentions $Resources: only such a rule is bound the
+	// resources snapshot, so it is the only one worth building it for. In jq a variable name can
+	// only be spelled literally, so a rule that reads $Resources is never missed; one that merely
+	// mentions it in a string or a comment just costs a snapshot nobody reads.
+	readsResources bool
+	variables      []interface{}
 }
 
 // Match reports whether the rule matches the resource. namespace is the
@@ -217,6 +225,19 @@ func (c *CompiledPatch) transform(ctx context.Context, unstruct *unstructured.Un
 	}
 
 	return &unstructured.Unstructured{Object: obj}, nil
+}
+
+// The last variable of a render rule is the $Resources slot, see compilePatches.
+func (c *CompiledPatch) withResources(resources interface{}) *CompiledPatch {
+	if !c.readsResources {
+		return c
+	}
+
+	bound := *c
+	bound.variables = slices.Clone(c.variables)
+	bound.variables[len(bound.variables)-1] = resources
+
+	return &bound
 }
 
 type ApplyPatchesOptions struct {
@@ -322,9 +343,10 @@ func CompilePatches(patches []Patch) ([]*CompiledPatch, error) {
 }
 
 // CompileRenderPatches compiles render patches, additionally exposing the render
-// context as the jq variables $Values, $Release, $Chart and $Capabilities. Diff
-// patches are compiled without them, so a diff patch referencing one fails to
-// compile.
+// context as the jq variables $Values, $Release, $Chart and $Capabilities, and
+// $Resources, which the caller binds to the rendered resources when applying
+// the rules. Diff patches are compiled without them, so a diff patch
+// referencing one fails to compile.
 func CompileRenderPatches(patches []Patch, renderContext RenderContext) ([]*CompiledPatch, error) {
 	return compilePatches(patches, &renderContext)
 }
@@ -359,8 +381,9 @@ func compilePatches(patches []Patch, renderContext *RenderContext) ([]*CompiledP
 	compiled := make([]*CompiledPatch, 0, len(patches))
 	for i, patch := range patches {
 		var (
-			names  []string
-			values []interface{}
+			names          []string
+			values         []interface{}
+			readsResources bool
 		)
 
 		if renderContext != nil {
@@ -368,6 +391,10 @@ func compilePatches(patches []Patch, renderContext *RenderContext) ([]*CompiledP
 			if names, values, err = renderContext.jqVariables(patch.chartScope); err != nil {
 				return nil, fmt.Errorf("compile patch #%d: %w", i+1, err)
 			}
+
+			names = append(names, resourcesVariable)
+			values = append(values, nil) // $Resources is bound when the rule is applied, see withResources
+			readsResources = strings.Contains(patch.Patch, resourcesVariable)
 		}
 
 		c, err := compilePatch(patch, names, values)
@@ -375,6 +402,7 @@ func compilePatches(patches []Patch, renderContext *RenderContext) ([]*CompiledP
 			return nil, fmt.Errorf("compile patch #%d: %w", i+1, err)
 		}
 
+		c.readsResources = readsResources
 		compiled = append(compiled, c)
 	}
 
@@ -414,7 +442,7 @@ func compilePatch(patch Patch, variableNames []string, variableValues []interfac
 	)
 	if err != nil {
 		if len(variableNames) == 0 {
-			if name, found := undefinedRenderContextVariable(err); found {
+			if name, found := undefinedRenderOnlyVariable(err); found {
 				return nil, fmt.Errorf("compile jq program: %s is only available in renderPatches, because diff patches also run on rollback and uninstall, where nothing is rendered: %w", name, err)
 			}
 		}
@@ -423,6 +451,18 @@ func compilePatch(patch Patch, variableNames []string, variableValues []interfac
 	}
 
 	return &CompiledPatch{chartScope: patch.chartScope, code: code, matcher: patch.Match, variables: variableValues}, nil
+}
+
+// undefinedRenderOnlyVariable reports which variable only render patches get a jq program
+// referenced, when that is why compiling it failed. The name is matched whole, so an unrelated
+// $ValuesFoo is not mistaken for $Values.
+func undefinedRenderOnlyVariable(compileErr error) (string, bool) {
+	match := undefinedVariableRegexp.FindStringSubmatch(compileErr.Error())
+	if match == nil || !lo.Contains(renderOnlyVariables(), match[1]) {
+		return "", false
+	}
+
+	return match[1], true
 }
 
 func fromJQOutput(value interface{}) (map[string]interface{}, error) {
@@ -452,20 +492,8 @@ func fromJQOutput(value interface{}) (map[string]interface{}, error) {
 	return normalized, nil
 }
 
-// undefinedRenderContextVariable reports which render context variable a jq
-// program referenced, when that is why compiling it failed. The name is matched
-// whole, so an unrelated $ValuesFoo is not mistaken for $Values.
-func undefinedRenderContextVariable(compileErr error) (string, bool) {
-	match := undefinedVariableRegexp.FindStringSubmatch(compileErr.Error())
-	if match == nil {
-		return "", false
-	}
-
-	if !lo.Contains(renderContextVariableNames(), match[1]) {
-		return "", false
-	}
-
-	return match[1], true
+func renderOnlyVariables() []string {
+	return append(renderContextVariableNames(), resourcesVariable)
 }
 
 func jqDebug(value interface{}, args []interface{}) interface{} {
@@ -530,8 +558,6 @@ func parsePatchesFile(data []byte) (Patches, error) {
 	return Patches{Diff: file.DiffPatches, Render: file.RenderPatches}, nil
 }
 
-// renderContextVariableNames are the jq variables only render patches get, in
-// the order jqVariables returns their values.
 func renderContextVariableNames() []string {
 	return []string{"$Values", "$Release", "$Chart", "$Capabilities"}
 }

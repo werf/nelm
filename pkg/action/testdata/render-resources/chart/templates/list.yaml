@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: List
+items:
+- apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: from-list-cm
+- apiVersion: v1
+  kind: Secret
+  metadata:
+    name: from-list-secret
+  stringData:
+    key: value

@@ -962,6 +962,8 @@ Defines render patches, which modify the rendered resources before deploy, and d
 
 A patch receives the whole resource and must return exactly one object. A render patch can't change `apiVersion`, `kind`, `name` or `namespace` of the resource. Render patches can use `$Values`, `$Release`, `$Chart` and `$Capabilities`: the same data as in the templates of the chart that ships `patches.yaml` (of the top-level chart for `--patches` files). Diff patches can't use these variables.
 
+A render patch can also use `$Resources`: the array of all rendered resources, hooks and standalone CRDs included, in render order, each one in the same form as the patch receives its own resource as input (a resource of the release namespace has no `metadata.namespace`). Render patches apply one after another, each to every resource, so a patch sees the resources as they stand after every patch before it, in `$Resources` as well.
+
 A resource matches if all specified `match` fields match:
 * `/.../` values are regular expressions that must match the whole value (case-sensitive); other values are compared literally, case-insensitively for `kinds`, `groups` and `versions`.
 * `labels` and `annotations` match if the resource has all of them with the same values.
