@@ -25,6 +25,10 @@ type Metadata struct {
 	Version   int               `json:"version"`
 
 	deletingObject string
+	// objectUID identifies the storage object the revision was selected from. It is empty for a
+	// release held in memory and for storage drivers without object identity. It is not serialized,
+	// so a release restored from JSON, as in a plan artifact, has none either.
+	objectUID string
 }
 
 func NewMetadataFromAccessor(rel helmrel.Accessor) Metadata {
@@ -112,6 +116,16 @@ func ReleaseToMetadata(rel *Release) Metadata {
 	metadata.Status = rel.Status().String()
 
 	return metadata
+}
+
+// checkRevisionObject rejects a storage object that replaced the one the revision was selected from:
+// the number of a removed revision can be taken again.
+func checkRevisionObject(revision Metadata, obj *storedObject) error {
+	if revision.objectUID != "" && obj.UID != "" && revision.objectUID != obj.UID {
+		return fmt.Errorf("%w: revision %d of release %q was replaced since it was selected", ErrReleaseNotFound, revision.Version, revision.Name)
+	}
+
+	return nil
 }
 
 func deletingRevisionError(r Metadata) error {

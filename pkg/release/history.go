@@ -177,6 +177,10 @@ func (h *History) UpdateReleaseState(ctx context.Context, rel *Release, opts Upd
 		return ErrReleaseNotFound
 	}
 
+	if err := checkRevisionObject(rel.body.metadata, entry.helmHead); err != nil {
+		return fmt.Errorf("update state of revision %d: %w", rel.Version(), err)
+	}
+
 	if rel.Namespace() != h.storage.namespace {
 		return fmt.Errorf("release namespace %q differs from storage namespace %q", rel.Namespace(), h.storage.namespace)
 	}
