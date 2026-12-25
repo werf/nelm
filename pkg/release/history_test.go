@@ -432,6 +432,61 @@ func TestHistoryReadsMultipartHeadOncePerUpgrade(t *testing.T) {
 	}
 }
 
+func TestHistoryRecordsFailedOrdinaryCreateAfterPruning(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, committed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/committed=%t", kind, committed), func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+
+				const name = "app"
+				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 1, helmreleasecommon.StatusSuperseded)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, name, 2, helmreleasecommon.StatusDeployed)))
+				s.storage.historyLimit = 2
+				history, err := BuildHistory(ctx, name, s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+				require.NoError(t, err)
+
+				reactors := slices.Clone(s.client.ReactionChain)
+				s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if committed {
+						for _, reactor := range reactors {
+							if reactor.Handles(action) {
+								handled, _, err := reactor.React(action)
+								require.NoError(t, err)
+
+								if handled {
+									break
+								}
+							}
+						}
+					}
+
+					return true, nil, apierrors.NewTimeoutError("create response lost", 1)
+				})
+
+				create := func() error {
+					return history.CreateRelease(ctx, NewReleaseFromAccessor(newTestReleaseAccessor(t, name, 3, helmreleasecommon.StatusPendingUpgrade)))
+				}
+				require.ErrorContains(t, create(), "create response lost")
+
+				s.client.ReactionChain = reactors
+
+				_, err = s.backend.getObjectMetadata(ctx, testNamespace, storageKey(name, 1))
+				require.ErrorIs(t, err, ErrReleaseNotFound, "confirmed pruning survives a later error")
+				assert.Equal(t, coldHistoryRevisions(t, s.storage, name), historyRevisions(t, history))
+
+				if committed {
+					require.ErrorIs(t, create(), ErrReleaseExists)
+				} else {
+					require.NoError(t, create())
+				}
+
+				assert.Equal(t, coldHistoryRevisions(t, s.storage, name), historyRevisions(t, history))
+			})
+		}
+	}
+}
+
 func TestHistoryRecordsPartialMultipartCreateAfterPruning(t *testing.T) {
 	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
 		for _, committed := range []bool{false, true} {
@@ -670,6 +725,64 @@ func TestHistoryRelistsAfterLoadRevisionMetadataError(t *testing.T) {
 	assert.Equal(t, 2, backend.lists, "metadata that failed to record is reread")
 	require.Len(t, revisions, 1)
 	assert.Equal(t, helmreleasecommon.StatusFailed.String(), revisions[0].Status)
+}
+
+func TestHistoryReplacedRevisionIsNotFound(t *testing.T) {
+	for _, kind := range []kubeStorageKind{kubeStorageKindSecret, kubeStorageKindConfigMap} {
+		for _, multipart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/multipart=%t", kind, multipart), func(t *testing.T) {
+				ctx := t.Context()
+				s := newTestMultipartStorage(t, kind)
+				revision := func(version int, status helmreleasecommon.Status, payload string) helmrel.Accessor {
+					rls := newTestReleaseWithStatus("multipart", version, status)
+					rls.Config = map[string]any{}
+
+					if multipart {
+						rls = multipartTestRelease(t, version)
+						rls.Info.Status = status
+					}
+
+					rls.Config["payload"] = payload
+
+					return multipartTestAccessor(t, rls)
+				}
+
+				require.NoError(t, createTestRevision(ctx, t, s.storage, newTestReleaseAccessor(t, "multipart", 1, helmreleasecommon.StatusDeployed)))
+				require.NoError(t, createTestRevision(ctx, t, s.storage, revision(2, helmreleasecommon.StatusFailed, "old")))
+				s.storage.historyLimit = 2
+				history, err := BuildHistory(ctx, "multipart", s.storage, BuildHistoryOptions{SkipHandleFailedHelmOperations: true})
+				require.NoError(t, err)
+
+				selected := historyRevisions(t, history)[1]
+				unread := NewReleaseFromRevision(ctx, selected, history)
+				loaded := NewReleaseFromRevision(ctx, selected, history)
+				require.NoError(t, loaded.LoadFull(ctx))
+
+				if multipart {
+					require.NoError(t, unread.LoadHead(ctx))
+				}
+
+				s.client.PrependReactor("create", s.backend.gvr().Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, apierrors.NewTimeoutError("create response lost", 1)
+				})
+				require.Error(t, history.CreateRelease(ctx, NewReleaseFromAccessor(newTestReleaseAccessor(t, "multipart", 3, helmreleasecommon.StatusPendingUpgrade))))
+
+				s.client.ReactionChain = s.client.ReactionChain[1:]
+
+				require.NoError(t, history.CreateRelease(ctx, NewReleaseFromAccessor(revision(2, helmreleasecommon.StatusPendingRollback, "new"))))
+
+				_, err = unread.Config(ctx)
+				require.ErrorIs(t, err, ErrReleaseNotFound)
+				err = history.UpdateReleaseState(ctx, loaded.WithStatus(ctx, helmreleasecommon.StatusSuperseded), UpdateReleaseStateOptions{})
+				require.ErrorIs(t, err, ErrReleaseNotFound)
+
+				replacement, err := historyTestRelease(ctx, history, 2)
+				require.NoError(t, err)
+				assert.Equal(t, "new", replacement.Config()["payload"])
+				assert.Equal(t, helmreleasecommon.StatusPendingRollback.String(), replacement.Status())
+			})
+		}
+	}
 }
 
 func TestHistoryReusesLinkedMultipartHead(t *testing.T) {

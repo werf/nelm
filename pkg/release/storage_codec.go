@@ -296,6 +296,7 @@ func revisionFromStoredObject(obj *storedObject) (Metadata, bool, error) {
 		Namespace:   obj.Namespace,
 		Status:      obj.Labels[storageLabelStatus],
 		Version:     version,
+		objectUID:   obj.UID,
 	}, true, nil
 }
 

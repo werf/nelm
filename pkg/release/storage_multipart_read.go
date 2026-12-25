@@ -267,6 +267,10 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Metadata, sn
 	}
 
 	if entry := snapshot.entry(revision.Version); kubernetes && entry != nil && entry.visible && entry.multipartState != nil {
+		if err := checkRevisionObject(revision, entry.helmHead); err != nil {
+			return nil, fmt.Errorf("read cached head of revision %d: %w", revision.Version, err)
+		}
+
 		return backend.loadMultipartData(ctx, entry.helmHead, entry.multipartState, opts)
 	}
 
@@ -275,6 +279,10 @@ func (s *ReleaseStorage) readRevision(ctx context.Context, revision Metadata, sn
 	head, err := s.backend.get(ctx, revision.Namespace, key)
 	if err != nil {
 		return nil, fmt.Errorf("get release object %q (namespace: %q): %w", key, revision.Namespace, err)
+	}
+
+	if err := checkRevisionObject(revision, head); err != nil {
+		return nil, fmt.Errorf("read head of revision %d: %w", revision.Version, err)
 	}
 
 	if multipartPlaceholderAttempt(head) != "" {
