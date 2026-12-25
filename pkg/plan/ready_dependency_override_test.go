@@ -246,6 +246,7 @@ func TestReadyDependencyForcesTrackingOnUnchangedTargetAfterFailedRelease(t *tes
 
 	infos, err := plan.BuildResourceInfos(
 		context.Background(),
+		common.DeployTypeUpgrade,
 		plan.TestResources(t, common.DeployTypeUpgrade, readyDepReleaseName, readyDepReleaseNamespace, []*resource.InstallableResource{target, dependent}, nil),
 		true,
 		cf,
@@ -338,7 +339,7 @@ func TestReadyDependencyReleaseNamespaceSelectorProducesEdge(t *testing.T) {
 	require.NoError(t, err)
 
 	resources := plan.TestResources(t, common.DeployTypeInitial, readyDepReleaseName, readyDepReleaseNamespace, []*resource.InstallableResource{target, dependent}, nil)
-	infos, err := plan.BuildResourceInfos(context.Background(), resources, false, cf, plan.BuildResourceInfosOptions{NetworkParallelism: 10})
+	infos, err := plan.BuildResourceInfos(context.Background(), common.DeployTypeInitial, resources, false, cf, plan.BuildResourceInfosOptions{NetworkParallelism: 10})
 	require.NoError(t, err)
 
 	p, err := plan.BuildPlan(context.Background(), infos, plan.BuildPlanOptions{NoFinalTracking: true})
@@ -383,7 +384,7 @@ func buildReadyDepInfos(t *testing.T, target, dependent *resource.InstallableRes
 	}
 
 	resources := plan.TestResources(t, common.DeployTypeInitial, readyDepReleaseName, readyDepReleaseNamespace, []*resource.InstallableResource{target, dependent}, nil)
-	infos, err := plan.BuildResourceInfos(context.Background(), resources, false, cf, plan.BuildResourceInfosOptions{NetworkParallelism: 10})
+	infos, err := plan.BuildResourceInfos(context.Background(), common.DeployTypeInitial, resources, false, cf, plan.BuildResourceInfosOptions{NetworkParallelism: 10})
 	require.NoError(t, err)
 
 	return infos

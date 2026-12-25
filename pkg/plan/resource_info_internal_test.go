@@ -56,7 +56,7 @@ func TestBuildResourceInfosFailedInputProgress(t *testing.T) {
 			}
 
 			calls := make(chan context.Context, 1)
-			infos, err := BuildResourceInfos(context.Background(), testResources(t, common.DeployTypeInitial, "release", "default", instResources, delResources), false, cf, BuildResourceInfosOptions{
+			infos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", instResources, delResources), false, cf, BuildResourceInfosOptions{
 				OnResourceAnalyzed: func(ctx context.Context) { calls <- ctx },
 			})
 			require.ErrorIs(t, err, getErr)
@@ -86,7 +86,7 @@ func TestBuildResourceInfosMultiStageProgress(t *testing.T) {
 			}
 
 			calls := make(chan context.Context, 2)
-			infos, err := BuildResourceInfos(context.Background(), testResources(t, common.DeployTypeInitial, "release", "default", []*resource.InstallableResource{res}, nil), false, cf, BuildResourceInfosOptions{
+			infos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", []*resource.InstallableResource{res}, nil), false, cf, BuildResourceInfosOptions{
 				OnResourceAnalyzed: func(ctx context.Context) { calls <- ctx },
 			})
 			require.NoError(t, err)
@@ -108,7 +108,7 @@ func TestBuildResourceInfosNoInputsProgress(t *testing.T) {
 	require.NoError(t, err)
 
 	calls := make(chan context.Context, 1)
-	infos, err := BuildResourceInfos(context.Background(), testResources(t, common.DeployTypeInitial, "release", "default", nil, nil), false, cf, BuildResourceInfosOptions{
+	infos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", nil, nil), false, cf, BuildResourceInfosOptions{
 		OnResourceAnalyzed: func(ctx context.Context) { calls <- ctx },
 	})
 	require.NoError(t, err)
@@ -144,7 +144,7 @@ func TestBuildResourceInfosSkippedInputsProgress(t *testing.T) {
 
 			key := contextKey{}
 			ctx := context.WithValue(context.Background(), key, "progress")
-			infos, err := BuildResourceInfos(ctx, testResources(t, common.DeployTypeInitial, "release", "default", instResources, delResources), false, cf, opts)
+			infos, err := BuildResourceInfos(ctx, common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", instResources, delResources), false, cf, opts)
 			require.NoError(t, err)
 			assert.Empty(t, infos.Installable)
 			require.Len(t, infos.Deletable, 1)

@@ -53,14 +53,14 @@ func TestResourceInfosCarryAnalysisResults(t *testing.T) {
 	require.NoError(t, err)
 
 	resources, err := resource.BuildResources(context.Background(),
-		testResources(t, common.DeployTypeInitial, "release", "default", nil, nil).Release,
+		common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", nil, nil).Release,
 		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "old", "default", nil)},
 		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "cm", "default", nil)},
 		nil, resource.BuildResourcesOptions{},
 	)
 	require.NoError(t, err)
 
-	infos, err := BuildResourceInfos(context.Background(), resources, false, cf, BuildResourceInfosOptions{})
+	infos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, resources, false, cf, BuildResourceInfosOptions{})
 	require.NoError(t, err)
 
 	assert.Same(t, resources.Release, infos.Release)
@@ -116,7 +116,7 @@ func TestBuildResourceInfosCleansRuntimeMetadataFromCarrier(t *testing.T) {
 	runtimeAnnotations := map[string]string{"runtime.example.com/key": "value"}
 
 	resources, err := resource.BuildResources(context.Background(),
-		testResources(t, common.DeployTypeUpgrade, "release", "default", nil, nil).Release,
+		common.DeployTypeUpgrade, testResources(t, common.DeployTypeUpgrade, "release", "default", nil, nil).Release,
 		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "cm", "default", runtimeAnnotations)},
 		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "cm", "default", nil)},
 		nil, resource.BuildResourcesOptions{RuntimeAnnotations: runtimeAnnotations},
@@ -129,7 +129,7 @@ func TestBuildResourceInfosCleansRuntimeMetadataFromCarrier(t *testing.T) {
 	_, err = cf.KubeClient().Create(context.Background(), carrierConfigMapSpec(t, "cm", "default", runtimeAnnotations), kube.KubeClientCreateOptions{DefaultNamespace: "default"})
 	require.NoError(t, err)
 
-	infos, err := BuildResourceInfos(context.Background(), resources, false, cf, BuildResourceInfosOptions{})
+	infos, err := BuildResourceInfos(context.Background(), common.DeployTypeUpgrade, resources, false, cf, BuildResourceInfosOptions{})
 	require.NoError(t, err)
 	require.Len(t, infos.Installable, 1)
 	assert.Equal(t, ResourceInstallTypeNone, infos.Installable[0].MustInstall, "runtime metadata of the carrier must be excluded from the diff")
@@ -141,7 +141,7 @@ func TestResourceInfosReleaseDrivesDeployTypeAndNamespace(t *testing.T) {
 
 	uninstalling := newTestReleaseForPlan(t.Context(), t, "release", "ns-a", 2, helmreleasecommon.StatusUninstalling)
 
-	infos, err := BuildResourceInfos(context.Background(), &resource.Resources{Release: uninstalling}, false, cf, BuildResourceInfosOptions{})
+	infos, err := BuildResourceInfos(context.Background(), common.DeployTypeUninstall, &resource.Resources{Release: uninstalling}, false, cf, BuildResourceInfosOptions{})
 	require.NoError(t, err)
 	assert.Same(t, uninstalling, infos.Release)
 

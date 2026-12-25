@@ -253,11 +253,10 @@ type Resources struct {
 	RuntimeLabels      map[string]string
 }
 
-// Build Resources of a release transition from ResourceSpecs. The deploy type and namespace come
-// from rel. Resulting Resources can be used to construct Installable/DeletableResourceInfos later.
-// Must never contact the cluster, because this is called even when no cluster access allowed.
-func BuildResources(ctx context.Context, rel *release.Release, prevRelResSpecs, newRelResSpecs []*spec.ResourceSpec, patchers []spec.ResourcePatcher, opts BuildResourcesOptions) (*Resources, error) {
-	deployType := rel.DeployType()
+// Build Resources of a release transition from ResourceSpecs. The namespace comes from rel.
+// Resulting Resources can be used to construct Installable/DeletableResourceInfos later. Must never
+// contact the cluster, because this is called even when no cluster access allowed.
+func BuildResources(ctx context.Context, deployType common.DeployType, rel *release.Release, prevRelResSpecs, newRelResSpecs []*spec.ResourceSpec, patchers []spec.ResourcePatcher, opts BuildResourcesOptions) (*Resources, error) {
 	releaseNamespace := rel.Namespace()
 
 	delCandidateResSpecs := append(slices.Clone(prevRelResSpecs), opts.DeleteOnlyResSpecs...)

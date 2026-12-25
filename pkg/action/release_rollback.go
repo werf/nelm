@@ -316,7 +316,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Build resources")
 
-	resources, err := resource.BuildResources(ctx, newRelease, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
+	resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 		spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
 		spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
 	}, resource.BuildResourcesOptions{
@@ -353,7 +353,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("resolve patches: %w", err)
 	}
 
-	resInfos, err := plan.BuildResourceInfos(ctx, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
+	resInfos, err := plan.BuildResourceInfos(ctx, deployType, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
 		DiffPatches:                        patches.Diff,
 		NetworkParallelism:                 opts.NetworkParallelism,
 		NoRemoveManualChanges:              opts.NoRemoveManualChanges,

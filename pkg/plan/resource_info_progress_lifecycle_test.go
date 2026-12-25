@@ -48,7 +48,7 @@ func TestBuildResourceInfosDeletionErrorLifecycle(t *testing.T) {
 	result := make(chan error, 1)
 	go func() {
 		_, err := BuildResourceInfos(context.Background(),
-			testResources(t, common.DeployTypeUpgrade, "release", "default",
+			common.DeployTypeUpgrade, testResources(t, common.DeployTypeUpgrade, "release", "default",
 				[]*resource.InstallableResource{lifecycleInstallable("install", common.StageInstall)},
 				[]*resource.DeletableResource{{ResourceMeta: makeResourceMeta("delete", "default", gvkConfigMap)}}),
 			false, &analysisLifecycleClientFactory{ClientFactorier: cf, client: client}, BuildResourceInfosOptions{
@@ -157,7 +157,7 @@ func TestBuildResourceInfosInstallErrorLifecycle(t *testing.T) {
 			result := make(chan error, 1)
 			go func() {
 				_, err := BuildResourceInfos(ctx,
-					testResources(t, common.DeployTypeUpgrade, "release", "default",
+					common.DeployTypeUpgrade, testResources(t, common.DeployTypeUpgrade, "release", "default",
 						[]*resource.InstallableResource{lifecycleInstallable("install", common.StageInstall)},
 						[]*resource.DeletableResource{{ResourceMeta: makeResourceMeta("delete", "default", gvkConfigMap)}}),
 					false, factory, BuildResourceInfosOptions{
@@ -314,7 +314,7 @@ func TestBuildResourceInfosSuccessfulMixedLifecycle(t *testing.T) {
 			var infos *ResourceInfos
 
 			go func() {
-				infos, err = BuildResourceInfos(ctx, testResources(t, common.DeployTypeUpgrade, "release", "default", instResources, delResources), false, cf, opts)
+				infos, err = BuildResourceInfos(ctx, common.DeployTypeUpgrade, testResources(t, common.DeployTypeUpgrade, "release", "default", instResources, delResources), false, cf, opts)
 
 				close(finished)
 			}()

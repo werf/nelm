@@ -306,7 +306,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		log.Default.Debug(ctx, "Build resources")
 
-		resources, err := resource.BuildResources(ctx, lastRelease.WithStatus(ctx, helmreleasestatus.StatusUninstalling), prevRelResSpecs, nil, patchers, resource.BuildResourcesOptions{
+		resources, err := resource.BuildResources(ctx, common.DeployTypeUninstall, lastRelease, prevRelResSpecs, nil, patchers, resource.BuildResourcesOptions{
 			DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
 			DeleteOnlyResSpecs:       lastDeployedOnlyResSpecs,
 			NoPodLogs:                opts.NoPodLogs,
@@ -330,7 +330,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			onResourceAnalyzed = phaseReporter.ReportAnalyzedResource
 		}
 
-		resInfos, err := plan.BuildResourceInfos(ctx, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
+		resInfos, err := plan.BuildResourceInfos(ctx, common.DeployTypeUninstall, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
 			OnResourceAnalyzed:                 onResourceAnalyzed,
 			DiffPatches:                        patches.Diff,
 			NetworkParallelism:                 opts.NetworkParallelism,

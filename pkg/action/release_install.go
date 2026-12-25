@@ -643,7 +643,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		log.Default.Debug(ctx, "Build resources")
 
-		resources, err := resource.BuildResources(ctx, newRelease, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
+		resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 			spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
 			spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
 		}, resource.BuildResourcesOptions{
@@ -683,7 +683,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 			onResourceAnalyzed = phaseReporter.ReportAnalyzedResource
 		}
 
-		resInfos, err = plan.BuildResourceInfos(ctx, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
+		resInfos, err = plan.BuildResourceInfos(ctx, deployType, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
 			OnResourceAnalyzed:                 onResourceAnalyzed,
 			DiffPatches:                        diffPatches,
 			NetworkParallelism:                 opts.NetworkParallelism,
@@ -1206,7 +1206,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 
 	log.Default.Debug(ctx, "Build resources")
 
-	resources, err := resource.BuildResources(ctx, newRelease, failedRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
+	resources, err := resource.BuildResources(ctx, common.DeployTypeRollback, newRelease, failedRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 		spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
 		spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
 	}, resource.BuildResourcesOptions{
@@ -1237,7 +1237,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("resolve patches: %w", err))
 	}
 
-	resInfos, err := plan.BuildResourceInfos(ctx, resources, true, clientFactory, plan.BuildResourceInfosOptions{
+	resInfos, err := plan.BuildResourceInfos(ctx, common.DeployTypeRollback, resources, true, clientFactory, plan.BuildResourceInfosOptions{
 		DiffPatches:                        patches.Diff,
 		NetworkParallelism:                 opts.NetworkParallelism,
 		NoRemoveManualChanges:              opts.NoRemoveManualChanges,

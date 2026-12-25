@@ -22,7 +22,7 @@ func TestBuildResourcesCarrier(t *testing.T) {
 
 	rel := testRelease(t, common.DeployTypeUpgrade)
 
-	resources, err := resource.BuildResources(t.Context(), rel, prev, newSpecs, []spec.ResourcePatcher{
+	resources, err := resource.BuildResources(t.Context(), common.DeployTypeUpgrade, rel, prev, newSpecs, []spec.ResourcePatcher{
 		spec.NewExtraMetadataPatcher(runtimeAnnotations, runtimeLabels),
 	}, resource.BuildResourcesOptions{
 		DeleteOnlyResSpecs: []*spec.ResourceSpec{onlyInLastDeployed},
@@ -59,7 +59,7 @@ func TestBuildResourcesCarrierUninstallKeepsInstallOnDeleteHooksOnly(t *testing.
 		resourceSpecForCarrier(t, "install-on-delete", map[string]string{"werf.io/deploy-on": "delete"}),
 	}
 
-	resources, err := resource.BuildResources(t.Context(), testRelease(t, common.DeployTypeUninstall), prev, nil, nil, resource.BuildResourcesOptions{})
+	resources, err := resource.BuildResources(t.Context(), common.DeployTypeUninstall, testRelease(t, common.DeployTypeUninstall), prev, nil, nil, resource.BuildResourcesOptions{})
 	require.NoError(t, err)
 
 	// On uninstall the install-on-delete resource is applied as a hook and is deleted afterwards

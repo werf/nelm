@@ -321,7 +321,7 @@ func TestBuildResourcesWarnsOnIncompleteSavedDeleteDependencyFallback(t *testing
 
 			ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
 
-			_, err := resource.BuildResources(ctx, testRelease(t, common.DeployTypeUpgrade), prev, nil, nil, resource.BuildResourcesOptions{})
+			_, err := resource.BuildResources(ctx, common.DeployTypeUpgrade, testRelease(t, common.DeployTypeUpgrade), prev, nil, nil, resource.BuildResourcesOptions{})
 			require.NoError(t, err)
 
 			warnings := lo.Filter(strings.Split(out.String(), "\n"), func(line string, _ int) bool {

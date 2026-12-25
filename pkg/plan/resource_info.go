@@ -101,10 +101,9 @@ type ResourceInfos struct {
 // From Resources builds ResourceInfos. If you can do something earlier than in BuildReleaseInfos -
 // do it there. Here you can access the cluster to get more info, and here we actually decide what
 // to do with each resource. Initially all this logic was in BuildPlan, but it became way too
-// complex, so we extracted it here. The deploy type and the release coordinates come from the
-// resources' release; ReleaseInfos are built by the caller and attached to the result.
-func BuildResourceInfos(ctx context.Context, resources *resource.Resources, prevReleaseFailed bool, clientFactory kube.ClientFactorier, opts BuildResourceInfosOptions) (*ResourceInfos, error) {
-	deployType := resources.Release.DeployType()
+// complex, so we extracted it here. The release coordinates come from the resources' release;
+// ReleaseInfos are built by the caller and attached to the result.
+func BuildResourceInfos(ctx context.Context, deployType common.DeployType, resources *resource.Resources, prevReleaseFailed bool, clientFactory kube.ClientFactorier, opts BuildResourceInfosOptions) (*ResourceInfos, error) {
 	releaseName := resources.Release.Name()
 	releaseNamespace := resources.Release.Namespace()
 	instResources := resources.Installable

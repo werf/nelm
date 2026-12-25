@@ -120,7 +120,7 @@ func TestBuildResourcesSavedDeployDependencyExternality(t *testing.T) {
 
 			ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
 
-			_, err := resource.BuildResources(ctx, testRelease(t, common.DeployTypeUpgrade), prev, nil, nil, resource.BuildResourcesOptions{})
+			_, err := resource.BuildResources(ctx, common.DeployTypeUpgrade, testRelease(t, common.DeployTypeUpgrade), prev, nil, nil, resource.BuildResourcesOptions{})
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 				require.Empty(t, out.String())
@@ -131,7 +131,7 @@ func TestBuildResourcesSavedDeployDependencyExternality(t *testing.T) {
 			require.NoError(t, err)
 			require.Empty(t, out.String())
 
-			resources, err := resource.BuildResources(ctx, testRelease(t, common.DeployTypeUninstall), prev, nil, nil, resource.BuildResourcesOptions{})
+			resources, err := resource.BuildResources(ctx, common.DeployTypeUninstall, testRelease(t, common.DeployTypeUninstall), prev, nil, nil, resource.BuildResourcesOptions{})
 			require.NoError(t, err)
 
 			instResources := resources.Installable

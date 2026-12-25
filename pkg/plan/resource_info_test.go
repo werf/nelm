@@ -910,7 +910,7 @@ func (s *ResourceInfoSuite) TestBuildResourceInfosDiffPatches() {
 
 		localRes := updatedInstallableResource(&s.Suite, s.releaseName, s.releaseNamespace)
 
-		infos, err := plan.BuildResourceInfos(context.Background(), plan.TestResources(s.T(), common.DeployTypeInitial, s.releaseName, s.releaseNamespace, []*resource.InstallableResource{localRes}, nil), false, s.clientFactory, plan.BuildResourceInfosOptions{
+		infos, err := plan.BuildResourceInfos(context.Background(), common.DeployTypeInitial, plan.TestResources(s.T(), common.DeployTypeInitial, s.releaseName, s.releaseNamespace, []*resource.InstallableResource{localRes}, nil), false, s.clientFactory, plan.BuildResourceInfosOptions{
 			NetworkParallelism: 10,
 		})
 		s.Require().NoError(err)
@@ -931,7 +931,7 @@ func (s *ResourceInfoSuite) TestBuildResourceInfosDiffPatches() {
 		diffPatches, err := spec.CompilePatches([]spec.Patch{{Patch: `del(.data.key2)`}})
 		s.Require().NoError(err)
 
-		infos, err := plan.BuildResourceInfos(context.Background(), plan.TestResources(s.T(), common.DeployTypeInitial, s.releaseName, s.releaseNamespace, []*resource.InstallableResource{localRes}, nil), false, s.clientFactory, plan.BuildResourceInfosOptions{
+		infos, err := plan.BuildResourceInfos(context.Background(), common.DeployTypeInitial, plan.TestResources(s.T(), common.DeployTypeInitial, s.releaseName, s.releaseNamespace, []*resource.InstallableResource{localRes}, nil), false, s.clientFactory, plan.BuildResourceInfosOptions{
 			NetworkParallelism: 10,
 			DiffPatches:        diffPatches,
 		})
@@ -960,7 +960,7 @@ func (s *ResourceInfoSuite) TestBuildResourceInfosDiffPatches() {
 		diffPatches, err := spec.CompilePatches([]spec.Patch{{Patch: `debug("diff marker") | del(.data.key2)`}})
 		s.Require().NoError(err)
 
-		infos, err := plan.BuildResourceInfos(ctx, plan.TestResources(s.T(), common.DeployTypeInitial, s.releaseName, s.releaseNamespace, []*resource.InstallableResource{localRes}, nil), false, s.clientFactory, plan.BuildResourceInfosOptions{
+		infos, err := plan.BuildResourceInfos(ctx, common.DeployTypeInitial, plan.TestResources(s.T(), common.DeployTypeInitial, s.releaseName, s.releaseNamespace, []*resource.InstallableResource{localRes}, nil), false, s.clientFactory, plan.BuildResourceInfosOptions{
 			NetworkParallelism: 10,
 			DiffPatches:        diffPatches,
 		})
@@ -1156,7 +1156,7 @@ func runBuildResourceInfosTest(tc buildResourceInfosTestCase, s *ResourceInfoSui
 
 		instResources, delResources, deployType, prevRelFailed := tc.input()
 
-		infos, err := plan.BuildResourceInfos(context.Background(), plan.TestResources(s.T(), deployType, s.releaseName, s.releaseNamespace, instResources, delResources), prevRelFailed, s.clientFactory, plan.BuildResourceInfosOptions{
+		infos, err := plan.BuildResourceInfos(context.Background(), deployType, plan.TestResources(s.T(), deployType, s.releaseName, s.releaseNamespace, instResources, delResources), prevRelFailed, s.clientFactory, plan.BuildResourceInfosOptions{
 			NetworkParallelism: 10,
 		})
 		s.Require().NoError(err)

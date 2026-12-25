@@ -57,7 +57,7 @@ func getDefaultSchemas(t *testing.T, kubeVersion string) map[string]string {
 func buildTestResources(t *testing.T, deployType common.DeployType, prev, newSpecs []*spec.ResourceSpec) ([]*resource.InstallableResource, []*resource.DeletableResource, error) {
 	t.Helper()
 
-	resources, err := resource.BuildResources(t.Context(), testRelease(t, deployType), prev, newSpecs, nil, resource.BuildResourcesOptions{})
+	resources, err := resource.BuildResources(t.Context(), deployType, testRelease(t, deployType), prev, newSpecs, nil, resource.BuildResourcesOptions{})
 	if err != nil {
 		return nil, nil, fmt.Errorf("build resources: %w", err)
 	}
