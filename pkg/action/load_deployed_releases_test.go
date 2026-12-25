@@ -13,7 +13,7 @@ import (
 )
 
 func TestLoadDeployedAndPendingReleases_FetchesWhatIsNotPreloaded(t *testing.T) {
-	revisions := []release.Revision{
+	revisions := []release.Metadata{
 		newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusDeployed),
 		newTestDeployedRevision("myrelease", 2, helmreleasestatus.StatusDeployed),
 	}
@@ -30,7 +30,7 @@ func TestLoadDeployedAndPendingReleases_FetchesWhatIsNotPreloaded(t *testing.T) 
 }
 
 func TestLoadDeployedAndPendingReleases_IgnoresNilAndIrrelevantPreloaded(t *testing.T) {
-	revisions := []release.Revision{
+	revisions := []release.Metadata{
 		newTestDeployedRevision("myrelease", 5, helmreleasestatus.StatusDeployed),
 	}
 
@@ -70,7 +70,7 @@ func TestLoadDeployedAndPendingReleases_PreloadingDoesNotChangeTheSet(t *testing
 }
 
 func TestLoadDeployedAndPendingReleases_ReusesPreloadedBodyInsteadOfFetching(t *testing.T) {
-	revisions := []release.Revision{
+	revisions := []release.Metadata{
 		newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusSuperseded),
 		newTestDeployedRevision("myrelease", 2, helmreleasestatus.StatusDeployed),
 	}
@@ -87,7 +87,7 @@ func TestLoadDeployedAndPendingReleases_ReusesPreloadedBodyInsteadOfFetching(t *
 }
 
 func TestLoadDeployedAndPendingReleases_SkipsUnreadablePreloadedStuckRevision(t *testing.T) {
-	revisions := []release.Revision{
+	revisions := []release.Metadata{
 		newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusDeployed),
 		newTestDeployedRevision("myrelease", 2, helmreleasestatus.StatusPendingUpgrade),
 	}
@@ -101,8 +101,8 @@ func TestLoadDeployedAndPendingReleases_SkipsUnreadablePreloadedStuckRevision(t 
 	assert.Equal(t, []int{1}, lo.Map(rels, func(r *release.Release, _ int) int { return r.Version() }), "a preloaded stuck revision that cannot be read is skipped like any other")
 }
 
-func loadDeployedAndPendingReleasesTestCases() map[string][]release.Revision {
-	return map[string][]release.Revision{
+func loadDeployedAndPendingReleasesTestCases() map[string][]release.Metadata {
+	return map[string][]release.Metadata{
 		"steady state upgrade": {
 			newTestDeployedRevision("myrelease", 1, helmreleasestatus.StatusSuperseded),
 			newTestDeployedRevision("myrelease", 2, helmreleasestatus.StatusSuperseded),

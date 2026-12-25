@@ -158,18 +158,18 @@ func TestRevisionSummary_MatchesFullDecode(t *testing.T) {
 	rls.Chart = &chartv2.Chart{Metadata: &chartv2.Metadata{Name: "mychart", Version: "1.2.3", AppVersion: "4.5.6"}}
 	obj := &storedObject{Namespace: "ns", Key: "key", Body: encodeHelmRelease(t, rls)}
 
-	row := storage.revisionSummary(t.Context(), Revision{}, obj)
+	row := storage.revisionSummary(t.Context(), Metadata{}, obj)
 	require.NoError(t, row.DecodeErr)
 
-	assert.Equal(t, &ReleaseSummary{
-		Annotations: map[string]string{"managed-by": "deckhouse"},
-		Chart:       &ReleaseSummaryChart{AppVersion: "4.5.6", Name: "mychart", Version: "1.2.3"},
-		DeployedAt:  rls.Info.LastDeployed,
-	}, row.Summary)
+	assert.Equal(t, map[string]string{"managed-by": "deckhouse"}, row.Annotations)
+	assert.Equal(t, "mychart", row.ChartName)
+	assert.Equal(t, "1.2.3", row.ChartVersion)
+	assert.Equal(t, "4.5.6", row.AppVersion)
+	assert.True(t, rls.Info.LastDeployed.Equal(row.DeployedAt))
 
 	full, err := decodeStoredObject(obj)
 	require.NoError(t, err)
-	assert.True(t, full.Info.LastDeployed.Equal(row.Summary.DeployedAt))
+	assert.True(t, full.Info.LastDeployed.Equal(row.DeployedAt))
 }
 
 func TestRevisionSummary_OptionalFields(t *testing.T) {
@@ -181,10 +181,10 @@ func TestRevisionSummary_OptionalFields(t *testing.T) {
 		"null deploy time":   `{"info":{"last_deployed":null}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			row := storage.revisionSummary(t.Context(), Revision{}, &storedObject{Body: []byte(base64.StdEncoding.EncodeToString([]byte(body)))})
+			row := storage.revisionSummary(t.Context(), Metadata{}, &storedObject{Body: []byte(base64.StdEncoding.EncodeToString([]byte(body)))})
 			require.NoError(t, row.DecodeErr)
-			assert.Nil(t, row.Summary.Chart)
-			assert.True(t, row.Summary.DeployedAt.IsZero())
+			assert.Empty(t, row.ChartName)
+			assert.True(t, row.DeployedAt.IsZero())
 		})
 	}
 }
@@ -199,7 +199,7 @@ func TestRevisionSummary_Undecodable(t *testing.T) {
 		"trailing release": []byte(base64.StdEncoding.EncodeToString([]byte(`{"info":{}}{}`))),
 	} {
 		t.Run(name, func(t *testing.T) {
-			row := storage.revisionSummary(t.Context(), Revision{}, &storedObject{Namespace: "ns", Key: "key", Body: body})
+			row := storage.revisionSummary(t.Context(), Metadata{}, &storedObject{Namespace: "ns", Key: "key", Body: body})
 			require.ErrorIs(t, row.DecodeErr, ErrReleaseUndecodable)
 		})
 	}

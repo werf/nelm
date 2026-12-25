@@ -81,7 +81,7 @@ func TestRelease_InMemoryMetadataIsFilledFromAccessor(t *testing.T) {
 	annotations, err := rel.Annotations(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"owner": "team"}, annotations)
-	assert.Equal(t, rls.Labels, rel.body.revision.Labels)
+	assert.Equal(t, rls.Labels, rel.body.metadata.Labels)
 
 	labels, err := rel.Labels(t.Context())
 	require.NoError(t, err)
@@ -90,7 +90,7 @@ func TestRelease_InMemoryMetadataIsFilledFromAccessor(t *testing.T) {
 
 func TestRelease_LoadHeadReadsNoGroups(t *testing.T) {
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("app", 1)}}
-	rel := NewReleaseFromRevision(t.Context(), Revision{Name: "app", Namespace: testNamespace, Version: 1}, loader)
+	rel := NewReleaseFromRevision(t.Context(), Metadata{Name: "app", Namespace: testNamespace, Version: 1}, loader)
 
 	require.NoError(t, rel.LoadHead(t.Context()))
 	assert.Equal(t, []LoadRevisionOptions{{}}, loader.loads)
@@ -108,7 +108,7 @@ func TestRelease_LoadHeadReadsNoGroups(t *testing.T) {
 
 func TestRelease_MarshalDoesNotReadGroups(t *testing.T) {
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("app", 1)}}
-	rel := NewReleaseFromRevision(t.Context(), Revision{Name: "app", Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String()}, loader)
+	rel := NewReleaseFromRevision(t.Context(), Metadata{Name: "app", Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String()}, loader)
 
 	_, err := rel.ResourceSpecs(t.Context())
 	require.NoError(t, err)
@@ -135,7 +135,7 @@ func TestRelease_NilRoundTrip(t *testing.T) {
 
 func TestRelease_ReadsGroupsOfOneRevision(t *testing.T) {
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("app", 1), 2: testFakeRevisionData("app", 2)}}
-	rel := NewReleaseFromRevision(t.Context(), Revision{Name: "app", Namespace: testNamespace, Version: 1}, loader)
+	rel := NewReleaseFromRevision(t.Context(), Metadata{Name: "app", Namespace: testNamespace, Version: 1}, loader)
 
 	_, err := rel.Notes(t.Context())
 	require.NoError(t, err)
@@ -149,14 +149,14 @@ func TestRelease_ReadsGroupsOfOneRevision(t *testing.T) {
 }
 
 func TestRelease_RejectsLoadedRevisionOfAnotherIdentity(t *testing.T) {
-	for name, tc := range map[string]struct{ stored, requested Revision }{
+	for name, tc := range map[string]struct{ stored, requested Metadata }{
 		"other name": {
-			stored:    Revision{Name: "other", Namespace: testNamespace, Version: 1},
-			requested: Revision{Name: "app", Namespace: testNamespace, Version: 1},
+			stored:    Metadata{Name: "other", Namespace: testNamespace, Version: 1},
+			requested: Metadata{Name: "app", Namespace: testNamespace, Version: 1},
 		},
 		"other version": {
-			stored:    Revision{Name: "app", Namespace: testNamespace, Version: 2},
-			requested: Revision{Name: "app", Namespace: testNamespace, Version: 1},
+			stored:    Metadata{Name: "app", Namespace: testNamespace, Version: 2},
+			requested: Metadata{Name: "app", Namespace: testNamespace, Version: 1},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -225,29 +225,29 @@ func TestRelease_RevisionMapsAreNotShared(t *testing.T) {
 	deployed := NewReleaseFromAccessor(acc)
 	superseded := deployed.WithStatus(ctx, helmreleasecommon.StatusSuperseded)
 
-	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), deployed.Revision().Status)
-	assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), superseded.Revision().Status, "the revision carries the status of the view")
+	assert.Equal(t, helmreleasecommon.StatusDeployed.String(), ReleaseToMetadata(deployed).Status)
+	assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), ReleaseToMetadata(superseded).Status, "the revision carries the status of the view")
 
-	revision := superseded.Revision()
+	revision := ReleaseToMetadata(superseded)
 	assert.Equal(t, "team", revision.Annotations["owner"])
 	revision.Annotations["owner"] = "changed"
 	revision.Labels["owner"] = "changed"
 
-	assert.Equal(t, "team", superseded.Revision().Annotations["owner"], "the annotations of the view are not changed")
-	assert.Equal(t, "team", deployed.Revision().Labels["owner"], "the labels of the release are not changed")
+	assert.Equal(t, "team", ReleaseToMetadata(superseded).Annotations["owner"], "the annotations of the view are not changed")
+	assert.Equal(t, "team", ReleaseToMetadata(deployed).Labels["owner"], "the labels of the release are not changed")
 	assert.Equal(t, "team", acc.Annotations()["owner"], "the release itself is not changed")
 }
 
 func TestRelease_RevisionOfStoredRevision(t *testing.T) {
 	ctx := t.Context()
-	listing := Revision{Name: "app", Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String(), Labels: map[string]string{"owner": "listing"}}
+	listing := Metadata{Name: "app", Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String(), Labels: map[string]string{"owner": "listing"}}
 
 	t.Run("unread revision keeps the listing metadata and the status of the view", func(t *testing.T) {
 		loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: testFakeRevisionData("app", 1)}}
 		rel := NewReleaseFromRevision(ctx, listing, loader)
 		superseded := rel.WithStatus(ctx, helmreleasecommon.StatusSuperseded)
 
-		revision := superseded.Revision()
+		revision := ReleaseToMetadata(superseded)
 		assert.Equal(t, helmreleasecommon.StatusSuperseded.String(), revision.Status)
 		assert.Equal(t, "listing", revision.Labels["owner"])
 		assert.Nil(t, revision.Annotations, "annotations of a revision that must be read from its body are not reported")
@@ -261,7 +261,7 @@ func TestRelease_RevisionOfStoredRevision(t *testing.T) {
 
 	t.Run("revision without a version is rejected", func(t *testing.T) {
 		assert.Panics(t, func() {
-			NewReleaseFromRevision(ctx, Revision{Name: "app", Namespace: testNamespace}, &fakeRevisionLoader{})
+			NewReleaseFromRevision(ctx, Metadata{Name: "app", Namespace: testNamespace}, &fakeRevisionLoader{})
 		})
 	})
 
@@ -275,13 +275,13 @@ func TestRelease_RevisionOfStoredRevision(t *testing.T) {
 	} {
 		t.Run("read revision with "+tc.name+" annotations", func(t *testing.T) {
 			data := testFakeRevisionData("app", 1)
-			data.Revision.Annotations = tc.annotations
+			data.Metadata.Annotations = tc.annotations
 			data.Labels = map[string]string{"owner": "head"}
 			loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: data}}
 			rel := NewReleaseFromRevision(ctx, listing, loader)
 			require.NoError(t, rel.LoadHead(ctx))
 
-			revision := rel.Revision()
+			revision := ReleaseToMetadata(rel)
 			assert.Equal(t, tc.want, revision.Annotations)
 			assert.Equal(t, "listing", revision.Labels["owner"], "labels stay those of the listing")
 
@@ -291,12 +291,12 @@ func TestRelease_RevisionOfStoredRevision(t *testing.T) {
 
 			if tc.want != nil {
 				revision.Annotations["owner"] = "changed"
-				assert.Equal(t, "team", rel.Revision().Annotations["owner"], "the annotations of the read revision are not changed")
-				assert.Equal(t, "team", data.Revision.Annotations["owner"])
+				assert.Equal(t, "team", ReleaseToMetadata(rel).Annotations["owner"], "the annotations of the read revision are not changed")
+				assert.Equal(t, "team", data.Metadata.Annotations["owner"])
 			}
 
 			revision.Labels["owner"] = "changed"
-			assert.Equal(t, "listing", rel.Revision().Labels["owner"], "the labels of the read revision are not changed")
+			assert.Equal(t, "listing", ReleaseToMetadata(rel).Labels["owner"], "the labels of the read revision are not changed")
 		})
 	}
 }
@@ -407,8 +407,8 @@ func TestRelease_StoredAnnotationsReadHeadOnlyWithoutMetadata(t *testing.T) {
 	assert.Equal(t, map[string]string{"owner": "team", storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, annotations)
 	assert.Zero(t, countActions(s.client.Actions(), "get"), "annotations of a Nelm release come from the history metadata")
 
-	legacy := NewReleaseFromRevision(t.Context(), Revision{Name: rel.Name, Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String()}, history)
-	legacy.body.revision.Annotations = nil
+	legacy := NewReleaseFromRevision(t.Context(), Metadata{Name: rel.Name, Namespace: testNamespace, Version: 1, Status: helmreleasecommon.StatusDeployed.String()}, history)
+	legacy.body.metadata.Annotations = nil
 	annotations, err = legacy.Annotations(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"owner": "team", storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1}, annotations)
@@ -472,24 +472,24 @@ func TestRelease_StoredLabelsNeedNoHeadRead(t *testing.T) {
 
 func TestRelease_StoredMetadataIsNotShared(t *testing.T) {
 	data := testFakeRevisionData("app", 1)
-	data.Revision.Annotations = map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "user": "annotation"}
+	data.Metadata.Annotations = map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "user": "annotation"}
 	data.Config = map[string]any{"nested": map[string]any{"user": "config"}}
 	loader := &fakeRevisionLoader{data: map[int]*RevisionData{1: data}}
-	rel := NewReleaseFromRevision(t.Context(), Revision{Name: "app", Namespace: testNamespace, Version: 1, Labels: map[string]string{"user": "label"}}, loader)
+	rel := NewReleaseFromRevision(t.Context(), Metadata{Name: "app", Namespace: testNamespace, Version: 1, Labels: map[string]string{"user": "label"}}, loader)
 
 	annotations, err := rel.Annotations(t.Context())
 	require.NoError(t, err)
 
 	annotations["user"] = "changed"
 
-	assert.NotContains(t, data.Revision.Annotations, "changed")
+	assert.NotContains(t, data.Metadata.Annotations, "changed")
 
 	labels, err := rel.Labels(t.Context())
 	require.NoError(t, err)
 
 	labels["user"] = "changed"
 
-	assert.Equal(t, "label", rel.Revision().Labels["user"])
+	assert.Equal(t, "label", ReleaseToMetadata(rel).Labels["user"])
 
 	config, err := rel.Config(t.Context())
 	require.NoError(t, err)
@@ -618,7 +618,7 @@ func groupPartReads(s *testKubeStorage, group string) []string {
 
 func testFakeRevisionData(name string, version int) *RevisionData {
 	return &RevisionData{
-		Revision:  Revision{Name: name, Namespace: testNamespace, Version: version, Status: helmreleasecommon.StatusDeployed.String()},
+		Metadata:  Metadata{Name: name, Namespace: testNamespace, Version: version, Status: helmreleasecommon.StatusDeployed.String()},
 		Archive:   &v2chart.Chart{Metadata: &v2chart.Metadata{Name: fmt.Sprintf("chart-%d", version), Version: "1.0.0"}},
 		Resources: &RevisionResources{Manifest: fmt.Sprintf("# revision %d", version)},
 	}

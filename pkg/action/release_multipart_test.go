@@ -51,9 +51,9 @@ type fixedRevisionLoader struct {
 	data *release.RevisionData
 }
 
-func (l fixedRevisionLoader) LoadRevision(ctx context.Context, revision release.Revision, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
+func (l fixedRevisionLoader) LoadRevision(ctx context.Context, revision release.Metadata, opts release.LoadRevisionOptions) (*release.RevisionData, error) {
 	projection := *l.data
-	projection.Revision = revision
+	projection.Metadata = revision
 
 	projection.Loaded = opts
 	if !opts.Resources {
@@ -648,7 +648,7 @@ func TestSavedPatchesPreserveScopeOrderAndDisable(t *testing.T) {
 				Chart:     &release.ReleaseSummaryChart{Name: "app"},
 				Resources: &release.RevisionResources{Patches: []byte("diffPatches:\n- patch: '.data.value += \"R\"'\n")},
 			}
-			stored := release.NewReleaseFromRevision(ctx, release.Revision{Name: "app", Namespace: "ns", Version: 1}, fixedRevisionLoader{data: data})
+			stored := release.NewReleaseFromRevision(ctx, release.Metadata{Name: "app", Namespace: "ns", Version: 1}, fixedRevisionLoader{data: data})
 			file := filepath.Join(t.TempDir(), "patches.yaml")
 			require.NoError(t, os.WriteFile(file, []byte("diffPatches:\n- patch: '.data.value += \"P\"'\n"), 0o600))
 			patches, err := resolveSavedDiffPatches(ctx, stored, disable, []string{file}, spec.Patches{

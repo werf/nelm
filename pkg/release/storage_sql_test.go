@@ -371,7 +371,7 @@ func TestSQLStorageBackend_LatestRevisionsCanSkipAnnotations(t *testing.T) {
 	revisions, err := newReleaseStorage(testNamespace, backend, 0).LatestRevisions(context.Background(), LatestRevisionsOptions{LabelSelector: "packageChecksum", SkipAnnotations: true})
 	require.NoError(t, err)
 	require.Len(t, revisions, 1)
-	assert.Equal(t, Revision{Name: "myrel", Namespace: testNamespace, Version: 2, Status: "deployed"}, withoutTestLabels(revisions)[0])
+	assert.Equal(t, Metadata{Name: "myrel", Namespace: testNamespace, Version: 2, Status: "deployed"}, withoutTestLabels(revisions)[0])
 }
 
 func TestSQLStorageBackend_LatestRevisionsReadNoBodies(t *testing.T) {
@@ -387,7 +387,7 @@ func TestSQLStorageBackend_LatestRevisionsReadNoBodies(t *testing.T) {
 
 	revisions, err := storage.LatestRevisions(context.Background(), LatestRevisionsOptions{LabelSelector: "packageChecksum"})
 	require.NoError(t, err)
-	assert.Equal(t, []Revision{
+	assert.Equal(t, []Metadata{
 		{Name: "a", Namespace: "ns-1", Status: "superseded", Version: 1},
 		{Name: "a", Namespace: "ns-2", Status: "deployed", Version: 2},
 	}, withoutTestLabels(revisions))
@@ -421,8 +421,8 @@ func TestSQLStorageBackend_LimitedHistoryAggregatesAnnotationsOnlyWithBodies(t *
 	require.NoError(t, err)
 	require.Len(t, summaries, 1)
 	require.NoError(t, summaries[0].DecodeErr)
-	assert.Equal(t, 2, summaries[0].Revision.Version)
-	assert.Equal(t, map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "team": "platform"}, summaries[0].Summary.Annotations)
+	assert.Equal(t, 2, summaries[0].Version)
+	assert.Equal(t, map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "team": "platform"}, summaries[0].Annotations)
 }
 
 func TestSQLStorageBackend_ListLatestCancelledDuringCallback(t *testing.T) {
@@ -669,9 +669,9 @@ func TestSQLStorageBackend_ListRevisionSummariesReadsLabelsBeforeBodies(t *testi
 	summaries, err := newReleaseStorage(testNamespace, backend, 0).ListRevisionSummaries(context.Background(), "myrel", ListRevisionSummariesOptions{})
 	require.NoError(t, err)
 	require.Len(t, summaries, 2)
-	assert.Equal(t, 1, summaries[0].Revision.Version)
+	assert.Equal(t, 1, summaries[0].Version)
 	require.NoError(t, summaries[0].DecodeErr)
-	assert.Equal(t, 2, summaries[1].Revision.Version)
+	assert.Equal(t, 2, summaries[1].Version)
 	require.ErrorIs(t, summaries[1].DecodeErr, ErrReleaseUndecodable)
 }
 
@@ -736,7 +736,7 @@ func TestSQLStorageBackend_RevisionsOfRelease(t *testing.T) {
 
 	revisions, err := newReleaseStorage(testNamespace, backend, 0).Revisions(context.Background(), "a")
 	require.NoError(t, err)
-	assert.Equal(t, []Revision{
+	assert.Equal(t, []Metadata{
 		{Name: "a", Namespace: testNamespace, Status: "superseded", Version: 9},
 		{Name: "a", Namespace: testNamespace, Status: "deployed", Version: 10},
 	}, withoutTestLabels(revisions))

@@ -183,7 +183,7 @@ func TestSQLStorageBackend_AnnotationStorageInteropPostgres(t *testing.T) {
 	require.NotContains(t, loaded.Annotations(), "removed")
 	require.Equal(t, "value", loaded.Annotations()["extra"])
 
-	summary, err := storage.LoadRevisionSummary(ctx, Revision{Name: "app", Namespace: namespace, Version: 1})
+	summary, err := storage.LoadRevisionSummary(ctx, Metadata{Name: "app", Namespace: namespace, Version: 1})
 	require.NoError(t, err)
 	require.Equal(t, olderAccessor.Annotations(), summary.Annotations)
 

@@ -202,7 +202,7 @@ func TestReleaseStorage_KubeOlderWriterPreservesBodyAnnotations(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, expected, loaded.Annotations())
 
-			summary, err := s.storage.LoadRevisionSummary(ctx, Revision{Name: "app", Namespace: "ns", Version: 1})
+			summary, err := s.storage.LoadRevisionSummary(ctx, Metadata{Name: "app", Namespace: "ns", Version: 1})
 			require.NoError(t, err)
 			assert.Equal(t, expected, summary.Annotations)
 
@@ -285,18 +285,18 @@ func TestStoredObject_MetadataAndLegacyAnnotations(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, rls.Info.Annotations, loaded.Info.Annotations)
 
-	row := storage.revisionSummary(t.Context(), Revision{}, legacy)
+	row := storage.revisionSummary(t.Context(), Metadata{}, legacy)
 	require.NoError(t, row.DecodeErr)
 
-	assert.Equal(t, rls.Info.Annotations, row.Summary.Annotations)
+	assert.Equal(t, rls.Info.Annotations, row.Annotations)
 
 	legacy.Annotations = map[string]string{storageAnnotationReleaseVersion: storageAnnotationReleaseVersionV1, "team": "metadata"}
 	loaded, err = decodeStoredObject(legacy)
 	require.NoError(t, err)
 	assert.Equal(t, legacy.Annotations, loaded.Info.Annotations)
-	row = storage.revisionSummary(t.Context(), Revision{}, legacy)
+	row = storage.revisionSummary(t.Context(), Metadata{}, legacy)
 	require.NoError(t, row.DecodeErr)
-	assert.Equal(t, legacy.Annotations, row.Summary.Annotations)
+	assert.Equal(t, legacy.Annotations, row.Annotations)
 	loaded.Info.Annotations["team"] = "changed"
 	assert.Equal(t, "metadata", legacy.Annotations["team"])
 }
@@ -324,7 +324,7 @@ func TestStoredObject_ReleaseVersionControlsMetadataAnnotations(t *testing.T) {
 
 			loaded, err := decodeStoredObject(obj)
 			require.NoError(t, err)
-			row := storage.revisionSummary(t.Context(), Revision{}, obj)
+			row := storage.revisionSummary(t.Context(), Metadata{}, obj)
 			require.NoError(t, row.DecodeErr)
 
 			revision, ok, err := revisionFromStoredObject(obj)
@@ -333,11 +333,11 @@ func TestStoredObject_ReleaseVersionControlsMetadataAnnotations(t *testing.T) {
 
 			if tt.known {
 				assert.Equal(t, tt.annotations, loaded.Info.Annotations)
-				assert.Equal(t, tt.annotations, row.Summary.Annotations)
+				assert.Equal(t, tt.annotations, row.Annotations)
 				assert.Equal(t, tt.annotations, revision.Annotations)
 			} else {
 				assert.Equal(t, rls.Info.Annotations, loaded.Info.Annotations)
-				assert.Equal(t, rls.Info.Annotations, row.Summary.Annotations)
+				assert.Equal(t, rls.Info.Annotations, row.Annotations)
 				assert.Nil(t, revision.Annotations)
 			}
 
@@ -345,7 +345,7 @@ func TestStoredObject_ReleaseVersionControlsMetadataAnnotations(t *testing.T) {
 			accessor, err := helmrel.NewAccessor(rls)
 			require.NoError(t, err)
 
-			revision = NewRevisionFromAccessor(accessor)
+			revision = NewMetadataFromAccessor(accessor)
 			if tt.known {
 				assert.Equal(t, tt.annotations, revision.Annotations)
 			} else {

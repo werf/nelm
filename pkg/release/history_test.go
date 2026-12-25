@@ -154,7 +154,7 @@ func TestHistoryLastRevisionDoesNotSkipCorruption(t *testing.T) {
 	rls := multipartTestRelease(t, 2)
 	rls.Info.Status = helmreleasecommon.StatusFailed
 	require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rls)))
-	_, state, err := s.backend.readMultipartState(ctx, Revision{Name: rls.Name, Namespace: testNamespace, Version: 2})
+	_, state, err := s.backend.readMultipartState(ctx, Metadata{Name: rls.Name, Namespace: testNamespace, Version: 2})
 	require.NoError(t, err)
 
 	part := multipartPartName(state, "archive", 0)
@@ -727,13 +727,13 @@ func TestHistoryRollbackRevisionSelection(t *testing.T) {
 	ctx := context.Background()
 	for _, test := range []struct {
 		name      string
-		revisions []Revision
+		revisions []Metadata
 		target    int
 		want      int
 	}{
-		{name: "explicit failed target", revisions: []Revision{{Version: 1, Status: "failed"}}, target: 1, want: 1},
-		{name: "previous successful", revisions: []Revision{{Version: 1, Status: "superseded"}, {Version: 2, Status: "deployed"}}, want: 1},
-		{name: "pending tail", revisions: []Revision{{Version: 1, Status: "superseded"}, {Version: 2, Status: "deployed"}, {Version: 3, Status: "pending-rollback"}}, want: 2},
+		{name: "explicit failed target", revisions: []Metadata{{Version: 1, Status: "failed"}}, target: 1, want: 1},
+		{name: "previous successful", revisions: []Metadata{{Version: 1, Status: "superseded"}, {Version: 2, Status: "deployed"}}, want: 1},
+		{name: "pending tail", revisions: []Metadata{{Version: 1, Status: "superseded"}, {Version: 2, Status: "deployed"}, {Version: 3, Status: "pending-rollback"}}, want: 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			revision, err := newTestHistoryOfRevisions("app", test.revisions).RollbackRevision(ctx, test.target)

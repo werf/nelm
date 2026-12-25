@@ -62,8 +62,8 @@ type RevisionData struct {
 	Labels        map[string]string
 	LastDeployed  time.Time
 	Loaded        LoadRevisionOptions
+	Metadata      Metadata
 	Resources     *RevisionResources
-	Revision      Revision
 
 	ordinary *helmrelease.Release
 }
@@ -240,7 +240,7 @@ func newMultipartStub(state *multipartState, obj *storedObject, attempt string) 
 	return stub, nil
 }
 
-func publishedReleaseFile(obj *storedObject, revision Revision, files []*chartcommon.File) (*multipartReleaseFile, error) {
+func publishedReleaseFile(obj *storedObject, revision Metadata, files []*chartcommon.File) (*multipartReleaseFile, error) {
 	labels := obj.Labels
 	if _, found := labels[multipartPlaceholderLabel]; found {
 		if multipartPlaceholderAttempt(obj) == "" {

@@ -20,7 +20,7 @@ func TestHistoryStatusUpdateChangesOnlyTargetStatus(t *testing.T) {
 				rel := newTestLifecycleRelease(t, multipart)
 				require.NoError(t, createTestRevision(ctx, t, s.storage, multipartTestAccessor(t, rel)))
 
-				revision := Revision{Name: rel.Name, Namespace: testNamespace, Version: 1}
+				revision := Metadata{Name: rel.Name, Namespace: testNamespace, Version: 1}
 				head, err := s.backend.get(ctx, testNamespace, storageKey(rel.Name, 1))
 				require.NoError(t, err)
 

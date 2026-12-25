@@ -86,8 +86,8 @@ func TestExecuteFrozenUpdateReleasePlan(t *testing.T) {
 
 			assert.Equal(t, "planned manifest", got.Resources.Manifest)
 			assert.Equal(t, "planned notes", got.Resources.Notes)
-			assert.Equal(t, "planned", got.Revision.Annotations["owner"])
-			assert.Equal(t, status.StatusFailed, status.Status(got.Revision.Status))
+			assert.Equal(t, "planned", got.Metadata.Annotations["owner"])
+			assert.Equal(t, status.StatusFailed, status.Status(got.Metadata.Status))
 			assert.Equal(t, "from release", got.Description)
 			assert.Equal(t, "2003-01-01T00:00:00Z", got.Deleted.Format(time.RFC3339))
 
@@ -132,7 +132,7 @@ func TestInvalidSavedUpdateReleasePlan(t *testing.T) {
 			})
 
 			got := storedTestRelease(ctx, t, history, 1)
-			assert.Equal(t, status.StatusPendingUpgrade, status.Status(got.Revision.Status))
+			assert.Equal(t, status.StatusPendingUpgrade, status.Status(got.Metadata.Status))
 		})
 	}
 }
@@ -177,6 +177,6 @@ func TestUpdateReleaseRejectsUnserializableV2Release(t *testing.T) {
 	require.ErrorContains(t, execOpUpdateRelease(ctx, op, history), "unsupported type")
 
 	got := storedTestRelease(ctx, t, history, 1)
-	assert.Equal(t, status.StatusPendingUpgrade, status.Status(got.Revision.Status))
+	assert.Equal(t, status.StatusPendingUpgrade, status.Status(got.Metadata.Status))
 	assert.Equal(t, test.NormalizeManifest(ctx, t, "ns", testConfigMapManifest("persisted")), test.NormalizeManifest(ctx, t, "ns", got.Resources.Manifest))
 }

@@ -113,7 +113,7 @@ func (m *historyMetadata) recordRevision(head *storedObject, decoded *multipartS
 	}
 
 	entry.ordinaryObserved = unchanged && entry.ordinaryObserved && decoded == nil
-	entry.helmHead, entry.revision, entry.visible, entry.multipartState = head, classified, visible, decoded
+	entry.helmHead, entry.metadata, entry.visible, entry.multipartState = head, classified, visible, decoded
 
 	return nil
 }
@@ -126,11 +126,11 @@ func (m *historyMetadata) require(name string) error {
 	return nil
 }
 
-func (m *historyMetadata) revisions() []Revision {
-	var revisions []Revision
+func (m *historyMetadata) revisions() []Metadata {
+	var revisions []Metadata
 	for _, entry := range m.entries {
 		if entry.visible {
-			revision := entry.revision
+			revision := entry.metadata
 			revision.Annotations = maps.Clone(revision.Annotations)
 			revision.Labels = maps.Clone(revision.Labels)
 			revisions = append(revisions, revision)
@@ -143,10 +143,10 @@ func (m *historyMetadata) revisions() []Revision {
 type historyEntry struct {
 	// helmHead holds metadata without the body.
 	helmHead *storedObject
+	metadata Metadata
 	// multipartState is set only from a verified multipart head with the UID and resourceVersion of helmHead.
 	multipartState   *multipartState
 	ordinaryObserved bool
-	revision         Revision
 	version          int
 	visible          bool
 }

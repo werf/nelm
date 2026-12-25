@@ -95,7 +95,7 @@ var (
 type revisionLoader interface {
 	release.RevisionLoader
 
-	Revisions(ctx context.Context) ([]release.Revision, error)
+	Revisions(ctx context.Context) ([]release.Metadata, error)
 }
 
 type ReleaseReportV3 struct {
@@ -346,7 +346,7 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 		return nil, fmt.Errorf("get release revisions: %w", err)
 	}
 
-	revisions = lo.Filter(revisions, func(r release.Revision, _ int) bool {
+	revisions = lo.Filter(revisions, func(r release.Metadata, _ int) bool {
 		status := helmreleasestatus.Status(r.Status)
 
 		return !r.Deleting && (status == helmreleasestatus.StatusDeployed || status.IsPending())
@@ -466,7 +466,7 @@ func printReport(ctx context.Context, report *ReleaseReportV3) {
 	}
 }
 
-func resolveDeployState(revisions []release.Revision) (int, common.DeployType) {
+func resolveDeployState(revisions []release.Metadata) (int, common.DeployType) {
 	newRevision := 1
 	if last, found := lo.Last(revisions); found {
 		newRevision = last.Version + 1

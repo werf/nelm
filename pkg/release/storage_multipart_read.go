@@ -63,11 +63,11 @@ type headChartSummary struct {
 	Metadata *ReleaseSummaryChart `json:"metadata"`
 }
 
-func (s *ReleaseStorage) LoadRevision(ctx context.Context, revision Revision, opts LoadRevisionOptions) (*RevisionData, error) {
+func (s *ReleaseStorage) LoadRevision(ctx context.Context, revision Metadata, opts LoadRevisionOptions) (*RevisionData, error) {
 	return s.loadRevision(ctx, revision, nil, opts)
 }
 
-func (b *kubeStorageBackend) checkOrdinaryHead(ctx context.Context, head *storedObject, revision Revision) error {
+func (b *kubeStorageBackend) checkOrdinaryHead(ctx context.Context, head *storedObject, revision Metadata) error {
 	switch role := head.Labels[multipartRoleLabel]; role {
 	case "":
 		return nil
@@ -90,7 +90,7 @@ func (b *kubeStorageBackend) checkOrdinaryHead(ctx context.Context, head *stored
 	return nil
 }
 
-func (b *kubeStorageBackend) headPayload(ctx context.Context, head *storedObject, revision Revision, rls *helmrelease.Release) (*multipartState, error) {
+func (b *kubeStorageBackend) headPayload(ctx context.Context, head *storedObject, revision Metadata, rls *helmrelease.Release) (*multipartState, error) {
 	if rls.Manifest == multipartManifest {
 		return multipartStateFromRelease(head, rls)
 	}
@@ -100,7 +100,7 @@ func (b *kubeStorageBackend) headPayload(ctx context.Context, head *storedObject
 
 func (b *kubeStorageBackend) loadMultipartData(ctx context.Context, obj *storedObject, state *multipartState, opts LoadRevisionOptions) (*RevisionData, error) {
 	data := &RevisionData{
-		Revision: Revision{
+		Metadata: Metadata{
 			Name:        state.Name,
 			Namespace:   state.Namespace,
 			Version:     state.Revision,
@@ -162,7 +162,7 @@ func (b *kubeStorageBackend) loadMultipartGroup(ctx context.Context, obj *stored
 }
 
 // loadRevision reads through the history snapshot of the release when one is given.
-func (s *ReleaseStorage) loadRevision(ctx context.Context, revision Revision, snapshot *historyMetadata, opts LoadRevisionOptions) (*RevisionData, error) {
+func (s *ReleaseStorage) loadRevision(ctx context.Context, revision Metadata, snapshot *historyMetadata, opts LoadRevisionOptions) (*RevisionData, error) {
 	if revision.Version != 0 || revision.Name == "" || revision.Namespace == "" {
 		return s.readRevision(ctx, revision, snapshot, opts)
 	}
@@ -179,13 +179,13 @@ func (s *ReleaseStorage) loadRevision(ctx context.Context, revision Revision, sn
 			return nil, ErrReleaseNotFound
 		}
 
-		data, err := s.readRevision(ctx, latest.revision, snapshot, opts)
+		data, err := s.readRevision(ctx, latest.metadata, snapshot, opts)
 		if attempt == 0 && errors.Is(err, ErrReleaseNotFound) {
 			continue
 		}
 
 		if err != nil {
-			return data, fmt.Errorf("read latest revision %d: %w", latest.revision.Version, err)
+			return data, fmt.Errorf("read latest revision %d: %w", latest.metadata.Version, err)
 		}
 
 		return data, nil
@@ -247,7 +247,7 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *stored
 	return body.Bytes(), nil
 }
 
-func (s *ReleaseStorage) readRevision(ctx context.Context, revision Revision, snapshot *historyMetadata, opts LoadRevisionOptions) (*RevisionData, error) {
+func (s *ReleaseStorage) readRevision(ctx context.Context, revision Metadata, snapshot *historyMetadata, opts LoadRevisionOptions) (*RevisionData, error) {
 	if revision.Deleting {
 		return nil, deletingRevisionError(revision)
 	}
@@ -334,7 +334,7 @@ func RevisionDataToResourceSpecs(ctx context.Context, data *RevisionData, releas
 
 func revisionDataFromRelease(rls *helmrelease.Release) *RevisionData {
 	data := &RevisionData{
-		Revision:      revisionFromRelease(rls),
+		Metadata:      revisionFromRelease(rls),
 		ApplyMethod:   rls.ApplyMethod,
 		FirstDeployed: rls.Info.FirstDeployed,
 		LastDeployed:  rls.Info.LastDeployed,
@@ -412,19 +412,19 @@ func revisionDataRelease(data *RevisionData) *helmrelease.Release {
 	}
 
 	info := &helmrelease.Info{
-		Status:        helmreleasecommon.Status(data.Revision.Status),
+		Status:        helmreleasecommon.Status(data.Metadata.Status),
 		FirstDeployed: data.FirstDeployed,
 		LastDeployed:  data.LastDeployed,
 		Deleted:       data.Deleted,
 		Description:   data.Description,
-		Annotations:   maps.Clone(data.Revision.Annotations),
+		Annotations:   maps.Clone(data.Metadata.Annotations),
 	}
 
 	rls := &helmrelease.Release{
 		ApplyMethod: data.ApplyMethod,
-		Name:        data.Revision.Name,
-		Namespace:   data.Revision.Namespace,
-		Version:     data.Revision.Version,
+		Name:        data.Metadata.Name,
+		Namespace:   data.Metadata.Namespace,
+		Version:     data.Metadata.Version,
 		Info:        info,
 		Labels:      maps.Clone(data.Labels),
 		Config:      data.Config,
@@ -441,8 +441,8 @@ func revisionDataRelease(data *RevisionData) *helmrelease.Release {
 	return rls
 }
 
-func revisionFromRelease(rls *helmrelease.Release) Revision {
-	return Revision{
+func revisionFromRelease(rls *helmrelease.Release) Metadata {
+	return Metadata{
 		Name:        rls.Name,
 		Namespace:   rls.Namespace,
 		Version:     rls.Version,

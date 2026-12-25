@@ -127,7 +127,7 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 
 	log.Default.Debug(ctx, "Get release")
 
-	revision := release.Revision{Name: releaseName, Namespace: releaseNamespace, Version: opts.Revision}
+	revision := release.Metadata{Name: releaseName, Namespace: releaseNamespace, Version: opts.Revision}
 
 	projection, err := releaseStorage.LoadRevision(ctx, revision, release.LoadRevisionOptions{Resources: true, Archive: !opts.SkipValues})
 	if err != nil {
@@ -266,11 +266,11 @@ func buildReleaseGetProjectionResult(ctx context.Context, data *release.Revision
 		Chart:      chart,
 		Notes:      data.Resources.Notes,
 		Release: &ReleaseGetResultRelease{
-			Name:        data.Revision.Name,
-			Namespace:   data.Revision.Namespace,
-			Revision:    data.Revision.Version,
-			Status:      helmreleasestatus.Status(data.Revision.Status),
-			Annotations: data.Revision.Annotations,
+			Name:        data.Metadata.Name,
+			Namespace:   data.Metadata.Namespace,
+			Revision:    data.Metadata.Version,
+			Status:      helmreleasestatus.Status(data.Metadata.Status),
+			Annotations: data.Metadata.Annotations,
 			Labels:      data.Labels,
 			DeployedAt: &ReleaseGetResultDeployedAt{
 				Human: data.LastDeployed.String(),

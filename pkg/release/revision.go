@@ -11,7 +11,7 @@ import (
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 )
 
-type Revision struct {
+type Metadata struct {
 	Deleting bool `json:"deleting,omitempty"`
 	// Annotations is nil when they must be read from the body: a release held in memory has no
 	// storage annotations, and a release stored by Helm keeps them only in its body.
@@ -27,13 +27,13 @@ type Revision struct {
 	deletingObject string
 }
 
-func NewRevisionFromAccessor(rel helmrel.Accessor) Revision {
+func NewMetadataFromAccessor(rel helmrel.Accessor) Metadata {
 	var annotations map[string]string
 	if rel.Annotations()[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
 		annotations = maps.Clone(rel.Annotations())
 	}
 
-	return Revision{
+	return Metadata{
 		Annotations: annotations,
 		Labels:      maps.Clone(rel.Labels()),
 		Name:        rel.Name(),
@@ -51,11 +51,16 @@ type ReleaseSummary struct {
 	DeployedAt time.Time
 }
 
-// RevisionSummary has either Summary or a row-specific error in DecodeErr.
-type RevisionSummary struct {
-	DecodeErr error
-	Revision  Revision
-	Summary   *ReleaseSummary
+// MetadataWithSummary is a metadata row with the details of its body. ChartName is empty without
+// chart metadata. With DecodeErr the summary fields are empty; the row is still returned.
+type MetadataWithSummary struct {
+	Metadata
+
+	AppVersion   string
+	ChartName    string
+	ChartVersion string
+	DecodeErr    error
+	DeployedAt   time.Time
 }
 
 type ReleaseSummaryChart struct {
@@ -65,9 +70,9 @@ type ReleaseSummaryChart struct {
 }
 
 // DeployedRevisions expects revisions sorted by ascending Version.
-func DeployedRevisions(revisions []Revision) []Revision {
-	revisions = lo.Filter(revisions, func(revision Revision, _ int) bool { return !revision.Deleting })
-	_, lastUninstalledIndex, lastUninstalledFound := lo.FindLastIndexOf(revisions, func(r Revision) bool {
+func DeployedRevisions(revisions []Metadata) []Metadata {
+	revisions = lo.Filter(revisions, func(revision Metadata, _ int) bool { return !revision.Deleting })
+	_, lastUninstalledIndex, lastUninstalledFound := lo.FindLastIndexOf(revisions, func(r Metadata) bool {
 		return r.Status == helmreleasecommon.StatusUninstalled.String() ||
 			r.Status == helmreleasecommon.StatusUninstalling.String()
 	})
@@ -81,17 +86,56 @@ func DeployedRevisions(revisions []Revision) []Revision {
 		revisionsSinceUninstalled = revisions[lastUninstalledIndex+1:]
 	}
 
-	return lo.Filter(revisionsSinceUninstalled, func(r Revision, _ int) bool {
+	return lo.Filter(revisionsSinceUninstalled, func(r Metadata, _ int) bool {
 		return r.Status == helmreleasecommon.StatusDeployed.String() ||
 			r.Status == helmreleasecommon.StatusSuperseded.String()
 	})
 }
 
-func deletingRevisionError(r Revision) error {
+// ReleaseToMetadata returns the storage metadata of the revision with the status of the release,
+// read without the storage. The maps of the result are copies.
+func ReleaseToMetadata(rel *Release) Metadata {
+	metadata := rel.body.metadata
+
+	if rel.body.loader != nil && rel.body.data != nil {
+		// A release stored by Helm keeps its annotations only in its body.
+		metadata.Annotations = nil
+		if annotations := rel.body.data.Metadata.Annotations; annotations[storageAnnotationReleaseVersion] == storageAnnotationReleaseVersionV1 {
+			metadata.Annotations = annotations
+		}
+	}
+
+	metadata.Annotations = maps.Clone(metadata.Annotations)
+	metadata.Labels = maps.Clone(metadata.Labels)
+	metadata.Status = rel.Status().String()
+
+	return metadata
+}
+
+func deletingRevisionError(r Metadata) error {
 	key := r.deletingObject
 	if key == "" {
 		key = storageKey(r.Name, r.Version)
 	}
 
 	return fmt.Errorf("%w: release %s/%s revision %d, storage object %q", ErrRevisionDeleting, r.Namespace, r.Name, r.Version, key)
+}
+
+// metadataWithSummary attaches the decoded body summary to a metadata row. The annotations of the
+// body fill the row when the storage object carries none.
+func metadataWithSummary(revision Metadata, summary *ReleaseSummary) MetadataWithSummary {
+	row := MetadataWithSummary{
+		Metadata:   revision,
+		DeployedAt: summary.DeployedAt,
+	}
+
+	if row.Annotations == nil {
+		row.Annotations = summary.Annotations
+	}
+
+	if summary.Chart != nil {
+		row.AppVersion, row.ChartName, row.ChartVersion = summary.Chart.AppVersion, summary.Chart.Name, summary.Chart.Version
+	}
+
+	return row
 }

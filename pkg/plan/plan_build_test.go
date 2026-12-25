@@ -1410,7 +1410,7 @@ func defaultReleaseInfo(s *BuildPlanSuite, releaseName, releaseNamespace string)
 	rel := defaultRelease(releaseName, releaseNamespace)
 
 	return &plan.ReleaseInfo{
-		Revision: release.Revision{
+		Revision: release.Metadata{
 			Name:      rel.Name,
 			Namespace: rel.Namespace,
 			Status:    rel.Info.Status.String(),
