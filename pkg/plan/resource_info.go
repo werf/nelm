@@ -92,9 +92,9 @@ type BuildResourceInfosOptions struct {
 // ResourceInfos are the results of analyzing the Resources of a release transition in the cluster:
 // what is to be done with every resource and with every release revision. Release is required.
 type ResourceInfos struct {
-	Release     *release.Release
-	Installable []*InstallableResourceInfo
 	Deletable   []*DeletableResourceInfo
+	Installable []*InstallableResourceInfo
+	Release     *release.Release
 	Releases    []*ReleaseInfo
 }
 
@@ -186,9 +186,9 @@ func BuildResourceInfos(ctx context.Context, deployType common.DeployType, resou
 	log.Default.TraceStruct(ctx, delResourceInfos, "Built DeletableResourceInfos:")
 
 	return &ResourceInfos{
-		Release:     resources.Release,
-		Installable: instResourceInfos,
 		Deletable:   delResourceInfos,
+		Installable: instResourceInfos,
+		Release:     resources.Release,
 	}, nil
 }
 

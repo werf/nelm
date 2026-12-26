@@ -18,68 +18,6 @@ import (
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
-func carrierConfigMapSpec(t *testing.T, name, namespace string, annotations map[string]string) *spec.ResourceSpec {
-	t.Helper()
-
-	unstruct := &unstructured.Unstructured{Object: map[string]interface{}{
-		"apiVersion": "v1",
-		"kind":       "ConfigMap",
-		"metadata": map[string]interface{}{
-			"name": name,
-			"annotations": map[string]interface{}{
-				"meta.helm.sh/release-name":      "release",
-				"meta.helm.sh/release-namespace": namespace,
-				"app.kubernetes.io/managed-by":   "Helm",
-			},
-			"labels": map[string]interface{}{
-				"app.kubernetes.io/managed-by": "Helm",
-			},
-		},
-		"data": map[string]interface{}{"key": "value"},
-	}}
-	for k, v := range annotations {
-		unstruct.SetAnnotations(lo.Assign(unstruct.GetAnnotations(), map[string]string{k: v}))
-	}
-
-	resSpec := spec.NewResourceSpec(unstruct, namespace, spec.ResourceSpecOptions{})
-	resSpec.Unstruct.SetNamespace(namespace)
-
-	return resSpec
-}
-
-func TestResourceInfosCarryAnalysisResults(t *testing.T) {
-	cf, err := fake.NewClientFactory(context.Background())
-	require.NoError(t, err)
-
-	resources, err := resource.BuildResources(context.Background(),
-		common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", nil, nil).Release,
-		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "old", "default", nil)},
-		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "cm", "default", nil)},
-		nil, resource.BuildResourcesOptions{},
-	)
-	require.NoError(t, err)
-
-	infos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, resources, false, cf, BuildResourceInfosOptions{})
-	require.NoError(t, err)
-
-	assert.Same(t, resources.Release, infos.Release)
-	require.Len(t, infos.Installable, 1)
-	assert.Equal(t, "cm", infos.Installable[0].Name)
-	assert.Equal(t, ResourceInstallTypeCreate, infos.Installable[0].MustInstall)
-	require.Len(t, infos.Deletable, 1)
-	assert.Equal(t, "old", infos.Deletable[0].Name)
-	assert.Empty(t, infos.Releases, "release infos are attached by the caller")
-
-	relInfos, err := BuildReleaseInfos(context.Background(), common.DeployTypeInitial, nil, infos.Release)
-	require.NoError(t, err)
-
-	infos.Releases = relInfos
-
-	p, err := BuildPlan(context.Background(), infos, BuildPlanOptions{})
-	require.NoError(t, err)
-	assert.True(t, PlanTriggersRelease(p))
-}
-
 func TestBuildPlanReadsNoPredecessorArchives(t *testing.T) {
 	newRel := newTestReleaseForPlan(t.Context(), t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade)
 
@@ -141,4 +79,66 @@ func TestBuildResourceInfosCleansRuntimeMetadataFromCarrier(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, infos.Installable, 1)
 	assert.Equal(t, ResourceInstallTypeUpdate, infos.Installable[0].MustInstall, "the runtime annotation must count as drift when the carrier does not record it")
+}
+
+func TestResourceInfosCarryAnalysisResults(t *testing.T) {
+	cf, err := fake.NewClientFactory(context.Background())
+	require.NoError(t, err)
+
+	resources, err := resource.BuildResources(context.Background(),
+		common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", nil, nil).Release,
+		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "old", "default", nil)},
+		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "cm", "default", nil)},
+		nil, resource.BuildResourcesOptions{},
+	)
+	require.NoError(t, err)
+
+	infos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, resources, false, cf, BuildResourceInfosOptions{})
+	require.NoError(t, err)
+
+	assert.Same(t, resources.Release, infos.Release)
+	require.Len(t, infos.Installable, 1)
+	assert.Equal(t, "cm", infos.Installable[0].Name)
+	assert.Equal(t, ResourceInstallTypeCreate, infos.Installable[0].MustInstall)
+	require.Len(t, infos.Deletable, 1)
+	assert.Equal(t, "old", infos.Deletable[0].Name)
+	assert.Empty(t, infos.Releases, "release infos are attached by the caller")
+
+	relInfos, err := BuildReleaseInfos(context.Background(), common.DeployTypeInitial, nil, infos.Release)
+	require.NoError(t, err)
+
+	infos.Releases = relInfos
+
+	p, err := BuildPlan(context.Background(), infos, BuildPlanOptions{})
+	require.NoError(t, err)
+	assert.True(t, PlanTriggersRelease(p))
+}
+
+func carrierConfigMapSpec(t *testing.T, name, namespace string, annotations map[string]string) *spec.ResourceSpec {
+	t.Helper()
+
+	unstruct := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata": map[string]interface{}{
+			"name": name,
+			"annotations": map[string]interface{}{
+				"meta.helm.sh/release-name":      "release",
+				"meta.helm.sh/release-namespace": namespace,
+				"app.kubernetes.io/managed-by":   "Helm",
+			},
+			"labels": map[string]interface{}{
+				"app.kubernetes.io/managed-by": "Helm",
+			},
+		},
+		"data": map[string]interface{}{"key": "value"},
+	}}
+	for k, v := range annotations {
+		unstruct.SetAnnotations(lo.Assign(unstruct.GetAnnotations(), map[string]string{k: v}))
+	}
+
+	resSpec := spec.NewResourceSpec(unstruct, namespace, spec.ResourceSpecOptions{})
+	resSpec.Unstruct.SetNamespace(namespace)
+
+	return resSpec
 }
