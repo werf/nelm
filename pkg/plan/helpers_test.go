@@ -240,6 +240,24 @@ func newFrozenUpdateReleaseHistory(t *testing.T) *release.History {
 	return history
 }
 
+func testResources(t *testing.T, deployType common.DeployType, name, namespace string, inst []*resource.InstallableResource, del []*resource.DeletableResource) *resource.Resources {
+	t.Helper()
+
+	status := map[common.DeployType]helmreleasecommon.Status{
+		common.DeployTypeInitial:   helmreleasecommon.StatusPendingInstall,
+		common.DeployTypeInstall:   helmreleasecommon.StatusPendingInstall,
+		common.DeployTypeUpgrade:   helmreleasecommon.StatusPendingUpgrade,
+		common.DeployTypeRollback:  helmreleasecommon.StatusPendingRollback,
+		common.DeployTypeUninstall: helmreleasecommon.StatusUninstalling,
+	}[deployType]
+
+	return &resource.Resources{
+		Release:     newTestReleaseForPlan(t.Context(), t, name, namespace, 1, status),
+		Installable: inst,
+		Deletable:   del,
+	}
+}
+
 func buildTestPlan(ops []*Operation, deps map[int][]int) *Plan {
 	p := NewPlan()
 
@@ -382,6 +400,15 @@ func reachesThroughDependsOn(byID map[string]progrep.Operation, from, to string)
 	}
 
 	return false
+}
+
+func resourceInfosFor(rel *release.Release, inst []*InstallableResourceInfo, del []*DeletableResourceInfo, rels []*ReleaseInfo) *ResourceInfos {
+	return &ResourceInfos{
+		Release:     rel,
+		Installable: inst,
+		Deletable:   del,
+		Releases:    rels,
+	}
 }
 
 // Pre-optimization implementation of squashFinalTrackingOperations, kept as a reference to assert

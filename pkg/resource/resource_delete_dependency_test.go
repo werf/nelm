@@ -64,7 +64,7 @@ func TestBuildResourcesDeleteDependencyRequiresState(t *testing.T) {
 			var err error
 
 			require.NotPanics(t, func() {
-				_, _, err = buildTestResources(tt.deployType, previous, current)
+				_, _, err = buildTestResources(t, tt.deployType, previous, current)
 			})
 			require.ErrorContains(t, err, `"state" property must be set`)
 			require.ErrorContains(t, err, deleteDependencyAnnotation)
@@ -108,7 +108,7 @@ func TestBuildResourcesMigratesIncompleteSavedDeleteDependency(t *testing.T) {
 				})}
 				newSpecs := corrected.new(saved.value)
 
-				_, delResources, err := buildTestResources(common.DeployTypeUpgrade, prev, newSpecs)
+				_, delResources, err := buildTestResources(t, common.DeployTypeUpgrade, prev, newSpecs)
 				require.NoError(t, err)
 
 				dep := singleDeleteDependency(t, delResources, "dependent")
@@ -116,13 +116,13 @@ func TestBuildResourcesMigratesIncompleteSavedDeleteDependency(t *testing.T) {
 				require.Equal(t, common.ResourceStateAbsent, dep.ResourceState)
 				require.Equal(t, saved.value, prev[0].Annotations[deleteDependencyAnnotation])
 
-				_, _, err = buildTestResources(common.DeployTypeUpgrade, newSpecs, newSpecs)
+				_, _, err = buildTestResources(t, common.DeployTypeUpgrade, newSpecs, newSpecs)
 				require.NoError(t, err)
 
-				_, _, err = buildTestResources(common.DeployTypeRollback, newSpecs, newSpecs)
+				_, _, err = buildTestResources(t, common.DeployTypeRollback, newSpecs, newSpecs)
 				require.NoError(t, err)
 
-				_, _, err = buildTestResources(common.DeployTypeUninstall, newSpecs, nil)
+				_, _, err = buildTestResources(t, common.DeployTypeUninstall, newSpecs, nil)
 				require.NoError(t, err)
 			})
 		}
@@ -171,7 +171,7 @@ func TestBuildResourcesNewDeleteDependencyFallsBackToInternal(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, _, err := buildTestResources(tt.deployType, tt.prev, tt.new)
+			_, _, err := buildTestResources(t, tt.deployType, tt.prev, tt.new)
 			require.NoError(t, err)
 		})
 	}
@@ -239,7 +239,7 @@ func TestBuildResourcesSavedDeleteDependencyExternality(t *testing.T) {
 				prev = append(prev, defaultDeploymentResourceSpec(testReleaseNamespace))
 			}
 
-			_, delResources, err := buildTestResources(common.DeployTypeUpgrade, prev, nil)
+			_, delResources, err := buildTestResources(t, common.DeployTypeUpgrade, prev, nil)
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, tt.wantErr)
 
@@ -262,10 +262,10 @@ func TestBuildResourcesSavedDeleteDependencyWithTargetInNewRelease(t *testing.T)
 	previous := []*spec.ResourceSpec{dependent}
 	current := []*spec.ResourceSpec{dependent, defaultDeploymentResourceSpec(testReleaseNamespace)}
 
-	_, _, err := buildTestResources(common.DeployTypeUpgrade, previous, current)
+	_, _, err := buildTestResources(t, common.DeployTypeUpgrade, previous, current)
 	require.NoError(t, err)
 
-	_, _, err = buildTestResources(common.DeployTypeUpgrade, current, previous)
+	_, _, err = buildTestResources(t, common.DeployTypeUpgrade, current, previous)
 	require.NoError(t, err)
 }
 
@@ -276,7 +276,7 @@ func TestBuildResourcesUninstallWithIncompleteSavedDeleteDependency(t *testing.T
 				deleteDependencyAnnotation: saved.value,
 			})}
 
-			_, delResources, err := buildTestResources(common.DeployTypeUninstall, prev, nil)
+			_, delResources, err := buildTestResources(t, common.DeployTypeUninstall, prev, nil)
 			require.NoError(t, err)
 			require.False(t, singleDeleteDependency(t, delResources, "dependent").External)
 		})
@@ -287,7 +287,7 @@ func TestBuildResourcesUninstallWithIncompleteSavedDeleteDependency(t *testing.T
 				deleteDependencyAnnotation: saved.value,
 			})}
 
-			instResources, _, err := buildTestResources(common.DeployTypeUninstall, prev, nil)
+			instResources, _, err := buildTestResources(t, common.DeployTypeUninstall, prev, nil)
 			require.NoError(t, err)
 			require.Len(t, instResources, 1)
 			require.Equal(t, "dependent", instResources[0].Name)
@@ -321,7 +321,7 @@ func TestBuildResourcesWarnsOnIncompleteSavedDeleteDependencyFallback(t *testing
 
 			ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
 
-			_, _, err := resource.BuildResources(ctx, common.DeployTypeUpgrade, testReleaseNamespace, prev, nil, nil, resource.BuildResourcesOptions{})
+			_, err := resource.BuildResources(ctx, common.DeployTypeUpgrade, testRelease(t, common.DeployTypeUpgrade), prev, nil, nil, resource.BuildResourcesOptions{})
 			require.NoError(t, err)
 
 			warnings := lo.Filter(strings.Split(out.String(), "\n"), func(line string, _ int) bool {

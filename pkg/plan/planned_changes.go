@@ -3,6 +3,7 @@ package plan
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/goccy/go-yaml"
@@ -79,16 +80,17 @@ func (c *ResourceChange) UDiff(opts common.ResourceDiffOptions) (string, error) 
 }
 
 // Calculate planned changes for informational purposes. Doesn't need the full plan, just having
-// Installable/DeletableResourceInfos is enough. Returns the structured result and shouldn't decide
-// on how to present this data.
-func CalculatePlannedChanges(installableInfos []*InstallableResourceInfo, deletableInfos []*DeletableResourceInfo) ([]*ResourceChange, error) {
-	instInfosByIter := groupInstInfosByIter(installableInfos)
+// ResourceInfos is enough. Returns the structured result and shouldn't decide on how to present
+// this data.
+func CalculatePlannedChanges(infos *ResourceInfos) ([]*ResourceChange, error) {
+	instInfosByIter := groupInstInfosByIter(infos.Installable)
 
 	instChanges, err := buildInstChanges(instInfosByIter)
 	if err != nil {
 		return nil, fmt.Errorf("build installable resource changes: %w", err)
 	}
 
+	deletableInfos := slices.Clone(infos.Deletable)
 	sort.SliceStable(deletableInfos, func(i, j int) bool {
 		return spec.ResourceMetaSortHandler(deletableInfos[i].ResourceMeta, deletableInfos[j].ResourceMeta)
 	})

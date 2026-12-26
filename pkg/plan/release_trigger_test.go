@@ -123,7 +123,7 @@ func TestPlanTriggersRelease(t *testing.T) {
 				delInfos = tt.delInfos()
 			}
 
-			p, err := plan.BuildPlan(context.Background(), instInfos, delInfos, nil, releaseTriggerTestNamespace, plan.BuildPlanOptions{})
+			p, err := plan.BuildPlan(context.Background(), plan.ResourceInfosFor(plan.TestResources(t, common.DeployTypeInitial, releaseTriggerTestRelease, releaseTriggerTestNamespace, nil, nil).Release, instInfos, delInfos, nil), plan.BuildPlanOptions{})
 			require.NoError(t, err)
 
 			planJSON, err := json.Marshal(p)

@@ -25,7 +25,9 @@ func TestBuildPlan_DeleteReleaseUsesRevisionWithoutReleaseBody(t *testing.T) {
 	}
 	require.Nil(t, info.Release, "a delete info must plan without a release body")
 
-	builtPlan, err := BuildPlan(context.Background(), nil, nil, []*ReleaseInfo{info}, "test-ns", BuildPlanOptions{})
+	infos := resourceInfosFor(newTestReleaseForPlan(t.Context(), t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade), nil, nil, []*ReleaseInfo{info})
+
+	builtPlan, err := BuildPlan(context.Background(), infos, BuildPlanOptions{})
 	require.NoError(t, err)
 
 	deleteConfigs := lo.FilterMap(builtPlan.Operations(), func(op *Operation, _ int) (*OperationConfigDeleteRelease, bool) {
@@ -43,13 +45,15 @@ func TestBuildPlan_DeleteReleaseUsesRevisionWithoutReleaseBody(t *testing.T) {
 func TestBuildPlan_FailsStuckPendingRevisionOnlyInFinalStage(t *testing.T) {
 	newRel := newTestReleaseForPlan(t.Context(), t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade)
 
-	infos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []*release.Release{
+	relInfos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []*release.Release{
 		newTestReleaseForPlan(t.Context(), t, "myrelease", "test-ns", 1, helmreleasecommon.StatusDeployed),
 		newTestReleaseForPlan(t.Context(), t, "myrelease", "test-ns", 2, helmreleasecommon.StatusPendingUpgrade),
 	}, newRel)
 	require.NoError(t, err)
 
-	builtPlan, err := BuildPlan(context.Background(), nil, nil, infos, "test-ns", BuildPlanOptions{})
+	infos := resourceInfosFor(newRel, nil, nil, relInfos)
+
+	builtPlan, err := BuildPlan(context.Background(), infos, BuildPlanOptions{})
 	require.NoError(t, err)
 
 	failOpID := OperationID(OperationTypeUpdateRelease, OperationVersionUpdateRelease, 0, releaseID("test-ns", "myrelease", 2))
@@ -67,7 +71,7 @@ func TestBuildPlan_FailsStuckPendingRevisionOnlyInFinalStage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{stageOperationID(common.StageFinal, common.StageStartSuffix)}, lo.Keys(predMap[failOpID]), "the stuck revision is marked failed only after every resource stage completed")
 
-	failurePlan, err := BuildFailurePlan(t.Context(), builtPlan, nil, infos, BuildFailurePlanOptions{})
+	failurePlan, err := BuildFailurePlan(t.Context(), builtPlan, infos, BuildFailurePlanOptions{})
 	require.NoError(t, err)
 
 	_, found = failurePlan.Operation(failOpID)
@@ -75,13 +79,17 @@ func TestBuildPlan_FailsStuckPendingRevisionOnlyInFinalStage(t *testing.T) {
 }
 
 func TestBuildPlan_SupersedeIgnoresRevisionPrunedByHistoryLimit(t *testing.T) {
-	infos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []*release.Release{
+	newRel := newTestReleaseForPlan(t.Context(), t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade)
+
+	relInfos, err := BuildReleaseInfos(context.Background(), common.DeployTypeUpgrade, []*release.Release{
 		newTestReleaseForPlan(t.Context(), t, "myrelease", "test-ns", 1, helmreleasecommon.StatusDeployed),
 		newTestReleaseForPlan(t.Context(), t, "myrelease", "test-ns", 2, helmreleasecommon.StatusDeployed),
-	}, newTestReleaseForPlan(t.Context(), t, "myrelease", "test-ns", 3, helmreleasecommon.StatusPendingUpgrade))
+	}, newRel)
 	require.NoError(t, err)
 
-	builtPlan, err := BuildPlan(context.Background(), nil, nil, infos, "test-ns", BuildPlanOptions{})
+	infos := resourceInfosFor(newRel, nil, nil, relInfos)
+
+	builtPlan, err := BuildPlan(context.Background(), infos, BuildPlanOptions{})
 	require.NoError(t, err)
 
 	for _, version := range []int{1, 2} {

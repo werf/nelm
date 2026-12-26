@@ -14,6 +14,7 @@ import (
 
 	"github.com/werf/kubedog/pkg/dyntracker/statestore"
 	"github.com/werf/nelm/v2/pkg/common"
+	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
@@ -238,12 +239,26 @@ type BuildResourcesOptions struct {
 	// are not validated as installable.
 	DeleteOnlyResSpecs []*spec.ResourceSpec
 	NoPodLogs          bool
+	RuntimeAnnotations map[string]string
+	RuntimeLabels      map[string]string
 }
 
-// Build Installable/DeletableResources from ResourceSpecs. Resulting Resources can be used to
-// construct Installable/DeletableResourceInfos later. Must never contact the cluster, because this
-// is called even when no cluster access allowed.
-func BuildResources(ctx context.Context, deployType common.DeployType, releaseNamespace string, prevRelResSpecs, newRelResSpecs []*spec.ResourceSpec, patchers []spec.ResourcePatcher, opts BuildResourcesOptions) ([]*InstallableResource, []*DeletableResource, error) {
+// Resources of one release transition: the resources to install and to delete, with the release
+// they are built for and the runtime metadata applied to them. Release is required.
+type Resources struct {
+	Deletable          []*DeletableResource
+	Installable        []*InstallableResource
+	Release            *release.Release
+	RuntimeAnnotations map[string]string
+	RuntimeLabels      map[string]string
+}
+
+// Build Resources of a release transition from ResourceSpecs. The namespace comes from rel.
+// Resulting Resources can be used to construct Installable/DeletableResourceInfos later. Must never
+// contact the cluster, because this is called even when no cluster access allowed.
+func BuildResources(ctx context.Context, deployType common.DeployType, rel *release.Release, prevRelResSpecs, newRelResSpecs []*spec.ResourceSpec, patchers []spec.ResourcePatcher, opts BuildResourcesOptions) (*Resources, error) {
+	releaseNamespace := rel.Namespace()
+
 	delCandidateResSpecs := append(slices.Clone(prevRelResSpecs), opts.DeleteOnlyResSpecs...)
 
 	var prevRelDelResources []*DeletableResource
@@ -252,7 +267,7 @@ func BuildResources(ctx context.Context, deployType common.DeployType, releaseNa
 			DefaultDeletePropagation: opts.DefaultDeletePropagation,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("construct deletable resource: %w", err)
+			return nil, fmt.Errorf("construct deletable resource: %w", err)
 		}
 
 		prevRelDelResources = append(prevRelDelResources, deletableRes)
@@ -265,7 +280,7 @@ func BuildResources(ctx context.Context, deployType common.DeployType, releaseNa
 			NoPodLogs:                opts.NoPodLogs,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("construct installable resource: %w", err)
+			return nil, fmt.Errorf("construct installable resource: %w", err)
 		}
 
 		prevRelInstResources = append(prevRelInstResources, installableResource)
@@ -278,7 +293,7 @@ func BuildResources(ctx context.Context, deployType common.DeployType, releaseNa
 			NoPodLogs:                opts.NoPodLogs,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("construct installable resource: %w", err)
+			return nil, fmt.Errorf("construct installable resource: %w", err)
 		}
 
 		newRelInstResources = append(newRelInstResources, installableResource)
@@ -343,7 +358,7 @@ func BuildResources(ctx context.Context, deployType common.DeployType, releaseNa
 				Obj:       unstruct,
 				Ownership: r.Ownership,
 			}); err != nil {
-				return nil, nil, fmt.Errorf("match deployable resource for patching by %q: %w", patcher.Type(), err)
+				return nil, fmt.Errorf("match deployable resource for patching by %q: %w", patcher.Type(), err)
 			} else if !matched {
 				continue
 			}
@@ -358,7 +373,7 @@ func BuildResources(ctx context.Context, deployType common.DeployType, releaseNa
 				Ownership: r.Ownership,
 			})
 			if err != nil {
-				return nil, nil, fmt.Errorf("patch deployable resource by %q: %w", patcher.Type(), err)
+				return nil, fmt.Errorf("patch deployable resource by %q: %w", patcher.Type(), err)
 			}
 
 			unstruct = patchedObj
@@ -378,7 +393,7 @@ func BuildResources(ctx context.Context, deployType common.DeployType, releaseNa
 			NoPodLogs:                opts.NoPodLogs,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("construct deployable resource: %w", err)
+			return nil, fmt.Errorf("construct deployable resource: %w", err)
 		}
 
 		instResources = append(instResources, instRes)
@@ -416,5 +431,11 @@ func BuildResources(ctx context.Context, deployType common.DeployType, releaseNa
 	warnDependencyFallbacks(ctx, prevRelResSpecs, releaseNamespace, prevRelDeployResourceIDs, warned)
 	warnDependencyFallbacks(ctx, newRelResSpecs, releaseNamespace, newRelDeployResourceIDs, warned)
 
-	return instResources, delResources, nil
+	return &Resources{
+		Deletable:          delResources,
+		Installable:        instResources,
+		Release:            rel,
+		RuntimeAnnotations: opts.RuntimeAnnotations,
+		RuntimeLabels:      opts.RuntimeLabels,
+	}, nil
 }

@@ -60,7 +60,7 @@ func TestBuildResourcesDependencyFallbackForAllResources(t *testing.T) {
 
 					ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
 
-					_, _, err := resource.BuildResources(ctx, deployType, testReleaseNamespace, previous, current, nil, resource.BuildResourcesOptions{})
+					_, err := resource.BuildResources(ctx, deployType, testRelease(t, deployType), previous, current, nil, resource.BuildResourcesOptions{})
 					if tt.wantErr != "" {
 						require.ErrorContains(t, err, tt.wantErr)
 						require.Empty(t, out.String())
@@ -115,7 +115,7 @@ func TestBuildResourcesDependencyFallbackWarningsAreNotDuplicated(t *testing.T) 
 			var out bytes.Buffer
 
 			ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
-			_, _, err := resource.BuildResources(ctx, common.DeployTypeUpgrade, testReleaseNamespace,
+			_, err := resource.BuildResources(ctx, common.DeployTypeUpgrade, testRelease(t, common.DeployTypeUpgrade),
 				[]*spec.ResourceSpec{previous}, []*spec.ResourceSpec{current}, nil, resource.BuildResourcesOptions{})
 			require.NoError(t, err)
 			require.Equal(t, 1, strings.Count(out.String(), annotation))
@@ -153,7 +153,7 @@ func TestBuildResourcesDependencyWarningsUseRelevantRevisions(t *testing.T) {
 				var out bytes.Buffer
 
 				ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
-				_, _, err := resource.BuildResources(ctx, deployType, testReleaseNamespace, previous, current, nil, resource.BuildResourcesOptions{})
+				_, err := resource.BuildResources(ctx, deployType, testRelease(t, deployType), previous, current, nil, resource.BuildResourcesOptions{})
 				require.NoError(t, err)
 
 				var deployWarnings int
@@ -216,7 +216,7 @@ func TestBuildResourcesDependencyWarningsWithCanceledContext(t *testing.T) {
 					var err error
 
 					require.NotPanics(t, func() {
-						_, _, err = resource.BuildResources(ctx, common.DeployTypeUpgrade, testReleaseNamespace, prev, prev, nil, resource.BuildResourcesOptions{})
+						_, err = resource.BuildResources(ctx, common.DeployTypeUpgrade, testRelease(t, common.DeployTypeUpgrade), prev, prev, nil, resource.BuildResourcesOptions{})
 					})
 
 					if tt.wantErr != "" {
@@ -288,10 +288,12 @@ func TestBuildResourcesUninstallDeployWarningsOnlyForInstalledResources(t *testi
 			var out bytes.Buffer
 
 			ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
-			inst, _, err := resource.BuildResources(ctx, common.DeployTypeUninstall, testReleaseNamespace, previous, nil, patchers, resource.BuildResourcesOptions{})
+			resources, err := resource.BuildResources(ctx, common.DeployTypeUninstall, testRelease(t, common.DeployTypeUninstall), previous, nil, patchers, resource.BuildResourcesOptions{})
 			require.NoError(t, err)
 			require.Equal(t, tt.wantWarnings, strings.Count(out.String(), deployDependencyAnnotation))
 			require.Equal(t, 1, strings.Count(out.String(), deleteDependencyAnnotation))
+
+			inst := resources.Installable
 
 			if tt.wantInstall {
 				require.Len(t, inst, 1)
@@ -312,12 +314,12 @@ func TestBuildResourcesWarnsOnPatchedDependencyFallback(t *testing.T) {
 	var out bytes.Buffer
 
 	ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
-	resources, _, err := resource.BuildResources(ctx, common.DeployTypeInitial, testReleaseNamespace, nil,
+	resources, err := resource.BuildResources(ctx, common.DeployTypeInitial, testRelease(t, common.DeployTypeInitial), nil,
 		[]*spec.ResourceSpec{resSpec}, []spec.ResourcePatcher{patcher}, resource.BuildResourcesOptions{})
 	require.NoError(t, err)
-	require.Len(t, resources, 1)
-	require.Len(t, resources[0].ManualDependencies, 1)
-	require.False(t, resources[0].ManualDependencies[0].External)
+	require.Len(t, resources.Installable, 1)
+	require.Len(t, resources.Installable[0].ManualDependencies, 1)
+	require.False(t, resources.Installable[0].ManualDependencies[0].External)
 	require.Equal(t, 1, strings.Count(out.String(), deployDependencyAnnotation))
 	require.NotContains(t, resSpec.Annotations, deployDependencyAnnotation)
 }

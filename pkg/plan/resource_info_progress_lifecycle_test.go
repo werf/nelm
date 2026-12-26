@@ -47,10 +47,11 @@ func TestBuildResourceInfosDeletionErrorLifecycle(t *testing.T) {
 
 	result := make(chan error, 1)
 	go func() {
-		_, _, err := BuildResourceInfos(context.Background(), common.DeployTypeUpgrade, "release", "default",
-			[]*resource.InstallableResource{lifecycleInstallable("install", common.StageInstall)},
-			[]*resource.DeletableResource{{ResourceMeta: makeResourceMeta("delete", "default", gvkConfigMap)}}, false,
-			&analysisLifecycleClientFactory{ClientFactorier: cf, client: client}, BuildResourceInfosOptions{
+		_, err := BuildResourceInfos(context.Background(),
+			common.DeployTypeUpgrade, testResources(t, common.DeployTypeUpgrade, "release", "default",
+				[]*resource.InstallableResource{lifecycleInstallable("install", common.StageInstall)},
+				[]*resource.DeletableResource{{ResourceMeta: makeResourceMeta("delete", "default", gvkConfigMap)}}),
+			false, &analysisLifecycleClientFactory{ClientFactorier: cf, client: client}, BuildResourceInfosOptions{
 				OnResourceAnalyzed: func(ctx context.Context) {
 					close(callbackEntered)
 					<-releaseCallback
@@ -155,9 +156,11 @@ func TestBuildResourceInfosInstallErrorLifecycle(t *testing.T) {
 
 			result := make(chan error, 1)
 			go func() {
-				_, _, err := BuildResourceInfos(ctx, common.DeployTypeUpgrade, "release", "default",
-					[]*resource.InstallableResource{lifecycleInstallable("install", common.StageInstall)},
-					[]*resource.DeletableResource{{ResourceMeta: makeResourceMeta("delete", "default", gvkConfigMap)}}, false, factory, BuildResourceInfosOptions{
+				_, err := BuildResourceInfos(ctx,
+					common.DeployTypeUpgrade, testResources(t, common.DeployTypeUpgrade, "release", "default",
+						[]*resource.InstallableResource{lifecycleInstallable("install", common.StageInstall)},
+						[]*resource.DeletableResource{{ResourceMeta: makeResourceMeta("delete", "default", gvkConfigMap)}}),
+					false, factory, BuildResourceInfosOptions{
 						NetworkParallelism: 2,
 						OnResourceAnalyzed: func(ctx context.Context) {
 							close(callbackEntered)
@@ -308,13 +311,10 @@ func TestBuildResourceInfosSuccessfulMixedLifecycle(t *testing.T) {
 
 			finished := make(chan struct{})
 
-			var (
-				instInfos []*InstallableResourceInfo
-				delInfos  []*DeletableResourceInfo
-			)
+			var infos *ResourceInfos
 
 			go func() {
-				instInfos, delInfos, err = BuildResourceInfos(ctx, common.DeployTypeUpgrade, "release", "default", instResources, delResources, false, cf, opts)
+				infos, err = BuildResourceInfos(ctx, common.DeployTypeUpgrade, testResources(t, common.DeployTypeUpgrade, "release", "default", instResources, delResources), false, cf, opts)
 
 				close(finished)
 			}()
@@ -344,8 +344,8 @@ func TestBuildResourceInfosSuccessfulMixedLifecycle(t *testing.T) {
 
 			close(calls)
 			require.NoError(t, err)
-			require.Len(t, instInfos, 4)
-			require.Len(t, delInfos, 2)
+			require.Len(t, infos.Installable, 4)
+			require.Len(t, infos.Deletable, 2)
 
 			if withCallback {
 				assert.Len(t, calls, 5)

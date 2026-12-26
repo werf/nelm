@@ -368,12 +368,14 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build resources")
 
-	instResources, delResources, err := resource.BuildResources(ctx, deployType, releaseNamespace, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
+	resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 		spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
 		spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
 	}, resource.BuildResourcesOptions{
 		DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
 		DeleteOnlyResSpecs:       lastDeployedOnlyResSpecs,
+		RuntimeLabels:            opts.ExtraRuntimeLabels,
+		RuntimeAnnotations:       opts.ExtraRuntimeAnnotations,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build resources: %w", err)
@@ -381,7 +383,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Locally validate resources")
 
-	if err := resource.ValidateLocal(ctx, releaseNamespace, instResources, opts.ResourceValidationOptions); err != nil {
+	if err := resource.ValidateLocal(ctx, resources, opts.ResourceValidationOptions); err != nil {
 		return nil, fmt.Errorf("locally validate resources: %w", err)
 	}
 
@@ -397,13 +399,11 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		}
 	}
 
-	instResInfos, delResInfos, err := plan.BuildResourceInfos(ctx, deployType, releaseName, releaseNamespace, instResources, delResources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
+	resInfos, err := plan.BuildResourceInfos(ctx, deployType, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
 		DiffPatches:                        patches.Diff,
 		NetworkParallelism:                 opts.NetworkParallelism,
 		NoRemoveManualChanges:              opts.NoRemoveManualChanges,
 		LastDeployedOrLastRelResourceSpecs: lastDeployedOrLastRelResSpecs,
-		ExtraRuntimeAnnotations:            opts.ExtraRuntimeAnnotations,
-		ExtraRuntimeLabels:                 opts.ExtraRuntimeLabels,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build resource infos: %w", err)
@@ -411,7 +411,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Remotely validate resources")
 
-	if err := plan.ValidateRemote(releaseName, releaseNamespace, instResInfos, opts.ForceAdoption); err != nil {
+	if err := plan.ValidateRemote(resInfos, opts.ForceAdoption); err != nil {
 		return nil, fmt.Errorf("remotely validate resources: %w", err)
 	}
 
@@ -429,7 +429,9 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Build install plan")
 
-	installPlan, err := plan.BuildPlan(ctx, instResInfos, delResInfos, relInfos, releaseNamespace, plan.BuildPlanOptions{
+	resInfos.Releases = relInfos
+
+	installPlan, err := plan.BuildPlan(ctx, resInfos, plan.BuildPlanOptions{
 		NoFinalTracking: opts.NoFinalTracking,
 	})
 	if err != nil {
@@ -437,6 +439,8 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 		return nil, fmt.Errorf("%w: install: %w", ErrBuildPlan, err)
 	}
+
+	instResInfos := resInfos.Installable
 
 	if opts.InstallGraphPath != "" {
 		if err := savePlanAsDot(installPlan, opts.InstallGraphPath); err != nil {
@@ -464,7 +468,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 
 	log.Default.Debug(ctx, "Calculate planned changes")
 
-	changes, err := plan.CalculatePlannedChanges(instResInfos, delResInfos)
+	changes, err := plan.CalculatePlannedChanges(resInfos)
 	if err != nil {
 		return nil, fmt.Errorf("calculate planned changes: %w", err)
 	}

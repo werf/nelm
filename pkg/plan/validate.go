@@ -12,9 +12,9 @@ import (
 )
 
 // Should only be called if cluster access is allowed.
-func ValidateRemote(releaseName, releaseNamespace string, installableResourceInfos []*InstallableResourceInfo, forceAdoption bool) error {
+func ValidateRemote(infos *ResourceInfos, forceAdoption bool) error {
 	if !forceAdoption {
-		if err := validateAdoptableResources(releaseName, releaseNamespace, installableResourceInfos); err != nil {
+		if err := validateAdoptableResources(infos.Release.Name(), infos.Release.Namespace(), infos.Installable); err != nil {
 			return fmt.Errorf("validate adoptable resources: %w", err)
 		}
 	}

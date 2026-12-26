@@ -124,7 +124,7 @@ func TestBuildFailurePlan(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			failurePlan, err := BuildFailurePlan(t.Context(), buildTestPlan(tt.failedPlanOps, nil), tt.installableInfos, tt.releaseInfos, BuildFailurePlanOptions{})
+			failurePlan, err := BuildFailurePlan(t.Context(), buildTestPlan(tt.failedPlanOps, nil), resourceInfosFor(failedRelease, tt.installableInfos, nil, tt.releaseInfos), BuildFailurePlanOptions{})
 			require.NoError(t, err)
 
 			assert.Equal(t, tt.expectedOperations, meaningfulOperationIDs(failurePlan))
@@ -137,7 +137,9 @@ func TestBuildFailurePlanAfterPlanWithoutFinalTracking(t *testing.T) {
 	hook := realInstallableInfo("hook", common.StagePostInstall)
 	hook.MustDeleteOnFailedInstall = true
 
-	failedPlan, err := BuildPlan(context.Background(), []*InstallableResourceInfo{app, hook}, nil, nil, "default", BuildPlanOptions{NoFinalTracking: true})
+	infos := resourceInfosFor(newTestReleaseForPlan(t.Context(), t, "app", "default", 1, helmreleasestatus.StatusPendingInstall), []*InstallableResourceInfo{app, hook}, nil, nil)
+
+	failedPlan, err := BuildPlan(context.Background(), infos, BuildPlanOptions{NoFinalTracking: true})
 	require.NoError(t, err)
 
 	appTrackOp := lo.Must(failedPlan.Operation(OperationID(OperationTypeTrackReadiness, OperationVersionTrackReadiness, 0, app.ID())))
@@ -146,7 +148,7 @@ func TestBuildFailurePlanAfterPlanWithoutFinalTracking(t *testing.T) {
 	_, found := failedPlan.Operation(OperationID(OperationTypeTrackReadiness, OperationVersionTrackReadiness, 0, hook.ID()))
 	require.False(t, found)
 
-	failurePlan, err := BuildFailurePlan(t.Context(), failedPlan, []*InstallableResourceInfo{app, hook}, nil, BuildFailurePlanOptions{NoFinalTracking: true})
+	failurePlan, err := BuildFailurePlan(t.Context(), failedPlan, infos, BuildFailurePlanOptions{NoFinalTracking: true})
 	require.NoError(t, err)
 
 	assert.Empty(t, meaningfulOperationIDs(failurePlan))
@@ -161,7 +163,7 @@ func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
 
 	infos, err := BuildUninstallReleaseInfos(context.Background(), []release.Metadata{revision}, stored)
 	require.NoError(t, err)
-	uninstall, err := BuildPlan(context.Background(), nil, nil, infos, revision.Namespace, BuildPlanOptions{})
+	uninstall, err := BuildPlan(context.Background(), resourceInfosFor(stored, nil, nil, infos), BuildPlanOptions{})
 	require.NoError(t, err)
 
 	relID := releaseID(revision.Namespace, revision.Name, revision.Version)
@@ -182,7 +184,7 @@ func TestUninstallPlanAndFailurePlanUseProjectedRelease(t *testing.T) {
 
 	updateOp.Status = OperationStatusCompleted
 
-	failure, err := BuildFailurePlan(t.Context(), uninstall, nil, infos, BuildFailurePlanOptions{})
+	failure, err := BuildFailurePlan(t.Context(), uninstall, resourceInfosFor(stored, nil, nil, infos), BuildFailurePlanOptions{})
 	require.NoError(t, err)
 	require.Equal(t, []string{updateOpID}, meaningfulOperationIDs(failure))
 

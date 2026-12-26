@@ -40,14 +40,6 @@ func ResourcePolicies(meta *spec.ResourceMeta, releaseNamespace string) []common
 	return policies
 }
 
-// Whether changes to the resource can trigger a new release on their own. Anything but an exact
-// "false" means true, since resources from previously stored releases were never validated.
-func TriggersRelease(annotations map[string]string) bool {
-	_, value, found := spec.FindAnnotationOrLabelByKeyPattern(annotations, common.AnnotationKeyPatternTriggersRelease)
-
-	return !found || value != "false"
-}
-
 func ValidateResourcePolicy(meta *spec.ResourceMeta) error {
 	if key, value, found := spec.FindAnnotationOrLabelByKeyPattern(meta.Annotations, common.AnnotationKeyPatternWerfResourcePolicy); found {
 		if value == "" {

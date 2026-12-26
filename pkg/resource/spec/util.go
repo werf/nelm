@@ -34,6 +34,14 @@ func ParseKubectlResourceStringtoGVK(resource string, restMapper meta.RESTMapper
 	return gvk, nil
 }
 
+// Whether changes to the resource can trigger a new release on their own. Anything but an exact
+// "false" means true, since resources from previously stored releases were never validated.
+func TriggersRelease(annotations map[string]string) bool {
+	_, value, found := FindAnnotationOrLabelByKeyPattern(annotations, common.AnnotationKeyPatternTriggersRelease)
+
+	return !found || value != "false"
+}
+
 func FindAnnotationOrLabelByKeyPattern(annotationsOrLabels map[string]string, pattern *regexp.Regexp) (key, value string, found bool) {
 	key, found = lo.FindKeyBy(annotationsOrLabels, func(k, _ string) bool {
 		return pattern.MatchString(k)

@@ -53,7 +53,7 @@ func (s *ResourcePolicyLiveSuite) TestChartPolicyStillSuppressesDeleteOnSucceede
 		localRes.DeleteOnSucceeded = true
 		localRes.ResourcePolicies = []common.ResourcePolicy{common.ResourcePolicySkipDelete}
 
-		resInfos, err := plan.BuildInstallableResourceInfo(context.Background(), localRes, common.DeployTypeInitial, s.releaseNamespace, false, true, s.clientFactory, plan.BuildResourceInfosOptions{}, nil)
+		resInfos, err := plan.BuildInstallableResourceInfo(context.Background(), localRes, common.DeployTypeInitial, s.releaseNamespace, false, true, s.clientFactory, plan.BuildResourceInfosOptions{}, nil, nil, nil)
 		s.Require().NoError(err)
 		s.Require().NotEmpty(resInfos)
 		s.Require().False(resInfos[0].MustDeleteOnSuccessfulInstall, "chart-side skip-delete must still suppress delete-on-succeeded")
@@ -96,7 +96,7 @@ func (s *ResourcePolicyLiveSuite) TestLiveOnlyPolicySuppressesDeleteOnFailed() {
 			localRes := updatedInstallableResource(&s.Suite, s.releaseName, s.releaseNamespace)
 			localRes.DeleteOnFailed = true
 
-			resInfos, err := plan.BuildInstallableResourceInfo(context.Background(), localRes, common.DeployTypeInitial, s.releaseNamespace, false, true, s.clientFactory, plan.BuildResourceInfosOptions{}, nil)
+			resInfos, err := plan.BuildInstallableResourceInfo(context.Background(), localRes, common.DeployTypeInitial, s.releaseNamespace, false, true, s.clientFactory, plan.BuildResourceInfosOptions{}, nil, nil, nil)
 			s.Require().NoError(err)
 			s.Require().NotEmpty(resInfos)
 			s.Require().Equal(plan.ResourceInstallTypeUpdate, resInfos[0].MustInstall)
@@ -118,7 +118,7 @@ func (s *ResourcePolicyLiveSuite) TestLiveOnlyPolicySuppressesDeleteOnSucceeded(
 			localRes := defaultInstallableResource(s.releaseName, s.releaseNamespace)
 			localRes.DeleteOnSucceeded = true
 
-			resInfos, err := plan.BuildInstallableResourceInfo(context.Background(), localRes, common.DeployTypeInitial, s.releaseNamespace, false, true, s.clientFactory, plan.BuildResourceInfosOptions{}, nil)
+			resInfos, err := plan.BuildInstallableResourceInfo(context.Background(), localRes, common.DeployTypeInitial, s.releaseNamespace, false, true, s.clientFactory, plan.BuildResourceInfosOptions{}, nil, nil, nil)
 			s.Require().NoError(err)
 			s.Require().NotEmpty(resInfos)
 			s.Require().Equal(plan.ResourceInstallTypeNone, resInfos[0].MustInstall)

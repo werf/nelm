@@ -423,8 +423,8 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 	var (
 		installPlan  *plan.Plan
 		newRelease   *release.Release
+		resInfos     *plan.ResourceInfos
 		instResInfos []*plan.InstallableResourceInfo
-		relInfos     []*plan.ReleaseInfo
 	)
 
 	if usePlan {
@@ -441,8 +441,12 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		newRelease = planArtifact.Data.Release
 
-		instResInfos = planArtifact.Data.InstallableResourceInfos
-		relInfos = planArtifact.Data.ReleaseInfos
+		resInfos = &plan.ResourceInfos{
+			Release:     newRelease,
+			Installable: planArtifact.Data.InstallableResourceInfos,
+			Releases:    planArtifact.Data.ReleaseInfos,
+		}
+		instResInfos = resInfos.Installable
 	} else {
 		prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed
 
@@ -639,13 +643,15 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		log.Default.Debug(ctx, "Build resources")
 
-		instResources, delResources, err := resource.BuildResources(ctx, deployType, releaseNamespace, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
+		resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 			spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
 			spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
 		}, resource.BuildResourcesOptions{
 			DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
 			DeleteOnlyResSpecs:       lastDeployedOnlyResSpecs,
 			NoPodLogs:                opts.NoPodLogs,
+			RuntimeLabels:            opts.ExtraRuntimeLabels,
+			RuntimeAnnotations:       opts.ExtraRuntimeAnnotations,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("build resources: %w", err)
@@ -653,13 +659,11 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		log.Default.Debug(ctx, "Locally validate resources")
 
-		if err := resource.ValidateLocal(ctx, releaseNamespace, instResources, opts.ResourceValidationOptions); err != nil {
+		if err := resource.ValidateLocal(ctx, resources, opts.ResourceValidationOptions); err != nil {
 			return nil, fmt.Errorf("locally validate resources: %w", err)
 		}
 
 		log.Default.Debug(ctx, "Build resource infos")
-
-		var delResInfos []*plan.DeletableResourceInfo
 
 		lastDeployedOrLastRelease := lo.Ternary(prevDeployedRelease != nil, prevDeployedRelease, prevRelease)
 
@@ -674,19 +678,17 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		var onResourceAnalyzed func(context.Context)
 		if phaseReporter != nil {
 			phaseReporter.ReportPhase(ctx, progrep.PhaseKindAnalyzing, plan.ReportPhaseOptions{
-				AnalyzeDetails: &progrep.AnalyzeDetails{Total: len(instResources) + len(delResources)},
+				AnalyzeDetails: &progrep.AnalyzeDetails{Total: len(resources.Installable) + len(resources.Deletable)},
 			})
 			onResourceAnalyzed = phaseReporter.ReportAnalyzedResource
 		}
 
-		instResInfos, delResInfos, err = plan.BuildResourceInfos(ctx, deployType, releaseName, releaseNamespace, instResources, delResources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
+		resInfos, err = plan.BuildResourceInfos(ctx, deployType, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
 			OnResourceAnalyzed:                 onResourceAnalyzed,
 			DiffPatches:                        diffPatches,
 			NetworkParallelism:                 opts.NetworkParallelism,
 			NoRemoveManualChanges:              opts.NoRemoveManualChanges,
 			LastDeployedOrLastRelResourceSpecs: lastDeployedOrLastRelResSpecs,
-			ExtraRuntimeAnnotations:            opts.ExtraRuntimeAnnotations,
-			ExtraRuntimeLabels:                 opts.ExtraRuntimeLabels,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("build resource infos: %w", err)
@@ -699,7 +701,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 		log.Default.Debug(ctx, "Remotely validate resources")
 
-		if err := plan.ValidateRemote(releaseName, releaseNamespace, instResInfos, opts.ForceAdoption); err != nil {
+		if err := plan.ValidateRemote(resInfos, opts.ForceAdoption); err != nil {
 			return nil, fmt.Errorf("remotely validate resources: %w", err)
 		}
 
@@ -710,14 +712,16 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 			return nil, fmt.Errorf("load deployed and pending releases: %w", err)
 		}
 
-		relInfos, err = plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newRelease)
+		relInfos, err := plan.BuildReleaseInfos(ctx, deployType, prevDeployedReleases, newRelease)
 		if err != nil {
 			return nil, fmt.Errorf("build release infos: %w", err)
 		}
 
 		log.Default.Debug(ctx, "Build install plan")
 
-		installPlan, err = plan.BuildPlan(ctx, instResInfos, delResInfos, relInfos, releaseNamespace, plan.BuildPlanOptions{
+		resInfos.Releases = relInfos
+
+		installPlan, err = plan.BuildPlan(ctx, resInfos, plan.BuildPlanOptions{
 			NoFinalTracking: opts.NoFinalTracking,
 		})
 		if err != nil {
@@ -725,6 +729,8 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 
 			return nil, fmt.Errorf("%w: install: %w", ErrBuildPlan, err)
 		}
+
+		instResInfos = resInfos.Installable
 	}
 
 	if opts.InstallGraphPath != "" {
@@ -864,7 +870,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		failureCtx, failureCtxCancelFn := newFailureContext(trackingCtx, opts.Timeout)
 		defer failureCtxCancelFn()
 
-		runFailurePlanResult, nonCritErrs, critErrs := runFailurePlan(failureCtx, releaseNamespace, installPlan, instResInfos, relInfos, taskStore, logStore, informerFactory, history, clientFactory, runFailureInstallPlanOptions{
+		runFailurePlanResult, nonCritErrs, critErrs := runFailurePlan(failureCtx, releaseNamespace, installPlan, resInfos, taskStore, logStore, informerFactory, history, clientFactory, runFailureInstallPlanOptions{
 			LegacyProgressReporter: reporter,
 			TrackingOptions:        opts.TrackingOptions,
 			NetworkParallelism:     opts.NetworkParallelism,
@@ -1200,12 +1206,14 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 
 	log.Default.Debug(ctx, "Build resources")
 
-	instResources, delResources, err := resource.BuildResources(ctx, common.DeployTypeRollback, releaseNamespace, failedRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
+	resources, err := resource.BuildResources(ctx, common.DeployTypeRollback, newRelease, failedRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 		spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
 		spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
 	}, resource.BuildResourcesOptions{
 		DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
 		NoPodLogs:                opts.NoPodLogs,
+		RuntimeLabels:            opts.ExtraRuntimeLabels,
+		RuntimeAnnotations:       opts.ExtraRuntimeAnnotations,
 	})
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("build resources: %w", err))
@@ -1213,7 +1221,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 
 	log.Default.Debug(ctx, "Locally validate resources")
 
-	if err := resource.ValidateLocal(ctx, releaseNamespace, instResources, opts.ResourceValidationOptions); err != nil {
+	if err := resource.ValidateLocal(ctx, resources, opts.ResourceValidationOptions); err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("locally validate resources: %w", err))
 	}
 
@@ -1229,13 +1237,11 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("resolve patches: %w", err))
 	}
 
-	instResInfos, delResInfos, err := plan.BuildResourceInfos(ctx, common.DeployTypeRollback, releaseName, releaseNamespace, instResources, delResources, true, clientFactory, plan.BuildResourceInfosOptions{
+	resInfos, err := plan.BuildResourceInfos(ctx, common.DeployTypeRollback, resources, true, clientFactory, plan.BuildResourceInfosOptions{
 		DiffPatches:                        patches.Diff,
 		NetworkParallelism:                 opts.NetworkParallelism,
 		NoRemoveManualChanges:              opts.NoRemoveManualChanges,
 		LastDeployedOrLastRelResourceSpecs: lastDeployedOrLastRelResSpecs,
-		ExtraRuntimeAnnotations:            opts.ExtraRuntimeAnnotations,
-		ExtraRuntimeLabels:                 opts.ExtraRuntimeLabels,
 	})
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("build resource infos: %w", err))
@@ -1243,7 +1249,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 
 	log.Default.Debug(ctx, "Remotely validate resources")
 
-	if err := plan.ValidateRemote(releaseName, releaseNamespace, instResInfos, opts.ForceAdoption); err != nil {
+	if err := plan.ValidateRemote(resInfos, opts.ForceAdoption); err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("remotely validate resources: %w", err))
 	}
 
@@ -1261,12 +1267,16 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 
 	log.Default.Debug(ctx, "Build rollback plan")
 
-	rollbackPlan, err := plan.BuildPlan(ctx, instResInfos, delResInfos, relInfos, releaseNamespace, plan.BuildPlanOptions{
+	resInfos.Releases = relInfos
+
+	rollbackPlan, err := plan.BuildPlan(ctx, resInfos, plan.BuildPlanOptions{
 		NoFinalTracking: opts.NoFinalTracking,
 	})
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("%w: rollback: %w", ErrBuildPlan, err))
 	}
+
+	instResInfos := resInfos.Installable
 
 	if opts.RollbackGraphPath != "" {
 		if err := savePlanAsDot(rollbackPlan, opts.RollbackGraphPath); err != nil {
@@ -1317,7 +1327,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 	})
 
 	if executePlanErr != nil {
-		runFailurePlanResult, nonCrErrs, crErrs := runFailurePlan(ctx, releaseNamespace, rollbackPlan, instResInfos, relInfos, taskStore, logStore, informerFactory, history, clientFactory, runFailureInstallPlanOptions{
+		runFailurePlanResult, nonCrErrs, crErrs := runFailurePlan(ctx, releaseNamespace, rollbackPlan, resInfos, taskStore, logStore, informerFactory, history, clientFactory, runFailureInstallPlanOptions{
 			TrackingOptions:    opts.TrackingOptions,
 			NetworkParallelism: opts.NetworkParallelism,
 		})

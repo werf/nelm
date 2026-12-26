@@ -915,7 +915,9 @@ func TestStartPlan_RealPlansFormSingleChainedGraph(t *testing.T) {
 		MustFailOnFailedDeploy: true,
 	}}
 
-	installPlan, err := BuildPlan(context.Background(), infos, nil, relInfos, "default", BuildPlanOptions{})
+	resources := resourceInfosFor(relInfos[0].Release, infos, nil, relInfos)
+
+	installPlan, err := BuildPlan(context.Background(), resources, BuildPlanOptions{})
 	require.NoError(t, err)
 
 	startTestPlan(reporter, installPlan, infos, StartPlanOptions{})
@@ -956,7 +958,7 @@ func TestStartPlan_RealPlansFormSingleChainedGraph(t *testing.T) {
 	reportOperationStatus(lo.Must(installPlan.Operation(mainTrackID)), OperationStatusFailed, reporter)
 	drainChannel(ch)
 
-	failurePlan, err := BuildFailurePlan(t.Context(), installPlan, infos, relInfos, BuildFailurePlanOptions{})
+	failurePlan, err := BuildFailurePlan(t.Context(), installPlan, resources, BuildFailurePlanOptions{})
 	require.NoError(t, err)
 	require.NotEmpty(t, failurePlan.Operations())
 

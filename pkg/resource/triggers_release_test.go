@@ -65,7 +65,7 @@ func TestTriggersRelease(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, resource.TriggersRelease(tt.annotations))
+			assert.Equal(t, tt.want, spec.TriggersRelease(tt.annotations))
 		})
 	}
 }

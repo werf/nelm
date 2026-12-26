@@ -20,6 +20,7 @@ import (
 	"github.com/werf/nelm/v2/pkg/featgate"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
+	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 	"github.com/werf/nelm/v2/pkg/util"
@@ -80,8 +81,6 @@ type DeletableResourceInfo struct {
 
 type BuildResourceInfosOptions struct {
 	DiffPatches                        []*spec.CompiledPatch
-	ExtraRuntimeAnnotations            map[string]string
-	ExtraRuntimeLabels                 map[string]string
 	LastDeployedOrLastRelResourceSpecs []*spec.ResourceSpec
 	NetworkParallelism                 int
 	NoRemoveManualChanges              bool
@@ -90,11 +89,26 @@ type BuildResourceInfosOptions struct {
 	OnResourceAnalyzed func(context.Context)
 }
 
-// From Installable/DeletableResource builds Installable/DeletableResourceInfo. If you can do
-// something earlier than in BuildReleaseInfos - do it there. Here you can access the cluster to get
-// more info, and here we actually decide what to do with each resource. Initially all this logic
-// was in BuildPlan, but it became way too complex, so we extracted it here.
-func BuildResourceInfos(ctx context.Context, deployType common.DeployType, releaseName, releaseNamespace string, instResources []*resource.InstallableResource, delResources []*resource.DeletableResource, prevReleaseFailed bool, clientFactory kube.ClientFactorier, opts BuildResourceInfosOptions) (instResourceInfos []*InstallableResourceInfo, delResourceInfos []*DeletableResourceInfo, err error) {
+// ResourceInfos are the results of analyzing the Resources of a release transition in the cluster:
+// what is to be done with every resource and with every release revision. Release is required.
+type ResourceInfos struct {
+	Deletable   []*DeletableResourceInfo
+	Installable []*InstallableResourceInfo
+	Release     *release.Release
+	Releases    []*ReleaseInfo
+}
+
+// From Resources builds ResourceInfos. If you can do something earlier than in BuildReleaseInfos -
+// do it there. Here you can access the cluster to get more info, and here we actually decide what
+// to do with each resource. Initially all this logic was in BuildPlan, but it became way too
+// complex, so we extracted it here. The release coordinates come from the resources' release;
+// ReleaseInfos are built by the caller and attached to the result.
+func BuildResourceInfos(ctx context.Context, deployType common.DeployType, resources *resource.Resources, prevReleaseFailed bool, clientFactory kube.ClientFactorier, opts BuildResourceInfosOptions) (*ResourceInfos, error) {
+	releaseName := resources.Release.Name()
+	releaseNamespace := resources.Release.Namespace()
+	instResources := resources.Installable
+	delResources := resources.Deletable
+
 	analysisCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -105,7 +119,7 @@ func BuildResourceInfos(ctx context.Context, deployType common.DeployType, relea
 	instResourcesPool := pool.NewWithResults[[]*InstallableResourceInfo]().WithContext(analysisCtx).WithMaxGoroutines(routines).WithCancelOnError().WithFirstError()
 	for _, res := range instResources {
 		instResourcesPool.Go(func(ctx context.Context) ([]*InstallableResourceInfo, error) {
-			infos, err := buildInstallableResourceInfo(ctx, res, deployType, releaseNamespace, prevReleaseFailed, opts.NoRemoveManualChanges, clientFactory, opts, opts.DiffPatches)
+			infos, err := buildInstallableResourceInfo(ctx, res, deployType, releaseNamespace, prevReleaseFailed, opts.NoRemoveManualChanges, clientFactory, opts, resources.RuntimeAnnotations, resources.RuntimeLabels, opts.DiffPatches)
 			if err != nil {
 				return nil, fmt.Errorf("build installable resource info: %w", err)
 			}
@@ -141,17 +155,17 @@ func BuildResourceInfos(ctx context.Context, deployType common.DeployType, relea
 		cancel()
 	}
 
-	delResourceInfos, err = delResourcesPool.Wait()
+	delResourceInfos, err := delResourcesPool.Wait()
 
 	if instErr != nil {
-		return nil, nil, fmt.Errorf("wait for resource pool: %w", instErr)
+		return nil, fmt.Errorf("wait for resource pool: %w", instErr)
 	}
 
 	if err != nil {
-		return nil, nil, fmt.Errorf("wait for prev release resource pool: %w", err)
+		return nil, fmt.Errorf("wait for prev release resource pool: %w", err)
 	}
 
-	instResourceInfos = lo.Flatten(infos)
+	instResourceInfos := lo.Flatten(infos)
 
 	forceReadinessTrackingForReadyDependencyTargets(instResourceInfos)
 
@@ -171,7 +185,11 @@ func BuildResourceInfos(ctx context.Context, deployType common.DeployType, relea
 	log.Default.TraceStruct(ctx, instResourceInfos, "Built InstallableResourceInfos:")
 	log.Default.TraceStruct(ctx, delResourceInfos, "Built DeletableResourceInfos:")
 
-	return instResourceInfos, delResourceInfos, nil
+	return &ResourceInfos{
+		Deletable:   delResourceInfos,
+		Installable: instResourceInfos,
+		Release:     resources.Release,
+	}, nil
 }
 
 func ResourceInstallTypeSortHandler(type1, type2 ResourceInstallType) bool {
@@ -181,7 +199,7 @@ func ResourceInstallTypeSortHandler(type1, type2 ResourceInstallType) bool {
 	return type1I < type2I
 }
 
-func buildInstallableResourceInfo(ctx context.Context, localRes *resource.InstallableResource, deployType common.DeployType, releaseNamespace string, prevRelFailed, noRemoveManualChanges bool, clientFactory kube.ClientFactorier, opts BuildResourceInfosOptions, diffPatches []*spec.CompiledPatch) ([]*InstallableResourceInfo, error) {
+func buildInstallableResourceInfo(ctx context.Context, localRes *resource.InstallableResource, deployType common.DeployType, releaseNamespace string, prevRelFailed, noRemoveManualChanges bool, clientFactory kube.ClientFactorier, opts BuildResourceInfosOptions, extraRuntimeAnnotations, extraRuntimeLabels map[string]string, diffPatches []*spec.CompiledPatch) ([]*InstallableResourceInfo, error) {
 	var stages []common.Stage
 	switch deployType {
 	case common.DeployTypeInitial, common.DeployTypeInstall:
@@ -229,7 +247,7 @@ func buildInstallableResourceInfo(ctx context.Context, localRes *resource.Instal
 		})
 	}
 
-	installType, skippedByPolicy, err := resourceInstallType(ctx, localRes, getObj, dryApplyObj, dryApplyErr, opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels, localRes.ResourcePolicies, diffPatches)
+	installType, skippedByPolicy, err := resourceInstallType(ctx, localRes, getObj, dryApplyObj, dryApplyErr, extraRuntimeAnnotations, extraRuntimeLabels, localRes.ResourcePolicies, diffPatches)
 	if err != nil {
 		return nil, fmt.Errorf("determine install type for resource %q: %w", localRes.IDHuman(), err)
 	}

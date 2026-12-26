@@ -16,9 +16,13 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/werf/nelm/v2/pkg/common"
+	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
+	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
+	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource"
 	"github.com/werf/nelm/v2/pkg/resource/schemas"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
+	"github.com/werf/nelm/v2/pkg/test"
 )
 
 const (
@@ -48,6 +52,17 @@ func getDefaultSchemas(t *testing.T, kubeVersion string) map[string]string {
 		version + "-standalone/service-" + kubeVersion + ".json":   loadSchema(t, "service"),
 		version + "-standalone/pod-" + kubeVersion + ".json":       loadSchema(t, "pod"),
 	}
+}
+
+func buildTestResources(t *testing.T, deployType common.DeployType, prev, newSpecs []*spec.ResourceSpec) ([]*resource.InstallableResource, []*resource.DeletableResource, error) {
+	t.Helper()
+
+	resources, err := resource.BuildResources(t.Context(), deployType, testRelease(t, deployType), prev, newSpecs, nil, resource.BuildResourcesOptions{})
+	if err != nil {
+		return nil, nil, fmt.Errorf("build resources: %w", err)
+	}
+
+	return resources.Installable, resources.Deletable, nil
 }
 
 func loadSchema(t *testing.T, name string) string {
@@ -87,19 +102,19 @@ func setupSchemaServerWithCounter(t *testing.T, schemas map[string]string) (*htt
 	return server, requestCount
 }
 
+func validationResources(t *testing.T, installable []*resource.InstallableResource) *resource.Resources {
+	t.Helper()
+
+	return &resource.Resources{
+		Release:     testRelease(t, common.DeployTypeInstall),
+		Installable: installable,
+	}
+}
+
 func assertValidationError(t *testing.T, err error, expectedSubstring string) {
 	t.Helper()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), expectedSubstring)
-}
-
-func buildTestResources(deployType common.DeployType, prev, newSpecs []*spec.ResourceSpec) ([]*resource.InstallableResource, []*resource.DeletableResource, error) {
-	instResources, delResources, err := resource.BuildResources(context.Background(), deployType, testReleaseNamespace, prev, newSpecs, nil, resource.BuildResourcesOptions{})
-	if err != nil {
-		return nil, nil, fmt.Errorf("build resources: %w", err)
-	}
-
-	return instResources, delResources, nil
 }
 
 func getTestdataPath() string {
@@ -195,4 +210,23 @@ func testKubeVersion(t *testing.T) string {
 	require.NotEmpty(t, kubeVersion, "the embedded schemas record no Kubernetes version")
 
 	return kubeVersion
+}
+
+func testRelease(t *testing.T, deployType common.DeployType) *release.Release {
+	t.Helper()
+
+	status := map[common.DeployType]helmreleasecommon.Status{
+		common.DeployTypeInitial:   helmreleasecommon.StatusPendingInstall,
+		common.DeployTypeInstall:   helmreleasecommon.StatusPendingInstall,
+		common.DeployTypeUpgrade:   helmreleasecommon.StatusPendingUpgrade,
+		common.DeployTypeRollback:  helmreleasecommon.StatusPendingRollback,
+		common.DeployTypeUninstall: helmreleasecommon.StatusUninstalling,
+	}[deployType]
+
+	return test.NewRelease(t.Context(), t, &helmrelease.Release{
+		Name:      "test-release",
+		Namespace: testReleaseNamespace,
+		Version:   1,
+		Info:      &helmrelease.Info{Status: status},
+	})
 }

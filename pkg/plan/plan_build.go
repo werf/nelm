@@ -31,16 +31,16 @@ type matchedDeletableResource struct {
 }
 
 // When the main plan fails, the failure plan must be built and executed.
-func BuildFailurePlan(ctx context.Context, failedPlan *Plan, installableInfos []*InstallableResourceInfo, releaseInfos []*ReleaseInfo, opts BuildFailurePlanOptions) (*Plan, error) {
+func BuildFailurePlan(ctx context.Context, failedPlan *Plan, infos *ResourceInfos, opts BuildFailurePlanOptions) (*Plan, error) {
 	plan := NewPlan()
 
 	if err := addMainStages(plan); err != nil {
 		return plan, fmt.Errorf("add main stages: %w", err)
 	}
 
-	addFailureReleaseOperations(ctx, failedPlan, plan, releaseInfos)
+	addFailureReleaseOperations(ctx, failedPlan, plan, infos.Releases)
 
-	if err := addFailureResourceOperations(failedPlan, plan, installableInfos); err != nil {
+	if err := addFailureResourceOperations(failedPlan, plan, infos.Installable); err != nil {
 		return plan, fmt.Errorf("add failure resource operations: %w", err)
 	}
 
@@ -56,7 +56,10 @@ func BuildFailurePlan(ctx context.Context, failedPlan *Plan, installableInfos []
 // different kinds of plans must be figured out earlier, e.g. at BuildResourceInfos level. This
 // generic design must be preserved. Keep it simple: if something can be done on earlier stages, do
 // it there.
-func BuildPlan(ctx context.Context, installableInfos []*InstallableResourceInfo, deletableInfos []*DeletableResourceInfo, releaseInfos []*ReleaseInfo, releaseNamespace string, opts BuildPlanOptions) (*Plan, error) {
+func BuildPlan(ctx context.Context, infos *ResourceInfos, opts BuildPlanOptions) (*Plan, error) {
+	installableInfos, deletableInfos, releaseInfos := infos.Installable, infos.Deletable, infos.Releases
+	releaseNamespace := infos.Release.Namespace()
+
 	plan := NewPlan()
 
 	if err := addMainStages(plan); err != nil {

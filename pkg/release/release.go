@@ -31,7 +31,6 @@ import (
 	helmreleasecommon "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1"
 	releaseutil "github.com/werf/nelm/v2/pkg/helm/pkg/release/v1/util"
-	"github.com/werf/nelm/v2/pkg/resource"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 	"github.com/werf/nelm/v2/pkg/util"
 )
@@ -727,7 +726,7 @@ func IsReleaseUpToDate(ctx context.Context, prevRel, newRel *Release) (IsRelease
 			return IsReleaseUpToDateResult{}, fmt.Errorf("decode old hook: %w", err)
 		}
 
-		if !resource.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
+		if !spec.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
 			continue
 		}
 
@@ -750,7 +749,7 @@ func IsReleaseUpToDate(ctx context.Context, prevRel, newRel *Release) (IsRelease
 			return IsReleaseUpToDateResult{}, fmt.Errorf("decode new hook: %w", err)
 		}
 
-		if !resource.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
+		if !spec.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
 			continue
 		}
 
@@ -774,7 +773,7 @@ func IsReleaseUpToDate(ctx context.Context, prevRel, newRel *Release) (IsRelease
 			return IsReleaseUpToDateResult{}, fmt.Errorf("decode old regular resource: %w", err)
 		}
 
-		if !resource.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
+		if !spec.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
 			continue
 		}
 
@@ -794,7 +793,7 @@ func IsReleaseUpToDate(ctx context.Context, prevRel, newRel *Release) (IsRelease
 			return IsReleaseUpToDateResult{}, fmt.Errorf("decode new regular resource: %w", err)
 		}
 
-		if !resource.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
+		if !spec.TriggersRelease(obj.(*unstructured.Unstructured).GetAnnotations()) {
 			continue
 		}
 

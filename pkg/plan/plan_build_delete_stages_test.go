@@ -44,7 +44,7 @@ func TestBuildPlanSharesExternalDeleteDependencyAcrossStages(t *testing.T) {
 	laterStageDelInfo := newDelInfo("aa-later-stage", common.StagePostUninstall)
 	earlierStageDelInfo := newDelInfo("zz-earlier-stage", common.StagePreUninstall)
 
-	p, err := plan.BuildPlan(context.Background(), nil, []*plan.DeletableResourceInfo{laterStageDelInfo, earlierStageDelInfo}, nil, releaseNamespace, plan.BuildPlanOptions{})
+	p, err := plan.BuildPlan(context.Background(), plan.ResourceInfosFor(plan.TestResources(t, common.DeployTypeUninstall, releaseName, releaseNamespace, nil, nil).Release, nil, []*plan.DeletableResourceInfo{laterStageDelInfo, earlierStageDelInfo}, nil), plan.BuildPlanOptions{})
 	require.NoError(t, err)
 
 	externalMeta := resource.NewResourceMetaFromDependency(externalDep, releaseNamespace)

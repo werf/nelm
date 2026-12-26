@@ -56,12 +56,11 @@ func TestBuildResourceInfosFailedInputProgress(t *testing.T) {
 			}
 
 			calls := make(chan context.Context, 1)
-			instInfos, delInfos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, "release", "default", instResources, delResources, false, cf, BuildResourceInfosOptions{
+			infos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", instResources, delResources), false, cf, BuildResourceInfosOptions{
 				OnResourceAnalyzed: func(ctx context.Context) { calls <- ctx },
 			})
 			require.ErrorIs(t, err, getErr)
-			assert.Nil(t, instInfos)
-			assert.Nil(t, delInfos)
+			assert.Nil(t, infos)
 			assert.Empty(t, calls)
 		})
 	}
@@ -87,17 +86,17 @@ func TestBuildResourceInfosMultiStageProgress(t *testing.T) {
 			}
 
 			calls := make(chan context.Context, 2)
-			instInfos, delInfos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, "release", "default", []*resource.InstallableResource{res}, nil, false, cf, BuildResourceInfosOptions{
+			infos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", []*resource.InstallableResource{res}, nil), false, cf, BuildResourceInfosOptions{
 				OnResourceAnalyzed: func(ctx context.Context) { calls <- ctx },
 			})
 			require.NoError(t, err)
-			require.Len(t, instInfos, 2)
-			assert.Empty(t, delInfos)
+			require.Len(t, infos.Installable, 2)
+			assert.Empty(t, infos.Deletable)
 			assert.Len(t, calls, 1)
-			assert.Equal(t, common.StagePreInstall, instInfos[0].Stage)
-			assert.Equal(t, common.StagePostInstall, instInfos[1].Stage)
+			assert.Equal(t, common.StagePreInstall, infos.Installable[0].Stage)
+			assert.Equal(t, common.StagePostInstall, infos.Installable[1].Stage)
 
-			for _, info := range instInfos {
+			for _, info := range infos.Installable {
 				assert.Equal(t, lo.Ternary(skipCreate, ResourceInstallTypeNone, ResourceInstallTypeCreate), info.MustInstall)
 			}
 		})
@@ -109,12 +108,12 @@ func TestBuildResourceInfosNoInputsProgress(t *testing.T) {
 	require.NoError(t, err)
 
 	calls := make(chan context.Context, 1)
-	instInfos, delInfos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, "release", "default", nil, nil, false, cf, BuildResourceInfosOptions{
+	infos, err := BuildResourceInfos(context.Background(), common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", nil, nil), false, cf, BuildResourceInfosOptions{
 		OnResourceAnalyzed: func(ctx context.Context) { calls <- ctx },
 	})
 	require.NoError(t, err)
-	assert.Empty(t, instInfos)
-	assert.Empty(t, delInfos)
+	assert.Empty(t, infos.Installable)
+	assert.Empty(t, infos.Deletable)
 	assert.Empty(t, calls)
 }
 
@@ -145,11 +144,11 @@ func TestBuildResourceInfosSkippedInputsProgress(t *testing.T) {
 
 			key := contextKey{}
 			ctx := context.WithValue(context.Background(), key, "progress")
-			instInfos, delInfos, err := BuildResourceInfos(ctx, common.DeployTypeInitial, "release", "default", instResources, delResources, false, cf, opts)
+			infos, err := BuildResourceInfos(ctx, common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", instResources, delResources), false, cf, opts)
 			require.NoError(t, err)
-			assert.Empty(t, instInfos)
-			require.Len(t, delInfos, 1)
-			assert.False(t, delInfos[0].MustDelete)
+			assert.Empty(t, infos.Installable)
+			require.Len(t, infos.Deletable, 1)
+			assert.False(t, infos.Deletable[0].MustDelete)
 			assert.Len(t, calls, lo.Ternary(withCallback, 6, 0))
 			close(calls)
 

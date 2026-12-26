@@ -23,13 +23,16 @@ var (
 )
 
 // Can be called even without cluster access.
-func ValidateLocal(ctx context.Context, releaseNamespace string, transformedResources []*InstallableResource, opts common.ResourceValidationOptions) error {
-	if err := validateNoDuplicates(releaseNamespace, transformedResources); err != nil {
+func ValidateLocal(ctx context.Context, resources *Resources, opts common.ResourceValidationOptions) error {
+	releaseNamespace := resources.Release.Namespace()
+	installable := resources.Installable
+
+	if err := validateNoDuplicates(releaseNamespace, installable); err != nil {
 		return fmt.Errorf("%w: %w", ErrResourceDuplicatesFound, err)
 	}
 
 	if !opts.NoResourceValidation {
-		if err := validateResourceSchemas(ctx, releaseNamespace, transformedResources, opts); err != nil {
+		if err := validateResourceSchemas(ctx, releaseNamespace, installable, opts); err != nil {
 			return fmt.Errorf("validate resource schemas: %w", err)
 		}
 	}
