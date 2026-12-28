@@ -1,1 +1,1 @@
-HELM_DRIVER=secret helm upgrade example ./demo --set pieces=3 --kube-context "${CONTEXT:?}" -n "${NS:?}"
+helm upgrade example ./chart -n release-size --set pieces=4
