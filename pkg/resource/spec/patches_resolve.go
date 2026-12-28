@@ -28,7 +28,7 @@ type ResolveDiffPatchesOptions struct {
 func ResolveDiffPatches(ctx context.Context, chart helmchart.Accessor, opts ResolveDiffPatchesOptions) ([]*CompiledPatch, error) {
 	patches, err := collectPatches(chart, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.Patches)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("collect patches: %w", err)
 	}
 
 	diffPatches, err := CompilePatches(patches.Diff)
@@ -48,7 +48,7 @@ func ResolveDiffPatches(ctx context.Context, chart helmchart.Accessor, opts Reso
 func ResolvePatches(ctx context.Context, chart helmchart.Accessor, renderedValues map[string]interface{}, opts ResolvePatchesOptions) (CompiledPatches, error) {
 	patches, err := collectPatches(chart, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.Patches)
 	if err != nil {
-		return CompiledPatches{}, err
+		return CompiledPatches{}, fmt.Errorf("collect patches: %w", err)
 	}
 
 	diffPatches, err := CompilePatches(patches.Diff)
@@ -83,7 +83,7 @@ func ResolvePatches(ctx context.Context, chart helmchart.Accessor, renderedValue
 func renderContextFor(chart helmchart.Accessor, renderedValues map[string]interface{}) (RenderContext, error) {
 	subcharts, err := subchartContexts(chart, renderedValues["Values"])
 	if err != nil {
-		return RenderContext{}, err
+		return RenderContext{}, fmt.Errorf("build subchart contexts: %w", err)
 	}
 
 	rootChart := renderedValues["Chart"]
@@ -125,7 +125,7 @@ func subchartContexts(chart helmchart.Accessor, values interface{}) (map[string]
 
 		depContexts, err := subchartContexts(depAccessor, depValues)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("build contexts of subcharts of %q: %w", depAccessor.ChartFullPath(), err)
 		}
 
 		maps.Copy(contexts, depContexts)
