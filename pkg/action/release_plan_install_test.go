@@ -122,9 +122,6 @@ func TestReleaseMustInstallMessage(t *testing.T) {
 func TestReleasePlanInstall_LegacyHelmCompatibleTracking(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	ctx := newStuckRevisionContext(t)
-
-	api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
-
 	artifact, err := ReleasePlanInstall(ctx, "progress-release", "progress-ns", ReleasePlanInstallOptions{
 		KubeConnectionOptions:        api.kubeOpts,
 		ReleaseInstallRuntimeOptions: newStuckRevisionInstallOptions(t, api).ReleaseInstallRuntimeOptions,
