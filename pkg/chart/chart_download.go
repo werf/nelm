@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/nelm/v2/pkg/common"
 	helmdownloader "github.com/werf/nelm/v2/pkg/helm/pkg/downloader"
 	helmgetter "github.com/werf/nelm/v2/pkg/helm/pkg/getter"
@@ -17,6 +18,8 @@ import (
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
+var _ io.Writer = (*serializedWriter)(nil)
+
 type chartDownloaderOptions struct {
 	common.ChartRepoConnectionOptions
 
@@ -24,6 +27,28 @@ type chartDownloaderOptions struct {
 	ChartProvenanceStrategy string
 	ChartVersion            string
 	ChartVersionLiteral     bool
+	DependencyLogWriter     io.Writer
+}
+
+type serializedWriter struct {
+	writer *kdutil.Concurrent[io.Writer]
+}
+
+func (w *serializedWriter) Write(p []byte) (int, error) {
+	var (
+		written int
+		err     error
+	)
+
+	w.writer.RWTransaction(func(writer io.Writer) {
+		written, err = writer.Write(p)
+	})
+
+	if err != nil {
+		return written, fmt.Errorf("write output of downloads: %w", err)
+	}
+
+	return written, nil
 }
 
 // downloadChart downloads and verifies a remote chart into destDir, which must be private to the
@@ -53,7 +78,7 @@ func newChartDownloader(ctx context.Context, chartRef string, registryClient *he
 	var out io.Writer
 	if log.FromContext(ctx).AcceptLevel(ctx, log.WarningLevel) {
 		// TODO(log):
-		out = os.Stdout
+		out = dependencyLogWriter(opts.DependencyLogWriter)
 	} else {
 		out = io.Discard
 	}
@@ -113,4 +138,13 @@ func newChartDownloader(ctx context.Context, chartRef string, registryClient *he
 	}
 
 	return downloader, chartRef, nil
+}
+
+// The repositories of a chart are updated in parallel, so the writes to w have to be serialized.
+func dependencyLogWriter(w io.Writer) io.Writer {
+	if w == nil {
+		return os.Stdout
+	}
+
+	return &serializedWriter{writer: kdutil.NewConcurrent(w)}
 }

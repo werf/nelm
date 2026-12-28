@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path"
@@ -52,10 +53,14 @@ type RenderChartOptions struct {
 	common.ChartRepoConnectionOptions
 	common.ValuesOptions
 
-	ChartProvenanceKeyring          string
-	ChartProvenanceStrategy         string
-	ChartRepoNoUpdate               bool
-	ChartVersion                    string
+	ChartProvenanceKeyring  string
+	ChartProvenanceStrategy string
+	ChartRepoNoUpdate       bool
+	ChartVersion            string
+	// DependencyLogWriter receives the output of the chart and dependency downloads.
+	// Nil means os.Stdout. A writer shared by renders running in parallel has to be safe for
+	// concurrent use.
+	DependencyLogWriter             io.Writer
 	DropInvalidAnnotationsAndLabels bool
 	ExtraAPIVersions                []string
 	HelmOptions                     common.HelmOptions
@@ -155,13 +160,14 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		ChartProvenanceKeyring:     opts.ChartProvenanceKeyring,
 		ChartProvenanceStrategy:    opts.ChartProvenanceStrategy,
 		ChartVersion:               opts.ChartVersion,
+		DependencyLogWriter:        opts.DependencyLogWriter,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("download chart %q: %w", chartPath, err)
 	}
 
 	depDownloader := &helmdownloader.Manager{
-		Out:               os.Stdout,
+		Out:               dependencyLogWriter(opts.DependencyLogWriter),
 		ChartPath:         chartPath,
 		Verify:            parseVerificationStrategy(opts.ChartProvenanceStrategy),
 		Debug:             log.FromContext(ctx).AcceptLevel(ctx, log.DebugLevel),

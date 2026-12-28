@@ -35,16 +35,16 @@ var serviceDir string
 var NoChartLockWarning = `Cannot automatically download chart dependencies without Chart.lock or requirements.lock.`
 
 func LocalCacheDir() (string, error) {
-	if localCacheDir == "" {
-		userHomeDir, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("get user home dir: %w", err)
-		}
-
-		localCacheDir = filepath.Join(userHomeDir, ".werf", "local_cache")
+	if localCacheDir != "" {
+		return localCacheDir, nil
 	}
 
-	return localCacheDir, nil
+	userHomeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("get user home dir: %w", err)
+	}
+
+	return filepath.Join(userHomeDir, ".werf", "local_cache"), nil
 }
 
 func SetLocalCacheDir(dir string) {
@@ -52,16 +52,16 @@ func SetLocalCacheDir(dir string) {
 }
 
 func ServiceDir() (string, error) {
-	if serviceDir == "" {
-		userHomeDir, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("get user home dir: %w", err)
-		}
-
-		serviceDir = filepath.Join(userHomeDir, ".werf", "service")
+	if serviceDir != "" {
+		return serviceDir, nil
 	}
 
-	return serviceDir, nil
+	userHomeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("get user home dir: %w", err)
+	}
+
+	return filepath.Join(userHomeDir, ".werf", "service"), nil
 }
 
 func SetServiceDir(dir string) {
