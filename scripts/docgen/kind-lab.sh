@@ -38,8 +38,17 @@ in_lab nelm version
 docker version --format 'docker {{.Server.Version}}'
 
 step 'Published setup block'
-awk '/^```sh$/ && !started { started = 1; next } started && /^```$/ { exit } started' "$PAGE" >"$TMP/setup.sh"
-[ -s "$TMP/setup.sh" ] || fail "$PAGE has no sh code block"
+awk -v chart="$2" '
+  /^```sh$/ { first = 1; next }
+  first {
+    first = 0
+    if ($1 == "mkdir" && $2 == "-p")
+      for (i = 3; i <= NF; i++) if ($i == chart) setup = 1
+  }
+  setup && /^```$/ { exit }
+  setup { print }
+' "$PAGE" >"$TMP/setup.sh"
+[ -s "$TMP/setup.sh" ] || fail "$PAGE has no setup block for $2"
 in_lab sh -e "$TMP/setup.sh"
 diff -ru "$EXAMPLES/$2" "$2"
 

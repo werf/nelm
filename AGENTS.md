@@ -14,6 +14,10 @@ Nelm is a Go-based Kubernetes deployment tool, which deploys Helm charts, is com
 - NEVER leave TODOs, stubs, or partial implementations.
 - ALWAYS stay within the scope of what was asked. When asked to update a plan — only update the plan, don't change code. When asked to brainstorm/discuss — only discuss, don't write code. When asked to do X — do X and nothing else. NEVER make unsolicited changes.
 
+## Cookbook
+
+Before writing or reviewing a cookbook guide, read [the style guide](docs-src/cookbook/STYLE.md) and [the editing and test instructions](scripts/docgen/README.md). Edit the Markdoc source, regenerate the reader page and check the affected scenario.
+
 ## Code style
 
 ### Design (MANDATORY)

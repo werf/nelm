@@ -296,20 +296,13 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return fmt.Errorf("build last deployed only resource specs: %w", err)
 		}
 
-		patchers := []spec.ResourcePatcher{
-			spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
-		}
-
-		if opts.LegacyHelmCompatibleTracking {
-			patchers = append(patchers, spec.NewLegacyOnlyTrackJobsPatcher())
-		}
-
 		log.FromContext(ctx).Debug(ctx, "Build resources")
 
-		resources, err := resource.BuildResources(ctx, common.DeployTypeUninstall, lastRelease, prevRelResSpecs, nil, patchers, resource.BuildResourcesOptions{
-			DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
-			DeleteOnlyResSpecs:       lastDeployedOnlyResSpecs,
-			NoPodLogs:                opts.NoPodLogs,
+		resources, err := resource.BuildResources(ctx, common.DeployTypeUninstall, lastRelease, prevRelResSpecs, nil, resource.BuildResourcesOptions{
+			DefaultDeletePropagation:     metav1.DeletionPropagation(opts.DefaultDeletePropagation),
+			DeleteOnlyResSpecs:           lastDeployedOnlyResSpecs,
+			LegacyHelmCompatibleTracking: opts.LegacyHelmCompatibleTracking,
+			NoPodLogs:                    opts.NoPodLogs,
 		})
 		if err != nil {
 			return fmt.Errorf("build resources: %w", err)

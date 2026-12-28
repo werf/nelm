@@ -118,3 +118,21 @@ func TestReleaseMustInstallMessage(t *testing.T) {
 		})
 	}
 }
+
+func TestReleasePlanInstall_LegacyHelmCompatibleTracking(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	ctx := newStuckRevisionContext(t)
+	artifact, err := ReleasePlanInstall(ctx, "progress-release", "progress-ns", ReleasePlanInstallOptions{
+		KubeConnectionOptions:        api.kubeOpts,
+		ReleaseInstallRuntimeOptions: newStuckRevisionInstallOptions(t, api).ReleaseInstallRuntimeOptions,
+		Chart:                        newTestValuesChart(t),
+		LegacyHelmCompatibleTracking: true,
+		TempDirPath:                  t.TempDir(),
+	})
+	require.NoError(t, err)
+
+	specs, err := artifact.Data.Release.ResourceSpecs(ctx)
+	require.NoError(t, err)
+	require.Len(t, specs, 1)
+	assert.Contains(t, specs[0].Unstruct.GetAnnotations(), common.AnnotationKeyHumanFailMode)
+}

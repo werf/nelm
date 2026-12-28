@@ -299,7 +299,7 @@ func CollectChartPatches(chart helmchart.Accessor) (Patches, error) {
 
 		depPatches, err := CollectChartPatches(depAccessor)
 		if err != nil {
-			return Patches{}, err
+			return Patches{}, fmt.Errorf("collect subchart patches: %w", err)
 		}
 
 		patches.Diff = append(patches.Diff, depPatches.Diff...)

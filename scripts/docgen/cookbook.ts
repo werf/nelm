@@ -43,7 +43,7 @@ function chartSetup(chart: string) {
     if (!text.endsWith('\n') || /^YAML$/m.test(text)) throw new Error(`Unsafe heredoc: ${name}`);
     lines.push(`cat >${name} <<'YAML'\n${text}YAML`);
   }
-  return shell(lines.join('\n') + '\n');
+  return shell(lines.join('\n\n') + '\n');
 }
 
 function render(root: string, file: string, ancestors: string[] = []): string {
@@ -110,6 +110,7 @@ export function generate(repo: string, check: boolean) {
   const pages = new Map<string, string>();
   const index = ['# Kubernetes deployment cookbook', ''];
   for (const id of readdirSync(sources).sort()) {
+    if (id === 'STYLE.md' && lstatSync(join(sources, id)).isFile()) continue;
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id)) throw new Error(`Invalid recipe ID: ${id}`);
     const dir = localPath(sources, sources, id);
     const meta = JSON.parse(readFileSync(localPath(dir, dir, 'problem.json'), 'utf8'));

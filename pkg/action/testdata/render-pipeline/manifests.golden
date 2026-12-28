@@ -1,0 +1,110 @@
+---
+# Source: pipeline/crds/crd.yaml
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    caller-annotation: a
+    caller-runtime-annotation: r
+    published-annotation: a
+    published-runtime-annotation: r
+    shared-annotation: caller
+  labels:
+    caller-label: l
+    caller-runtime-label: r
+    published-label: l
+  name: widgets.example.com
+spec:
+  group: example.com
+  names:
+    kind: Widget
+    plural: widgets
+  scope: Namespaced
+  versions:
+  - name: v1
+    schema:
+      openAPIV3Schema:
+        type: object
+    served: true
+    storage: true
+---
+# Source: pipeline/templates/list.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  annotations:
+    caller-annotation: a
+    caller-runtime-annotation: r
+    published-annotation: a
+    published-runtime-annotation: r
+    shared-annotation: caller
+  labels:
+    caller-label: l
+    caller-runtime-label: r
+    chart-patched: "yes"
+    published-label: l
+  name: listed
+---
+# Source: pipeline/templates/configmap.yaml
+apiVersion: v1
+data:
+  key: value
+kind: ConfigMap
+metadata:
+  annotations:
+    caller-annotation: a
+    caller-runtime-annotation: r
+    published-annotation: a
+    published-runtime-annotation: r
+    shared-annotation: caller
+  labels:
+    caller-label: l
+    caller-runtime-label: r
+    chart-patched: "yes"
+    published-label: l
+  name: plain
+  namespace: other
+---
+# Source: pipeline/templates/hook.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  annotations:
+    caller-annotation: a
+    caller-runtime-annotation: r
+    helm.sh/hook: pre-install,pre-upgrade
+    published-annotation: a
+    published-runtime-annotation: r
+    shared-annotation: caller
+  labels:
+    caller-label: l
+    caller-runtime-label: r
+    published-label: l
+  name: migrate
+spec:
+  template:
+    spec:
+      containers:
+      - image: migrate
+        name: migrate
+      restartPolicy: Never
+---
+# Source: pipeline/templates/list.yaml
+apiVersion: v1
+data:
+  patched: eWVz
+  plain: dmFsdWU=
+  stored: c3RvcmVk
+kind: Secret
+metadata:
+  annotations:
+    caller-annotation: a
+    caller-runtime-annotation: r
+    published-annotation: a
+    published-runtime-annotation: r
+    shared-annotation: caller
+  labels:
+    caller-label: l
+    caller-runtime-label: r
+    published-label: l
+  name: merged-secret

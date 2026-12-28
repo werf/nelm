@@ -379,6 +379,22 @@ func TestReleaseInstall_ClosesProgressReportChannelOnEarlyError(t *testing.T) {
 	}
 }
 
+func TestReleaseInstall_LegacyHelmCompatibleTracking(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	ctx := newStuckRevisionContext(t)
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) { s.allowApply = true })
+
+	opts := newStuckRevisionInstallOptions(t, api)
+	opts.Chart = newTestValuesChart(t)
+	opts.LegacyHelmCompatibleTracking = true
+
+	_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+	require.NoError(t, err)
+
+	requireTestHelmCompatibleRevision(t, ctx, api, 1)
+}
+
 func TestReleaseInstall_OrdinaryUpgradeReadsPreviousBodyOnce(t *testing.T) {
 	api := newProgressPhasesAPI(t)
 	manifest := addProgressPhasesConfigMap(t, api)

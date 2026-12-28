@@ -1,19 +1,16 @@
-package action
+package spec_test
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	v2chart "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
+	"github.com/werf/nelm/v2/pkg/werfdata"
 )
 
 func TestRenderContextFor_MarksOnlyTheRootChartAsRoot(t *testing.T) {
@@ -24,7 +21,7 @@ func TestRenderContextFor_MarksOnlyTheRootChartAsRoot(t *testing.T) {
 	accessor, err := helmchart.NewAccessor(parent)
 	require.NoError(t, err)
 
-	renderContext, err := renderContextFor(accessor, map[string]interface{}{"Values": map[string]interface{}{}})
+	renderContext, err := spec.RenderContextFor(accessor, map[string]interface{}{"Values": map[string]interface{}{}})
 	require.NoError(t, err)
 
 	require.Equal(t, true, renderContext.Chart.(map[string]interface{})["IsRoot"])
@@ -35,11 +32,11 @@ func TestRenderContextFor_NoSubchartsLeavesNoEntries(t *testing.T) {
 	accessor, err := helmchart.NewAccessor(&v2chart.Chart{Metadata: &v2chart.Metadata{Name: "app"}})
 	require.NoError(t, err)
 
-	withChart, err := renderContextFor(accessor, map[string]interface{}{})
+	withChart, err := spec.RenderContextFor(accessor, map[string]interface{}{})
 	require.NoError(t, err)
 	require.Empty(t, withChart.Subcharts)
 
-	withoutChart, err := renderContextFor(nil, map[string]interface{}{})
+	withoutChart, err := spec.RenderContextFor(nil, map[string]interface{}{})
 	require.NoError(t, err)
 	require.Empty(t, withoutChart.Subcharts)
 }
@@ -66,7 +63,7 @@ func TestRenderContextFor_ScopesEachSubchartToItsOwnValuesAndMetadata(t *testing
 		},
 	}
 
-	renderContext, err := renderContextFor(accessor, renderedValues)
+	renderContext, err := spec.RenderContextFor(accessor, renderedValues)
 	require.NoError(t, err)
 
 	require.Equal(t, renderedValues["Values"], renderContext.Values)
@@ -83,8 +80,9 @@ func TestRenderContextFor_ScopesEachSubchartToItsOwnValuesAndMetadata(t *testing
 }
 
 func TestResolveDiffPatches_RejectsRenderContextVariables(t *testing.T) {
-	_, err := resolveDiffPatches(nil, true, nil, spec.Patches{
-		Diff: []spec.Patch{{Patch: `.x = $Values.a`}},
+	_, err := spec.ResolveDiffPatches(context.Background(), nil, spec.ResolveDiffPatchesOptions{
+		DefaultPatchesDisable: true,
+		Patches:               spec.Patches{Diff: []spec.Patch{{Patch: `.x = $Values.a`}}},
 	})
 	require.ErrorContains(t, err, "only available in renderPatches")
 }
@@ -92,11 +90,10 @@ func TestResolveDiffPatches_RejectsRenderContextVariables(t *testing.T) {
 func TestResolveDiffPatches_SkipsRenderPatches(t *testing.T) {
 	chart := aiChartWithPatches(t, "app", "diffPatches:\n- patch: .order += [\"chart\"]\nrenderPatches:\n- patch: .order += [\"chart\"]\n")
 
-	patches, err := resolveDiffPatches(chart, false, nil, spec.Patches{})
+	patches, err := spec.ResolveDiffPatches(context.Background(), chart, spec.ResolveDiffPatchesOptions{})
 	require.NoError(t, err)
 
-	require.NotEmpty(t, patches.Diff)
-	require.Empty(t, patches.Render)
+	require.Len(t, patches, 1)
 }
 
 func TestResolvePatches_DefaultPatchesDisableKeepsLegacyPatches(t *testing.T) {
@@ -104,7 +101,7 @@ func TestResolvePatches_DefaultPatchesDisableKeepsLegacyPatches(t *testing.T) {
 
 	legacy := spec.Patches{Render: []spec.Patch{{Patch: `.order += ["legacy"]`}}}
 
-	patches, err := resolvePatches(chart, true, nil, legacy, aiRenderedValues())
+	patches, err := spec.ResolvePatches(context.Background(), chart, aiRenderedValues(), spec.ResolvePatchesOptions{DefaultPatchesDisable: true, Patches: legacy})
 	require.NoError(t, err)
 
 	require.Equal(t, []interface{}{"legacy"}, aiApplyOrder(t, patches.Render, "app/templates/web.yaml"))
@@ -117,14 +114,15 @@ func TestResolvePatches_FailsOnUnsupportedWerfDataAPIVersion(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = resolveDiffPatches(chart, false, nil, spec.Patches{})
+	_, err = spec.ResolveDiffPatches(context.Background(), chart, spec.ResolveDiffPatchesOptions{})
 	require.ErrorContains(t, err, `unsupported .werf-data/metadata.yaml apiVersion "v3"`)
 }
 
 func TestResolvePatches_InvalidLegacyPatchFailsClosed(t *testing.T) {
-	_, err := resolvePatches(nil, true, nil, spec.Patches{
-		Render: []spec.Patch{{Patch: "del(.spec.replicas"}},
-	}, aiRenderedValues())
+	_, err := spec.ResolvePatches(context.Background(), nil, aiRenderedValues(), spec.ResolvePatchesOptions{
+		DefaultPatchesDisable: true,
+		Patches:               spec.Patches{Render: []spec.Patch{{Patch: "del(.spec.replicas"}}},
+	})
 	require.ErrorContains(t, err, "compile render patches")
 }
 
@@ -137,7 +135,7 @@ func TestResolvePatches_LegacyPatchesAppliedLast(t *testing.T) {
 		Render: []spec.Patch{{Patch: `.order += ["legacy"]`}},
 	}
 
-	patches, err := resolvePatches(chart, false, []string{patchesFile}, legacy, aiRenderedValues())
+	patches, err := spec.ResolvePatches(context.Background(), chart, aiRenderedValues(), spec.ResolvePatchesOptions{Patches: legacy, PatchesFiles: []string{patchesFile}})
 	require.NoError(t, err)
 
 	require.Equal(t, []interface{}{"chart", "file", "legacy"}, aiApplyOrder(t, patches.Diff, "app/templates/web.yaml"))
@@ -152,7 +150,7 @@ func TestResolvePatches_LegacyPatchesScopeViaMatchCharts(t *testing.T) {
 		}},
 	}
 
-	patches, err := resolvePatches(nil, true, nil, legacy, aiRenderedValues())
+	patches, err := spec.ResolvePatches(context.Background(), nil, aiRenderedValues(), spec.ResolvePatchesOptions{DefaultPatchesDisable: true, Patches: legacy})
 	require.NoError(t, err)
 
 	require.Equal(t, []interface{}{"legacy"}, aiApplyOrder(t, patches.Render, "app/charts/cache/templates/redis.yaml"))
@@ -162,7 +160,7 @@ func TestResolvePatches_LegacyPatchesScopeViaMatchCharts(t *testing.T) {
 func TestResolvePatches_RejectsMissingRenderedValues(t *testing.T) {
 	chart := aiChartWithPatches(t, "app", "renderPatches:\n- patch: .order += [\"chart\"]\n")
 
-	_, err := resolvePatches(chart, false, nil, spec.Patches{}, nil)
+	_, err := spec.ResolvePatches(context.Background(), chart, nil, spec.ResolvePatchesOptions{})
 	require.ErrorContains(t, err, "rendered values are required")
 }
 
@@ -180,10 +178,10 @@ func TestResolvePatches_StoredChartIgnoresLegacyExtraJSON(t *testing.T) {
 	chart, err := helmchart.NewAccessor(stored)
 	require.NoError(t, err)
 
-	_, err = resolvePatches(chart, false, nil, spec.Patches{}, aiRenderedValues())
+	_, err = spec.ResolvePatches(context.Background(), chart, aiRenderedValues(), spec.ResolvePatchesOptions{})
 	require.NoError(t, err)
 
-	_, err = chartMetadataWerfData(chart)
+	_, err = werfdata.FromChartWithLegacyMetadata(chart)
 	require.Error(t, err)
 }
 
@@ -208,14 +206,18 @@ func TestResolvePatches_WerfDataPatchesOrder(t *testing.T) {
 				Render: []spec.Patch{{Patch: `.order += ["legacy"]`}},
 			}
 
-			patches, err := resolvePatches(chart, tt.callerDefaultDisable, []string{patchesFile}, legacy, aiRenderedValues())
+			patches, err := spec.ResolvePatches(context.Background(), chart, aiRenderedValues(), spec.ResolvePatchesOptions{DefaultPatchesDisable: tt.callerDefaultDisable, Patches: legacy, PatchesFiles: []string{patchesFile}})
 			require.NoError(t, err)
 			require.Equal(t, tt.want, aiApplyOrder(t, patches.Render, "app/templates/web.yaml"))
 			require.Equal(t, tt.want, aiApplyOrder(t, patches.Diff, "app/templates/web.yaml"))
 
-			diffPatches, err := resolveDiffPatches(chart, tt.callerDefaultDisable, []string{patchesFile}, legacy)
+			diffPatches, err := spec.ResolveDiffPatches(context.Background(), chart, spec.ResolveDiffPatchesOptions{
+				DefaultPatchesDisable: tt.callerDefaultDisable,
+				Patches:               legacy,
+				PatchesFiles:          []string{patchesFile},
+			})
 			require.NoError(t, err)
-			require.Equal(t, tt.want, aiApplyOrder(t, diffPatches.Diff, "app/templates/web.yaml"))
+			require.Equal(t, tt.want, aiApplyOrder(t, diffPatches, "app/templates/web.yaml"))
 		})
 	}
 }
@@ -233,79 +235,9 @@ func TestResolvePatches_WithoutRenderPatchesSkipsRenderContext(t *testing.T) {
 	chart, err := helmchart.NewAccessor(parent)
 	require.NoError(t, err)
 
-	patches, err := resolvePatches(chart, false, nil, spec.Patches{}, aiRenderedValues())
+	patches, err := spec.ResolvePatches(context.Background(), chart, aiRenderedValues(), spec.ResolvePatchesOptions{})
 	require.NoError(t, err)
 
 	require.NotEmpty(t, patches.Diff)
 	require.Empty(t, patches.Render)
-}
-
-func aiApplyOrder(t *testing.T, patches []*spec.CompiledPatch, filePath string) []interface{} {
-	t.Helper()
-
-	obj := &unstructured.Unstructured{Object: map[string]interface{}{
-		"apiVersion": "apps/v1",
-		"kind":       "Deployment",
-		"metadata":   map[string]interface{}{"name": "web"},
-		"order":      []interface{}{},
-	}}
-
-	out, err := spec.BuildRenderPatchedResourceSpecs(context.Background(), "prod", []*spec.ResourceSpec{
-		spec.NewResourceSpec(obj, "prod", spec.ResourceSpecOptions{FilePath: filePath}),
-	}, patches)
-	require.NoError(t, err)
-
-	order, ok := out[0].Unstruct.Object["order"].([]interface{})
-	require.True(t, ok)
-
-	return order
-}
-
-func aiChartWithPatches(t *testing.T, name, patchesYAML string) helmchart.Accessor {
-	t.Helper()
-
-	chart := &v2chart.Chart{
-		Metadata: &v2chart.Metadata{Name: name},
-		Files:    []*chartcommon.File{{Name: "patches.yaml", Data: []byte(patchesYAML)}},
-	}
-
-	accessor, err := helmchart.NewAccessor(chart)
-	require.NoError(t, err)
-
-	return accessor
-}
-
-func aiChartWithWerfDataPatches(t *testing.T, publishDefaultDisable bool) helmchart.Accessor {
-	t.Helper()
-
-	metadata := fmt.Sprintf("apiVersion: v2\npatches: [patches/0, patches/1]\ndefaultPatchesDisable: %t\n", publishDefaultDisable)
-	chart := &v2chart.Chart{
-		Metadata: &v2chart.Metadata{Name: "app"},
-		Files: []*chartcommon.File{
-			{Name: "patches.yaml", Data: []byte("diffPatches:\n- patch: .order += [\"chart\"]\nrenderPatches:\n- patch: .order += [\"chart\"]\n")},
-		},
-		WerfDataFiles: []*chartcommon.File{
-			{Name: ".werf-data/metadata.yaml", Data: []byte(metadata)},
-			{Name: ".werf-data/patches/0", Data: []byte("diffPatches:\n- patch: .order += [\"publish-0\"]\nrenderPatches:\n- patch: .order += [\"publish-0\"]\n")},
-			{Name: ".werf-data/patches/1", Data: []byte("diffPatches:\n- patch: .order += [\"publish-1\"]\nrenderPatches:\n- patch: .order += [\"publish-1\"]\n")},
-		},
-	}
-
-	accessor, err := helmchart.NewAccessor(chart)
-	require.NoError(t, err)
-
-	return accessor
-}
-
-func aiRenderedValues() map[string]interface{} {
-	return map[string]interface{}{"Values": map[string]interface{}{}}
-}
-
-func aiWritePatchesFile(t *testing.T, content string) string {
-	t.Helper()
-
-	path := filepath.Join(t.TempDir(), "patches.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-
-	return path
 }
