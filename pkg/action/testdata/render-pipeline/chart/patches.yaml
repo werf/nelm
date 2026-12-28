@@ -1,0 +1,4 @@
+renderPatches:
+  - match:
+      kinds: [ConfigMap]
+    patch: '.metadata.labels["chart-patched"] = "yes"'

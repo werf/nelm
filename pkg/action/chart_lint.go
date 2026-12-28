@@ -304,34 +304,16 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 	opts.ExtraLabels = runtimeOptions.ExtraLabels
 	opts.ExtraRuntimeAnnotations = runtimeOptions.ExtraRuntimeAnnotations
 
-	log.Default.Debug(ctx, "Resolve patches")
-
-	patches, err := resolvePatches(renderChartResult.Chart, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches, renderChartResult.Values)
-	if err != nil {
-		return fmt.Errorf("resolve patches: %w", err)
-	}
-
-	log.Default.Debug(ctx, "Build transformed resource specs")
-
-	transformedResSpecs, err := spec.BuildTransformedResourceSpecs(ctx, opts.ReleaseNamespace, renderChartResult.ResourceSpecs, []spec.ResourceTransformer{
-		spec.NewResourceListsTransformer(),
-	})
-	if err != nil {
-		return fmt.Errorf("build transformed resource specs: %w", err)
-	}
-
-	log.Default.Debug(ctx, "Build render patched resource specs")
-
-	renderPatchedResSpecs, err := spec.BuildRenderPatchedResourceSpecs(ctx, opts.ReleaseNamespace, transformedResSpecs, patches.Render)
-	if err != nil {
-		return fmt.Errorf("build render patched resource specs: %w", err)
-	}
-
 	log.Default.Debug(ctx, "Build releasable resource specs")
 
-	releasableResSpecs, err := spec.BuildPatchedResourceSpecs(ctx, opts.ReleaseNamespace, renderPatchedResSpecs, []spec.ResourcePatcher{
-		spec.NewExtraMetadataPatcher(opts.ExtraAnnotations, opts.ExtraLabels),
-		spec.NewSecretStringDataPatcher(),
+	releasableResSpecs, diffPatches, err := spec.BuildReleasableResourceSpecs(ctx, opts.ReleaseNamespace, renderChartResult.ResourceSpecs, spec.BuildReleasableResourceSpecsOptions{
+		Chart:                 renderChartResult.Chart,
+		DefaultPatchesDisable: opts.DefaultPatchesDisable,
+		ExtraAnnotations:      opts.ExtraAnnotations,
+		ExtraLabels:           opts.ExtraLabels,
+		Patches:               opts.LegacyPatches,
+		PatchesFiles:          opts.PatchesFiles,
+		RenderedValues:        renderChartResult.Values,
 	})
 	if err != nil {
 		return fmt.Errorf("build releasable resource specs: %w", err)
@@ -368,10 +350,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 
 	log.Default.Debug(ctx, "Build resources")
 
-	resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
-		spec.NewReleaseMetadataPatcher(opts.ReleaseName, opts.ReleaseNamespace),
-		spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
-	}, resource.BuildResourcesOptions{
+	resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, resource.BuildResourcesOptions{
 		DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
 		DeleteOnlyResSpecs:       lastDeployedOnlyResSpecs,
 		RuntimeLabels:            opts.ExtraRuntimeLabels,
@@ -404,7 +383,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 	}
 
 	resInfos, err := plan.BuildResourceInfos(ctx, deployType, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
-		DiffPatches:                        patches.Diff,
+		DiffPatches:                        diffPatches,
 		NetworkParallelism:                 opts.NetworkParallelism,
 		NoRemoveManualChanges:              opts.NoRemoveManualChanges,
 		LastDeployedOrLastRelResourceSpecs: lastDeployedOrLastRelResSpecs,

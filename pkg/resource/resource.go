@@ -238,9 +238,12 @@ type BuildResourcesOptions struct {
 	// they are never installed, so their install-on-delete hooks do not run on uninstall and they
 	// are not validated as installable.
 	DeleteOnlyResSpecs []*spec.ResourceSpec
-	NoPodLogs          bool
-	RuntimeAnnotations map[string]string
-	RuntimeLabels      map[string]string
+	// LegacyHelmCompatibleTracking makes only the tracking of hook Jobs and Pods block the
+	// deployment, as Helm does.
+	LegacyHelmCompatibleTracking bool
+	NoPodLogs                    bool
+	RuntimeAnnotations           map[string]string
+	RuntimeLabels                map[string]string
 }
 
 // Resources of one release transition: the resources to install and to delete, with the release
@@ -256,7 +259,7 @@ type Resources struct {
 // Build Resources of a release transition from ResourceSpecs. The namespace comes from rel.
 // Resulting Resources can be used to construct Installable/DeletableResourceInfos later. Must never
 // contact the cluster, because this is called even when no cluster access allowed.
-func BuildResources(ctx context.Context, deployType common.DeployType, rel *release.Release, prevRelResSpecs, newRelResSpecs []*spec.ResourceSpec, patchers []spec.ResourcePatcher, opts BuildResourcesOptions) (*Resources, error) {
+func BuildResources(ctx context.Context, deployType common.DeployType, rel *release.Release, prevRelResSpecs, newRelResSpecs []*spec.ResourceSpec, opts BuildResourcesOptions) (*Resources, error) {
 	releaseNamespace := rel.Namespace()
 
 	delCandidateResSpecs := append(slices.Clone(prevRelResSpecs), opts.DeleteOnlyResSpecs...)
@@ -350,33 +353,21 @@ func BuildResources(ctx context.Context, deployType common.DeployType, rel *rele
 
 	var patchedResSpecs []*spec.ResourceSpec
 	for _, r := range append(filteredPrevRelInstResources, filteredNewRelInstResources...) {
-		unstruct := r.Unstruct
+		unstruct := r.Unstruct.DeepCopy()
 
-		var deepCopied bool
-		for _, patcher := range patchers {
-			if matched, err := patcher.Match(ctx, &spec.ResourcePatcherResourceInfo{
-				Obj:       unstruct,
-				Ownership: r.Ownership,
-			}); err != nil {
-				return nil, fmt.Errorf("match deployable resource for patching by %q: %w", patcher.Type(), err)
-			} else if !matched {
-				continue
-			}
-
-			if !deepCopied {
-				unstruct = unstruct.DeepCopy()
-				deepCopied = true
-			}
-
-			patchedObj, err := patcher.Patch(ctx, &spec.ResourcePatcherResourceInfo{
-				Obj:       unstruct,
-				Ownership: r.Ownership,
+		if r.Ownership == common.OwnershipRelease {
+			spec.SetAnnotationsAndLabels(unstruct, map[string]string{
+				"meta.helm.sh/release-name":      rel.Name(),
+				"meta.helm.sh/release-namespace": releaseNamespace,
+			}, map[string]string{
+				"app.kubernetes.io/managed-by": "Helm",
 			})
-			if err != nil {
-				return nil, fmt.Errorf("patch deployable resource by %q: %w", patcher.Type(), err)
-			}
+		}
 
-			unstruct = patchedObj
+		spec.SetAnnotationsAndLabels(unstruct, opts.RuntimeAnnotations, opts.RuntimeLabels)
+
+		if opts.LegacyHelmCompatibleTracking {
+			spec.SetHelmCompatibleTracking(unstruct)
 		}
 
 		resSpec := spec.NewResourceSpec(unstruct, releaseNamespace, spec.ResourceSpecOptions{

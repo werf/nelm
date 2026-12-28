@@ -331,34 +331,16 @@ func ChartRender(ctx context.Context, opts ChartRenderOptions) (*ChartRenderResu
 	opts.ExtraLabels = runtimeOptions.ExtraLabels
 	opts.ExtraRuntimeAnnotations = runtimeOptions.ExtraRuntimeAnnotations
 
-	log.Default.Debug(ctx, "Resolve patches")
-
-	patches, err := resolvePatches(renderChartResult.Chart, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches, renderChartResult.Values)
-	if err != nil {
-		return nil, fmt.Errorf("resolve patches: %w", err)
-	}
-
-	log.Default.Debug(ctx, "Build transformed resource specs")
-
-	transformedResSpecs, err := spec.BuildTransformedResourceSpecs(ctx, opts.ReleaseNamespace, renderChartResult.ResourceSpecs, []spec.ResourceTransformer{
-		spec.NewResourceListsTransformer(),
-	})
-	if err != nil {
-		return nil, fmt.Errorf("build transformed resource specs: %w", err)
-	}
-
-	log.Default.Debug(ctx, "Build render patched resource specs")
-
-	renderPatchedResSpecs, err := spec.BuildRenderPatchedResourceSpecs(ctx, opts.ReleaseNamespace, transformedResSpecs, patches.Render)
-	if err != nil {
-		return nil, fmt.Errorf("build render patched resource specs: %w", err)
-	}
-
 	log.Default.Debug(ctx, "Build releasable resource specs")
 
-	releasableResSpecs, err := spec.BuildPatchedResourceSpecs(ctx, opts.ReleaseNamespace, renderPatchedResSpecs, []spec.ResourcePatcher{
-		spec.NewExtraMetadataPatcher(opts.ExtraAnnotations, opts.ExtraLabels),
-		spec.NewSecretStringDataPatcher(),
+	releasableResSpecs, _, err := spec.BuildReleasableResourceSpecs(ctx, opts.ReleaseNamespace, renderChartResult.ResourceSpecs, spec.BuildReleasableResourceSpecsOptions{
+		Chart:                 renderChartResult.Chart,
+		DefaultPatchesDisable: opts.DefaultPatchesDisable,
+		ExtraAnnotations:      opts.ExtraAnnotations,
+		ExtraLabels:           opts.ExtraLabels,
+		Patches:               opts.LegacyPatches,
+		PatchesFiles:          opts.PatchesFiles,
+		RenderedValues:        renderChartResult.Values,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build releasable resource specs: %w", err)
@@ -368,13 +350,17 @@ func ChartRender(ctx context.Context, opts ChartRenderOptions) (*ChartRenderResu
 	// keeping two identical copies.
 	resSpecs := releasableResSpecs
 	if len(opts.ExtraRuntimeAnnotations) > 0 || len(opts.ExtraRuntimeLabels) > 0 {
-		log.Default.Debug(ctx, "Build runtime patched resource specs")
+		log.Default.Debug(ctx, "Build display resource specs")
 
-		resSpecs, err = spec.BuildPatchedResourceSpecs(ctx, opts.ReleaseNamespace, releasableResSpecs, []spec.ResourcePatcher{
-			spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
+		releasableResult := *renderChartResult
+		releasableResult.ResourceSpecs = releasableResSpecs
+
+		resSpecs, err = chart.BuildDisplayResourceSpecs(ctx, &releasableResult, opts.ReleaseNamespace, chart.BuildDisplayResourceSpecsOptions{
+			RuntimeAnnotations: opts.ExtraRuntimeAnnotations,
+			RuntimeLabels:      opts.ExtraRuntimeLabels,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("build runtime patched resource specs: %w", err)
+			return nil, fmt.Errorf("build display resource specs: %w", err)
 		}
 	}
 

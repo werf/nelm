@@ -1,0 +1,8 @@
+apiVersion: v2
+extraAnnotations:
+  published-annotation: a
+  shared-annotation: published
+extraLabels:
+  published-label: l
+extraRuntimeAnnotations:
+  published-runtime-annotation: r

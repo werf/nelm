@@ -139,34 +139,6 @@ func ParseKubectlResourceStringToGVR(resource string) schema.GroupVersionResourc
 	return result
 }
 
-func setAnnotationsAndLabels(res *unstructured.Unstructured, annotations, labels map[string]string) {
-	if len(annotations) > 0 {
-		annos := res.GetAnnotations()
-		if annos == nil {
-			annos = map[string]string{}
-		}
-
-		for k, v := range annotations {
-			annos[k] = v
-		}
-
-		res.SetAnnotations(annos)
-	}
-
-	if len(labels) > 0 {
-		lbls := res.GetLabels()
-		if lbls == nil {
-			lbls = map[string]string{}
-		}
-
-		for k, v := range labels {
-			lbls[k] = v
-		}
-
-		res.SetLabels(lbls)
-	}
-}
-
 func stripInvalidEntries(ctx context.Context, filePath string, obj map[string]interface{}, fields ...string) map[string]string {
 	result := make(map[string]string)
 

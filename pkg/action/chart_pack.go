@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -50,12 +49,7 @@ import (
 	"github.com/werf/nelm/v2/pkg/werfdata"
 )
 
-const (
-	DefaultChartPackLogLevel = log.InfoLevel
-
-	legacyExtraAnnotationsFileName = "extra_annotations.json"
-	legacyExtraLabelsFileName      = "extra_labels.json"
-)
+const DefaultChartPackLogLevel = log.InfoLevel
 
 // ChartPackOptions are the options of ChartPack. The values files of ValuesOptions are merged in
 // order over the stored values, its set values of each kind are appended to the stored ones, and
@@ -409,9 +403,9 @@ func buildChartPackWerfData(ctx context.Context, chartAccessor helmchart.Accesso
 
 	ownedImages := data.Metadata.Images
 
-	chartFiles, err := migrateLegacyExtraAnnotationsAndLabels(chartAccessor.Files(), data)
+	chartFiles, err := werfdata.MigrateLegacyMetadata(chartAccessor.Files(), data)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, fmt.Errorf("migrate legacy annotations and labels: %w", err)
 	}
 
 	if opts.ResetValues {
@@ -569,48 +563,6 @@ func mergeChartPackSecretValues(ctx context.Context, data *werfdata.Data, secret
 	data.SecretValues = secretValuesData
 
 	return nil
-}
-
-// migrateLegacyExtraAnnotationsAndLabels moves the extra_annotations.json and extra_labels.json
-// of a chart published in the legacy bundle format into the .werf-data metadata, classifying the
-// annotations like deploying a legacy bundle did.
-func migrateLegacyExtraAnnotationsAndLabels(files []*chartcommon.File, data *werfdata.Data) ([]*chartcommon.File, error) {
-	var result []*chartcommon.File
-	for _, f := range files {
-		switch f.Name {
-		case legacyExtraAnnotationsFileName:
-			annotations := map[string]string{}
-			if err := json.Unmarshal(f.Data, &annotations); err != nil {
-				return nil, fmt.Errorf("parse %s: %w", f.Name, err)
-			}
-
-			extraAnnotations := map[string]string{}
-
-			serviceAnnotations := map[string]string{}
-			for key, value := range annotations {
-				if strings.HasPrefix(key, "project.werf.io/") || strings.Contains(key, "ci.werf.io/") || key == "werf.io/release-channel" {
-					serviceAnnotations[key] = value
-				} else {
-					extraAnnotations[key] = value
-				}
-			}
-
-			data.Metadata.ExtraAnnotations = mergeStringMaps(extraAnnotations, data.Metadata.ExtraAnnotations)
-			data.Metadata.ExtraRuntimeAnnotations = mergeStringMaps(serviceAnnotations, data.Metadata.ExtraRuntimeAnnotations)
-			data.Metadata.ReleaseInfoAnnotations = mergeStringMaps(serviceAnnotations, data.Metadata.ReleaseInfoAnnotations)
-		case legacyExtraLabelsFileName:
-			labels := map[string]string{}
-			if err := json.Unmarshal(f.Data, &labels); err != nil {
-				return nil, fmt.Errorf("parse %s: %w", f.Name, err)
-			}
-
-			data.Metadata.ExtraLabels = mergeStringMaps(labels, data.Metadata.ExtraLabels)
-		default:
-			result = append(result, f)
-		}
-	}
-
-	return result, nil
 }
 
 func newChartRepoRegistryClient(ctx context.Context, opts common.ChartRepoConnectionOptions, registryCredentialsPath string, extraClientOpts ...registry.ClientOption) (*registry.Client, error) {

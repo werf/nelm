@@ -6,7 +6,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-var ParsePatchesFile = parsePatchesFile
+var (
+	ParsePatchesFile = parsePatchesFile
+	RenderContextFor = renderContextFor
+	ResolvePatches   = resolvePatches
+)
 
 // ChartScope exposes the unexported chart scope to the external spec_test package.
 func (p Patch) ChartScope() string {

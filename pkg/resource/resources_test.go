@@ -22,9 +22,7 @@ func TestBuildResourcesCarrier(t *testing.T) {
 
 	rel := testRelease(t, common.DeployTypeUpgrade)
 
-	resources, err := resource.BuildResources(t.Context(), common.DeployTypeUpgrade, rel, prev, newSpecs, []spec.ResourcePatcher{
-		spec.NewExtraMetadataPatcher(runtimeAnnotations, runtimeLabels),
-	}, resource.BuildResourcesOptions{
+	resources, err := resource.BuildResources(t.Context(), common.DeployTypeUpgrade, rel, prev, newSpecs, resource.BuildResourcesOptions{
 		DeleteOnlyResSpecs: []*spec.ResourceSpec{onlyInLastDeployed},
 		RuntimeLabels:      runtimeLabels,
 		RuntimeAnnotations: runtimeAnnotations,
@@ -59,7 +57,7 @@ func TestBuildResourcesCarrierUninstallKeepsInstallOnDeleteHooksOnly(t *testing.
 		resourceSpecForCarrier(t, "install-on-delete", map[string]string{"werf.io/deploy-on": "delete"}),
 	}
 
-	resources, err := resource.BuildResources(t.Context(), common.DeployTypeUninstall, testRelease(t, common.DeployTypeUninstall), prev, nil, nil, resource.BuildResourcesOptions{})
+	resources, err := resource.BuildResources(t.Context(), common.DeployTypeUninstall, testRelease(t, common.DeployTypeUninstall), prev, nil, resource.BuildResourcesOptions{})
 	require.NoError(t, err)
 
 	// On uninstall the install-on-delete resource is applied as a hook and is deleted afterwards
@@ -68,6 +66,23 @@ func TestBuildResourcesCarrierUninstallKeepsInstallOnDeleteHooksOnly(t *testing.
 	assert.Equal(t, "install-on-delete", resources.Installable[0].Name)
 	require.Len(t, resources.Deletable, 1)
 	assert.Equal(t, "plain", resources.Deletable[0].Name)
+}
+
+func TestBuildResourcesHelmCompatibleTracking(t *testing.T) {
+	prev := []*spec.ResourceSpec{resourceSpecForCarrier(t, "install-on-delete", map[string]string{"werf.io/deploy-on": "delete"})}
+
+	for _, enabled := range []bool{false, true} {
+		resources, err := resource.BuildResources(t.Context(), common.DeployTypeUninstall, testRelease(t, common.DeployTypeUninstall), prev, nil, resource.BuildResourcesOptions{
+			LegacyHelmCompatibleTracking: enabled,
+		})
+		require.NoError(t, err)
+		require.Len(t, resources.Installable, 1)
+
+		annotations := resources.Installable[0].Unstruct.GetAnnotations()
+		assert.Equal(t, enabled, annotations[common.AnnotationKeyHumanTrackTerminationMode] != "")
+		assert.Equal(t, enabled, annotations[common.AnnotationKeyHumanFailMode] != "")
+		assert.NotContains(t, prev[0].Unstruct.GetAnnotations(), common.AnnotationKeyHumanFailMode, "tracking is applied to copies")
+	}
 }
 
 func deletableNames(deletable []*resource.DeletableResource) []string {

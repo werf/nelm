@@ -3,7 +3,6 @@ package spec
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/samber/lo"
@@ -91,60 +90,6 @@ type renderSubject struct {
 	unstruct *unstructured.Unstructured
 }
 
-// Patch ResourceSpecs to make them releasable, after which they can be saved into the Helm release.
-// Don't try to add/delete/expand specs here, use transformers in BuildTransformedResourceSpecs
-// instead.
-func BuildPatchedResourceSpecs(ctx context.Context, releaseNamespace string, transformedResources []*ResourceSpec, patchers []ResourcePatcher) ([]*ResourceSpec, error) {
-	var releasableResources []*ResourceSpec
-
-	for _, res := range transformedResources {
-		releasableRes := res
-
-		var deepCopied bool
-		for _, resPatcher := range patchers {
-			if matched, err := resPatcher.Match(ctx, &ResourcePatcherResourceInfo{
-				Obj: releasableRes.Unstruct,
-				// TODO: get rid of ownership for releasable resources
-				Ownership: "",
-			}); err != nil {
-				return nil, fmt.Errorf("match resource for patching by %q: %w", resPatcher.Type(), err)
-			} else if !matched {
-				continue
-			}
-
-			var unstruct *unstructured.Unstructured
-			if deepCopied {
-				unstruct = releasableRes.Unstruct
-			} else {
-				unstruct = releasableRes.Unstruct.DeepCopy()
-				deepCopied = true
-			}
-
-			patchedObj, err := resPatcher.Patch(ctx, &ResourcePatcherResourceInfo{
-				Obj: unstruct,
-				// TODO: get rid of ownership for releasable resources
-				Ownership: "",
-			})
-			if err != nil {
-				return nil, fmt.Errorf("patch resource by %q: %w", resPatcher.Type(), err)
-			}
-
-			releasableRes = NewResourceSpec(patchedObj, releaseNamespace, ResourceSpecOptions{
-				FilePath: res.FilePath,
-				StoreAs:  res.StoreAs,
-			})
-		}
-
-		releasableResources = append(releasableResources, releasableRes)
-	}
-
-	sort.SliceStable(releasableResources, func(i, j int) bool {
-		return ResourceSpecSortHandler(releasableResources[i], releasableResources[j])
-	})
-
-	return releasableResources, nil
-}
-
 // Patch ResourceSpecs with render patches, i.e. right after the chart is rendered. Unlike diff
 // patches, the result is what gets released and applied to the cluster, so a patch must not change
 // the resource identity. StoreAs is re-derived, because a patch can add or remove the Helm hook
@@ -217,45 +162,6 @@ func BuildRenderPatchedResourceSpecs(ctx context.Context, releaseNamespace strin
 	}
 
 	return patchedResources, nil
-}
-
-// Transforms ResourceSpecs, which means specs can be added, deleted, expanded (like Lists). If you
-// just need to modify specs, use patchers in BuildReleasableResourceSpecs instead.
-func BuildTransformedResourceSpecs(ctx context.Context, releaseNamespace string, resources []*ResourceSpec, transformers []ResourceTransformer) ([]*ResourceSpec, error) {
-	transformedResources := resources
-	for _, transformer := range transformers {
-		var transfResources []*ResourceSpec
-		for _, res := range transformedResources {
-			if matched, err := transformer.Match(ctx, &ResourceTransformerResourceInfo{
-				Obj: res.Unstruct,
-			}); err != nil {
-				return nil, fmt.Errorf("match resource by %q: %w", transformer.Type(), err)
-			} else if !matched {
-				transfResources = append(transfResources, res)
-				continue
-			}
-
-			newObjs, err := transformer.Transform(ctx, &ResourceTransformerResourceInfo{
-				Obj: res.Unstruct,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("transform resource by %q: %w", transformer.Type(), err)
-			}
-
-			for _, newObj := range newObjs {
-				newRes := NewResourceSpec(newObj, releaseNamespace, ResourceSpecOptions{
-					FilePath: res.FilePath,
-					StoreAs:  res.StoreAs,
-				})
-
-				transfResources = append(transfResources, newRes)
-			}
-		}
-
-		transformedResources = transfResources
-	}
-
-	return transformedResources, nil
 }
 
 func jqResources(subjects []renderSubject) ([]interface{}, error) {
