@@ -57,8 +57,10 @@ test('chart setup is generated from real files, with quoted heredocs', t => {
   const chart = join(dir, 'examples/demo');
   mkdirSync(chart);
   writeFileSync(join(chart, 'Chart.yaml'), 'name: test\n');
+  writeFileSync(join(chart, 'values.yaml'), 'pieces: 1\n');
   generate(root, false);
-  assert.ok(readFileSync(page, 'utf8').includes("cat >demo/Chart.yaml <<'YAML'\nname: test\nYAML"));
+  const setup = readFileSync(page, 'utf8');
+  assert.ok(setup.includes("mkdir -p demo\n\ncat >demo/Chart.yaml <<'YAML'\nname: test\nYAML\n\ncat >demo/values.yaml <<'YAML'"));
   writeFileSync(join(chart, 'Chart.yaml'), 'YAML\n');
   assert.throws(() => generate(root, false));
 });
@@ -77,4 +79,17 @@ test('stale files inside generated recipe directories do not pass validation', t
   generate(root, false);
   writeFileSync(join(root, 'cookbook/test/obsolete.md'), 'Old article');
   assert.throws(() => generate(root, true), /stale/i);
+});
+
+test('STYLE.md is for contributors, not a recipe', t => {
+  const { root } = fixture(t, 'Text');
+  const sources = join(root, 'docs-src/cookbook');
+  const style = join(sources, 'STYLE.md');
+  writeFileSync(style, '# Writing guides\n');
+  generate(root, false);
+  generate(root, true);
+  assert.doesNotMatch(readFileSync(join(root, 'cookbook/README.md'), 'utf8'), /STYLE|Writing guides/);
+  rmSync(style);
+  mkdirSync(style);
+  assert.throws(() => generate(root, true), /Invalid recipe ID: STYLE.md/);
 });

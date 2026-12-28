@@ -35,11 +35,13 @@ The chart creates `shared` when `own=true` and a marker for each release. The `o
 
 ```sh
 mkdir -p transfer transfer/templates
+
 cat >transfer/Chart.yaml <<'YAML'
 apiVersion: v2
 name: transfer
 version: 0.1.0
 YAML
+
 cat >transfer/templates/records.yaml <<'YAML'
 {{- if .Values.own }}
 apiVersion: v1

@@ -31,11 +31,13 @@ The chart creates three ConfigMaps: `parent` has no policy, `kept` has a policy 
 
 ```sh
 mkdir -p orphan orphan/templates
+
 cat >orphan/Chart.yaml <<'YAML'
 apiVersion: v2
 name: orphan
 version: 0.1.0
 YAML
+
 cat >orphan/templates/objects.yaml <<'YAML'
 apiVersion: v1
 kind: ConfigMap
