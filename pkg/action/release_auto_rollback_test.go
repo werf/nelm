@@ -134,6 +134,25 @@ func TestReleaseInstall_AutoRollbackIgnoresDriftByDiffPatches(t *testing.T) {
 	assert.Equal(t, []string{"update: ConfigMap/progress-resource"}, report.CompletedOperations, "the drifted resource is not updated by the rollback")
 }
 
+func TestReleaseInstall_AutoRollbackLegacyHelmCompatibleTracking(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	ctx := newStuckRevisionContext(t)
+
+	opts := installTestValuesRelease(t, ctx, api)
+	opts.ValuesSet = []string{"key=changed"}
+	opts.AutoRollback = true
+	opts.LegacyHelmCompatibleTracking = true
+
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		s.failConfigMaps, s.failedApplyPersists = map[string]bool{"progress-resource": true}, true
+	})
+
+	_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", opts)
+	require.ErrorContains(t, err, "execute release install plan")
+
+	requireTestHelmCompatibleRevision(t, ctx, api, 3)
+}
+
 // The failed install doesn't reach the late resource, so its live state is the same for the rollback.
 func TestReleaseInstall_AutoRollbackOptions(t *testing.T) {
 	tests := []struct {

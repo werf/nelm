@@ -878,6 +878,19 @@ func requireChartCopyTestImage(t *testing.T, repo, tag string, image chartCopyTe
 	}
 }
 
+func requireTestHelmCompatibleRevision(t *testing.T, ctx context.Context, api *progressPhasesAPI, revision int) {
+	t.Helper()
+
+	stored := getTestReleaseResult(t, ctx, api, revision)
+	require.Len(t, stored.ResourceSpecs, 1)
+	assert.Contains(t, stored.ResourceSpecs[0].Unstruct.GetAnnotations(), common.AnnotationKeyHumanFailMode)
+
+	api.state.RTransaction(func(s *progressPhasesAPIState) {
+		require.NotEmpty(t, s.appliedConfigMaps)
+		assert.Contains(t, s.appliedConfigMaps[len(s.appliedConfigMaps)-1].Annotations, common.AnnotationKeyHumanFailMode)
+	})
+}
+
 // rewriteChartCopyTestArchiveIndex copies the uncompressed OCI image layout archive with its
 // index.json changed by edit.
 func rewriteChartCopyTestArchiveIndex(t *testing.T, archivePath, destinationPath string, edit func(index *ocispec.Index)) {

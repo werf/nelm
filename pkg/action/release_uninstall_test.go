@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/werf/nelm/v2/pkg/common"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/release"
 	"github.com/werf/nelm/v2/pkg/resource/spec"
@@ -253,6 +254,24 @@ func TestReleaseUninstall_InterruptedFirstRevision(t *testing.T) {
 
 	require.NoError(t, ReleaseUninstall(ctx, "progress-release", "progress-ns", newTestUninstallOptions(t, api)))
 	assert.Equal(t, []string{"cm-a"}, lo.Keys(multipartTestObjects(api)), "only the leftovers of the revision are deleted")
+}
+
+func TestReleaseUninstall_LegacyHelmCompatibleTracking(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	addProgressPhaseRevision(t, api, 1, addReleaseConfigMap(t, api, "hook", map[string]string{"helm.sh/hook": "post-delete"}))
+	api.state.RWTransaction(func(s *progressPhasesAPIState) {
+		s.allowApply = true
+		delete(s.configMaps, "hook")
+	})
+
+	opts := newTestUninstallOptions(t, api)
+	opts.LegacyHelmCompatibleTracking = true
+	require.NoError(t, ReleaseUninstall(newStuckRevisionContext(t), "progress-release", "progress-ns", opts))
+
+	api.state.RTransaction(func(s *progressPhasesAPIState) {
+		require.Len(t, s.appliedConfigMaps, 1)
+		assert.Contains(t, s.appliedConfigMaps[0].Annotations, common.AnnotationKeyHumanFailMode)
+	})
 }
 
 func TestReleaseUninstall_ReportSaveFailure(t *testing.T) {

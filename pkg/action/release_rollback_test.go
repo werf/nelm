@@ -79,6 +79,22 @@ func TestReleaseRollback_FailedApply(t *testing.T) {
 	}, readTestReleaseReport(t, opts.RollbackReportPath))
 }
 
+func TestReleaseRollback_LegacyHelmCompatibleTracking(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	ctx := newStuckRevisionContext(t)
+
+	installOpts := installTestValuesRelease(t, ctx, api)
+	installOpts.ValuesSet = []string{"key=changed"}
+	_, err := ReleaseInstall(ctx, "progress-release", "progress-ns", installOpts)
+	require.NoError(t, err)
+
+	opts := newTestRollbackOptions(t, api, 1)
+	opts.LegacyHelmCompatibleTracking = true
+	require.NoError(t, ReleaseRollback(ctx, "progress-release", "progress-ns", opts))
+
+	requireTestHelmCompatibleRevision(t, ctx, api, 3)
+}
+
 func TestReleaseRollback_NoTarget(t *testing.T) {
 	tests := []struct {
 		name         string
