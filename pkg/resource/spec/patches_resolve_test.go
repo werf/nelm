@@ -101,7 +101,7 @@ func TestResolvePatches_DefaultPatchesDisableKeepsLegacyPatches(t *testing.T) {
 
 	legacy := spec.Patches{Render: []spec.Patch{{Patch: `.order += ["legacy"]`}}}
 
-	patches, err := spec.ResolvePatches(chart, true, nil, legacy, aiRenderedValues())
+	patches, err := spec.ResolvePatches(context.Background(), chart, aiRenderedValues(), spec.ResolvePatchesOptions{DefaultPatchesDisable: true, Patches: legacy})
 	require.NoError(t, err)
 
 	require.Equal(t, []interface{}{"legacy"}, aiApplyOrder(t, patches.Render, "app/templates/web.yaml"))
@@ -119,9 +119,10 @@ func TestResolvePatches_FailsOnUnsupportedWerfDataAPIVersion(t *testing.T) {
 }
 
 func TestResolvePatches_InvalidLegacyPatchFailsClosed(t *testing.T) {
-	_, err := spec.ResolvePatches(nil, true, nil, spec.Patches{
-		Render: []spec.Patch{{Patch: "del(.spec.replicas"}},
-	}, aiRenderedValues())
+	_, err := spec.ResolvePatches(context.Background(), nil, aiRenderedValues(), spec.ResolvePatchesOptions{
+		DefaultPatchesDisable: true,
+		Patches:               spec.Patches{Render: []spec.Patch{{Patch: "del(.spec.replicas"}}},
+	})
 	require.ErrorContains(t, err, "compile render patches")
 }
 
@@ -134,7 +135,7 @@ func TestResolvePatches_LegacyPatchesAppliedLast(t *testing.T) {
 		Render: []spec.Patch{{Patch: `.order += ["legacy"]`}},
 	}
 
-	patches, err := spec.ResolvePatches(chart, false, []string{patchesFile}, legacy, aiRenderedValues())
+	patches, err := spec.ResolvePatches(context.Background(), chart, aiRenderedValues(), spec.ResolvePatchesOptions{Patches: legacy, PatchesFiles: []string{patchesFile}})
 	require.NoError(t, err)
 
 	require.Equal(t, []interface{}{"chart", "file", "legacy"}, aiApplyOrder(t, patches.Diff, "app/templates/web.yaml"))
@@ -149,7 +150,7 @@ func TestResolvePatches_LegacyPatchesScopeViaMatchCharts(t *testing.T) {
 		}},
 	}
 
-	patches, err := spec.ResolvePatches(nil, true, nil, legacy, aiRenderedValues())
+	patches, err := spec.ResolvePatches(context.Background(), nil, aiRenderedValues(), spec.ResolvePatchesOptions{DefaultPatchesDisable: true, Patches: legacy})
 	require.NoError(t, err)
 
 	require.Equal(t, []interface{}{"legacy"}, aiApplyOrder(t, patches.Render, "app/charts/cache/templates/redis.yaml"))
@@ -159,7 +160,7 @@ func TestResolvePatches_LegacyPatchesScopeViaMatchCharts(t *testing.T) {
 func TestResolvePatches_RejectsMissingRenderedValues(t *testing.T) {
 	chart := aiChartWithPatches(t, "app", "renderPatches:\n- patch: .order += [\"chart\"]\n")
 
-	_, err := spec.ResolvePatches(chart, false, nil, spec.Patches{}, nil)
+	_, err := spec.ResolvePatches(context.Background(), chart, nil, spec.ResolvePatchesOptions{})
 	require.ErrorContains(t, err, "rendered values are required")
 }
 
@@ -177,7 +178,7 @@ func TestResolvePatches_StoredChartIgnoresLegacyExtraJSON(t *testing.T) {
 	chart, err := helmchart.NewAccessor(stored)
 	require.NoError(t, err)
 
-	_, err = spec.ResolvePatches(chart, false, nil, spec.Patches{}, aiRenderedValues())
+	_, err = spec.ResolvePatches(context.Background(), chart, aiRenderedValues(), spec.ResolvePatchesOptions{})
 	require.NoError(t, err)
 
 	_, err = werfdata.FromChartWithLegacyMetadata(chart)
@@ -205,7 +206,7 @@ func TestResolvePatches_WerfDataPatchesOrder(t *testing.T) {
 				Render: []spec.Patch{{Patch: `.order += ["legacy"]`}},
 			}
 
-			patches, err := spec.ResolvePatches(chart, tt.callerDefaultDisable, []string{patchesFile}, legacy, aiRenderedValues())
+			patches, err := spec.ResolvePatches(context.Background(), chart, aiRenderedValues(), spec.ResolvePatchesOptions{DefaultPatchesDisable: tt.callerDefaultDisable, Patches: legacy, PatchesFiles: []string{patchesFile}})
 			require.NoError(t, err)
 			require.Equal(t, tt.want, aiApplyOrder(t, patches.Render, "app/templates/web.yaml"))
 			require.Equal(t, tt.want, aiApplyOrder(t, patches.Diff, "app/templates/web.yaml"))
@@ -234,7 +235,7 @@ func TestResolvePatches_WithoutRenderPatchesSkipsRenderContext(t *testing.T) {
 	chart, err := helmchart.NewAccessor(parent)
 	require.NoError(t, err)
 
-	patches, err := spec.ResolvePatches(chart, false, nil, spec.Patches{}, aiRenderedValues())
+	patches, err := spec.ResolvePatches(context.Background(), chart, aiRenderedValues(), spec.ResolvePatchesOptions{})
 	require.NoError(t, err)
 
 	require.NotEmpty(t, patches.Diff)

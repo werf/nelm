@@ -33,7 +33,7 @@ extraLabels: {published-label: chart}
 		"metadata":   map[string]interface{}{"name": "test"},
 	}}, "prod", spec.ResourceSpecOptions{})}
 
-	releasable, _, err := spec.BuildReleasableResourceSpecs(context.Background(), "prod", resources, spec.BuildReleasableResourceSpecsOptions{
+	releasable, err := spec.BuildReleasableResourceSpecs(context.Background(), "prod", resources, spec.BuildReleasableResourceSpecsOptions{
 		Chart:            chart,
 		ExtraAnnotations: map[string]string{"shared": "caller"},
 	})

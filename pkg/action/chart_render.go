@@ -331,16 +331,24 @@ func ChartRender(ctx context.Context, opts ChartRenderOptions) (*ChartRenderResu
 	opts.ExtraLabels = runtimeOptions.ExtraLabels
 	opts.ExtraRuntimeAnnotations = runtimeOptions.ExtraRuntimeAnnotations
 
-	log.Default.Debug(ctx, "Build releasable resource specs")
+	log.Default.Debug(ctx, "Resolve patches")
 
-	releasableResSpecs, _, err := spec.BuildReleasableResourceSpecs(ctx, opts.ReleaseNamespace, renderChartResult.ResourceSpecs, spec.BuildReleasableResourceSpecsOptions{
-		Chart:                 renderChartResult.Chart,
+	patches, err := spec.ResolvePatches(ctx, renderChartResult.Chart, renderChartResult.Values, spec.ResolvePatchesOptions{
 		DefaultPatchesDisable: opts.DefaultPatchesDisable,
-		ExtraAnnotations:      opts.ExtraAnnotations,
-		ExtraLabels:           opts.ExtraLabels,
 		Patches:               opts.LegacyPatches,
 		PatchesFiles:          opts.PatchesFiles,
-		RenderedValues:        renderChartResult.Values,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("resolve patches: %w", err)
+	}
+
+	log.Default.Debug(ctx, "Build releasable resource specs")
+
+	releasableResSpecs, err := spec.BuildReleasableResourceSpecs(ctx, opts.ReleaseNamespace, renderChartResult.ResourceSpecs, spec.BuildReleasableResourceSpecsOptions{
+		Chart:            renderChartResult.Chart,
+		ExtraAnnotations: opts.ExtraAnnotations,
+		ExtraLabels:      opts.ExtraLabels,
+		RenderPatches:    patches.Render,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build releasable resource specs: %w", err)

@@ -553,20 +553,30 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 				return nil, fmt.Errorf("merge chart %s options: %w", werfdata.DirName, err)
 			}
 
-			log.Default.Debug(ctx, "Build releasable resource specs")
+			log.Default.Debug(ctx, "Resolve patches")
 
-			releasableResSpecs, diffPatches, err = spec.BuildReleasableResourceSpecs(ctx, releaseNamespace, renderChartResult.ResourceSpecs, spec.BuildReleasableResourceSpecsOptions{
-				Chart:                 renderChartResult.Chart,
+			patches, err := spec.ResolvePatches(ctx, renderChartResult.Chart, renderChartResult.Values, spec.ResolvePatchesOptions{
 				DefaultPatchesDisable: opts.DefaultPatchesDisable,
-				ExtraAnnotations:      opts.ExtraAnnotations,
-				ExtraLabels:           opts.ExtraLabels,
 				Patches:               opts.LegacyPatches,
 				PatchesFiles:          opts.PatchesFiles,
-				RenderedValues:        renderChartResult.Values,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("resolve patches: %w", err)
+			}
+
+			log.Default.Debug(ctx, "Build releasable resource specs")
+
+			releasableResSpecs, err = spec.BuildReleasableResourceSpecs(ctx, releaseNamespace, renderChartResult.ResourceSpecs, spec.BuildReleasableResourceSpecsOptions{
+				Chart:            renderChartResult.Chart,
+				ExtraAnnotations: opts.ExtraAnnotations,
+				ExtraLabels:      opts.ExtraLabels,
+				RenderPatches:    patches.Render,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("build releasable resource specs: %w", err)
 			}
+
+			diffPatches = patches.Diff
 
 			if opts.LegacyHelmCompatibleTracking {
 				releasableResSpecs = spec.BuildHelmCompatibleTrackingResourceSpecs(ctx, releaseNamespace, releasableResSpecs)
@@ -1116,7 +1126,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 
 	log.Default.Debug(ctx, "Build releasable resource specs")
 
-	releasableResSpecs, _, err := spec.BuildReleasableResourceSpecs(ctx, releaseNamespace, resSpecs, spec.BuildReleasableResourceSpecsOptions{
+	releasableResSpecs, err := spec.BuildReleasableResourceSpecs(ctx, releaseNamespace, resSpecs, spec.BuildReleasableResourceSpecsOptions{
 		ExtraAnnotations: opts.ExtraAnnotations,
 		ExtraLabels:      opts.ExtraLabels,
 	})

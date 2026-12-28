@@ -9,7 +9,6 @@ import (
 var (
 	ParsePatchesFile = parsePatchesFile
 	RenderContextFor = renderContextFor
-	ResolvePatches   = resolvePatches
 )
 
 // ChartScope exposes the unexported chart scope to the external spec_test package.

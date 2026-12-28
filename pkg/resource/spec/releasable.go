@@ -19,18 +19,13 @@ import (
 )
 
 type BuildReleasableResourceSpecsOptions struct {
-	// Chart is the chart the specs are rendered from: it ships patches, and its .werf-data has
-	// patches, annotations and labels. Leave empty for the specs of a stored revision, which already
-	// have all of them.
-	Chart                 helmchart.Accessor
-	DefaultPatchesDisable bool
-	ExtraAnnotations      map[string]string
-	ExtraLabels           map[string]string
-	Patches               Patches
-	PatchesFiles          []string
-	// RenderedValues is the top-level context Chart was rendered with, required when there are
-	// render patches.
-	RenderedValues map[string]interface{}
+	// Chart is the chart the specs are rendered from: its .werf-data has annotations and labels.
+	// Leave empty for the specs of a stored revision, which already have them.
+	Chart            helmchart.Accessor
+	ExtraAnnotations map[string]string
+	ExtraLabels      map[string]string
+	// RenderPatches are the compiled render rules, as ResolvePatches returns them.
+	RenderPatches []*CompiledPatch
 }
 
 // BuildHelmCompatibleTrackingResourceSpecs returns copies of the specs on which tracking blocks the
@@ -54,26 +49,21 @@ func BuildHelmCompatibleTrackingResourceSpecs(ctx context.Context, releaseNamesp
 // BuildReleasableResourceSpecs turns rendered specs into the ones that are stored in the release
 // and deployed: Lists are expanded, render patches, annotations and labels are applied, Secret
 // stringData is moved to data, and the specs are sorted. The caller's annotations and labels win
-// over the chart's per key. It also returns the diff patches. The given specs are not modified.
-func BuildReleasableResourceSpecs(ctx context.Context, releaseNamespace string, resources []*ResourceSpec, opts BuildReleasableResourceSpecsOptions) ([]*ResourceSpec, []*CompiledPatch, error) {
+// over the chart's per key. The given specs are not modified.
+func BuildReleasableResourceSpecs(ctx context.Context, releaseNamespace string, resources []*ResourceSpec, opts BuildReleasableResourceSpecsOptions) ([]*ResourceSpec, error) {
 	werfData, err := werfdata.FromChartWithLegacyMetadata(opts.Chart)
 	if err != nil {
-		return nil, nil, fmt.Errorf("get chart annotations and labels: %w", err)
-	}
-
-	patches, err := resolvePatches(opts.Chart, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.Patches, opts.RenderedValues)
-	if err != nil {
-		return nil, nil, fmt.Errorf("resolve patches: %w", err)
+		return nil, fmt.Errorf("get chart annotations and labels: %w", err)
 	}
 
 	expanded, err := expandResourceLists(releaseNamespace, resources)
 	if err != nil {
-		return nil, nil, fmt.Errorf("expand resource lists: %w", err)
+		return nil, fmt.Errorf("expand resource lists: %w", err)
 	}
 
-	patched, err := BuildRenderPatchedResourceSpecs(ctx, releaseNamespace, expanded, patches.Render)
+	patched, err := BuildRenderPatchedResourceSpecs(ctx, releaseNamespace, expanded, opts.RenderPatches)
 	if err != nil {
-		return nil, nil, fmt.Errorf("build render patched resource specs: %w", err)
+		return nil, fmt.Errorf("build render patched resource specs: %w", err)
 	}
 
 	annotations := lo.Assign(werfData.Metadata.ExtraAnnotations, opts.ExtraAnnotations)
@@ -86,7 +76,7 @@ func BuildReleasableResourceSpecs(ctx context.Context, releaseNamespace string, 
 		SetAnnotationsAndLabels(unstruct, annotations, labels)
 
 		if err := moveSecretStringDataToData(unstruct); err != nil {
-			return nil, nil, fmt.Errorf("move stringData of resource %q to data: %w", res.IDHuman(), err)
+			return nil, fmt.Errorf("move stringData of resource %q to data: %w", res.IDHuman(), err)
 		}
 
 		releasable = append(releasable, NewResourceSpec(unstruct, releaseNamespace, ResourceSpecOptions{
@@ -99,7 +89,7 @@ func BuildReleasableResourceSpecs(ctx context.Context, releaseNamespace string, 
 		return ResourceSpecSortHandler(releasable[i], releasable[j])
 	})
 
-	return releasable, patches.Diff, nil
+	return releasable, nil
 }
 
 // SetHelmCompatibleTracking makes the tracking of obj non-blocking, unless it is a hook Job or Pod.

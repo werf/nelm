@@ -242,7 +242,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Build releasable resource specs")
 
-	releasableResSpecs, _, err := spec.BuildReleasableResourceSpecs(ctx, releaseNamespace, rollbackReleaseResSpecs, spec.BuildReleasableResourceSpecsOptions{})
+	releasableResSpecs, err := spec.BuildReleasableResourceSpecs(ctx, releaseNamespace, rollbackReleaseResSpecs, spec.BuildReleasableResourceSpecsOptions{})
 	if err != nil {
 		return fmt.Errorf("build releasable resource specs: %w", err)
 	}

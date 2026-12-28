@@ -10,15 +10,21 @@ import (
 	"github.com/werf/nelm/v2/pkg/werfdata"
 )
 
+type ResolvePatchesOptions struct {
+	DefaultPatchesDisable bool
+	Patches               Patches
+	PatchesFiles          []string
+}
+
 type ResolveDiffPatchesOptions struct {
 	DefaultPatchesDisable bool
 	Patches               Patches
 	PatchesFiles          []string
 }
 
-// ResolveDiffPatches compiles only the diff rules, for rollback, install from a plan artifact and
-// install from a chart render result: nothing is rendered there, so render rules have nothing to
-// apply to and their jq variables would have no values.
+// ResolveDiffPatches compiles only the diff rules, for rollback and install from a chart render
+// result: nothing is rendered there, so render rules have nothing to apply to and their jq
+// variables would have no values.
 func ResolveDiffPatches(ctx context.Context, chart helmchart.Accessor, opts ResolveDiffPatchesOptions) ([]*CompiledPatch, error) {
 	patches, err := collectPatches(chart, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.Patches)
 	if err != nil {
@@ -33,14 +39,14 @@ func ResolveDiffPatches(ctx context.Context, chart helmchart.Accessor, opts Reso
 	return diffPatches, nil
 }
 
-// Chart-shipped rules are scoped to their own chart subtree, rules from patches files and
-// programmatically supplied ones are not.
-// All kinds are compiled right away, so an invalid rule fails before anything is applied.
-// renderedValues is the top-level context the chart was rendered with, which render patches
-// get as jq variables; it is required whenever there are render rules to compile, so a
-// caller that has nothing rendered uses ResolveDiffPatches instead of passing nil here.
-func resolvePatches(chart helmchart.Accessor, defaultDisable bool, patchesFiles []string, legacyPatches Patches, renderedValues map[string]interface{}) (CompiledPatches, error) {
-	patches, err := collectPatches(chart, defaultDisable, patchesFiles, legacyPatches)
+// ResolvePatches collects the patches of the chart and of opts and compiles them. Chart-shipped
+// rules are scoped to their own chart subtree, rules from patches files and programmatically
+// supplied ones are not. All kinds are compiled right away, so an invalid rule fails before
+// anything is applied. renderedValues is the top-level context the chart was rendered with, which
+// render patches get as jq variables; it is required whenever there are render rules to compile,
+// so a caller that has nothing rendered uses ResolveDiffPatches instead.
+func ResolvePatches(ctx context.Context, chart helmchart.Accessor, renderedValues map[string]interface{}, opts ResolvePatchesOptions) (CompiledPatches, error) {
+	patches, err := collectPatches(chart, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.Patches)
 	if err != nil {
 		return CompiledPatches{}, err
 	}
