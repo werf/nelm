@@ -197,7 +197,7 @@ func LoadFiles(ctx context.Context, files []*archive.BufferedFile) (*chart.Chart
 				if err := c.SecretsRuntimeData.DecodeAndLoadSecrets(
 					ctx,
 					convertBufferedFiles(files),
-					secrets_manager.Manager,
+					secrets_manager.NewSecretsManagerWithSecretKey(helmOpts.ChartLoadOpts.SecretKey),
 					chartcommon.DecodeAndLoadSecretsOptions{
 						CustomSecretValueFiles:     helmOpts.ChartLoadOpts.SecretValuesFiles,
 						LoadFromLocalFilesystem:    true,
@@ -220,7 +220,7 @@ func LoadFiles(ctx context.Context, files []*archive.BufferedFile) (*chart.Chart
 				if err := c.SecretsRuntimeData.DecodeAndLoadSecrets(
 					ctx,
 					convertBufferedFiles(files),
-					secrets_manager.Manager,
+					secrets_manager.NewSecretsManagerWithSecretKey(helmOpts.ChartLoadOpts.SecretKey),
 					chartcommon.DecodeAndLoadSecretsOptions{
 						CustomSecretValueFiles:     helmOpts.ChartLoadOpts.SecretValuesFiles,
 						LoadFromLocalFilesystem:    nelmcommon.ChartFileReader == nil,
@@ -253,7 +253,7 @@ func LoadFiles(ctx context.Context, files []*archive.BufferedFile) (*chart.Chart
 				if err := c.SecretsRuntimeData.DecodeAndLoadSecrets(
 					ctx,
 					convertBufferedFiles(files),
-					secrets_manager.Manager,
+					secrets_manager.NewSecretsManagerWithSecretKey(helmOpts.ChartLoadOpts.SecretKey),
 					chartcommon.DecodeAndLoadSecretsOptions{
 						LoadFromLocalFilesystem:    nelmcommon.ChartFileReader == nil,
 						NoDecryptSecrets:           helmOpts.ChartLoadOpts.SecretKeyIgnore,
@@ -269,7 +269,7 @@ func LoadFiles(ctx context.Context, files []*archive.BufferedFile) (*chart.Chart
 				if err := c.SecretsRuntimeData.DecodeAndLoadSecrets(
 					ctx,
 					convertBufferedFiles(files),
-					secrets_manager.Manager,
+					secrets_manager.NewSecretsManagerWithSecretKey(helmOpts.ChartLoadOpts.SecretKey),
 					chartcommon.DecodeAndLoadSecretsOptions{
 						LoadFromLocalFilesystem:    true,
 						NoDecryptSecrets:           helmOpts.ChartLoadOpts.SecretKeyIgnore,

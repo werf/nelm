@@ -1454,6 +1454,39 @@ func newChartRenderInstallRenderOptions(t *testing.T, api *progressPhasesAPI, ch
 	}
 }
 
+// newEncryptedTestChart creates a chart whose secret values and secret file, both holding content,
+// are encrypted with key.
+func newEncryptedTestChart(t *testing.T, apiVersion, content, key string) string {
+	t.Helper()
+
+	chartDir := t.TempDir()
+	plainDir := t.TempDir()
+
+	for path, data := range map[string]string{
+		filepath.Join(chartDir, "Chart.yaml"):           "apiVersion: " + apiVersion + "\nname: encrypted\nversion: 0.1.0\n",
+		filepath.Join(chartDir, "templates", "cm.yaml"): "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\ndata:\n  value: {{ .Values.value }}\n  file: {{ werf_secret_file \"file\" }}\n",
+		filepath.Join(plainDir, "secret-values.yaml"):   "value: " + content + "\n",
+		filepath.Join(plainDir, "file"):                 content,
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(data), 0o644))
+	}
+
+	require.NoError(t, os.MkdirAll(filepath.Join(chartDir, "secret"), 0o755))
+	require.NoError(t, SecretValuesFileEncrypt(context.Background(), filepath.Join(plainDir, "secret-values.yaml"), SecretValuesFileEncryptOptions{
+		OutputFilePath: filepath.Join(chartDir, "secret-values.yaml"),
+		SecretKey:      key,
+		TempDirPath:    t.TempDir(),
+	}))
+	require.NoError(t, SecretFileEncrypt(context.Background(), filepath.Join(plainDir, "file"), SecretFileEncryptOptions{
+		OutputFilePath: filepath.Join(chartDir, "secret", "file"),
+		SecretKey:      key,
+		TempDirPath:    t.TempDir(),
+	}))
+
+	return chartDir
+}
+
 func newLogCapturingContext(t *testing.T) (context.Context, *bytes.Buffer) {
 	t.Helper()
 

@@ -30,9 +30,7 @@ func SecretFileDecrypt(ctx context.Context, filePath string, opts SecretFileDecr
 		return fmt.Errorf("build secret file decrypt options: %w", err)
 	}
 
-	defer setEnvUntilRestore("WERF_SECRET_KEY", opts.SecretKey)()
-
-	if err := secret.SecretFileDecrypt(ctx, secrets_manager.Manager, opts.SecretWorkDir, filePath, opts.OutputFilePath); err != nil {
+	if err := secret.SecretFileDecrypt(ctx, secrets_manager.NewSecretsManagerWithSecretKey(opts.SecretKey), opts.SecretWorkDir, filePath, opts.OutputFilePath); err != nil {
 		return fmt.Errorf("secret file decrypt: %w", err)
 	}
 

@@ -1294,6 +1294,20 @@ func TestRenderChart_WerfDataSchemaValidation(t *testing.T) {
 	}
 }
 
+func TestRenderChart_WerfDataSecretValuesWithExplicitSecretKey(t *testing.T) {
+	chartPath := writeWerfDataTestChart(t,
+		werfDataCardChart("", "a: chart", "", ""),
+		werfDataFlagsAsFiles(t, werfDataFlags{SecretValues: "b: published-secret"}))
+
+	opts := RenderChartOptions{}
+	opts.HelmOptions.ChartLoadOpts.SecretKey = layeredValuesSecretKey
+
+	result, err := renderWerfDataTestChartWithSecretKey(t, chartPath, "", opts)
+	require.NoError(t, err)
+
+	assert.Equal(t, parseTestValues(t, "a: chart\nb: published-secret"), renderedChartValues(t, result))
+}
+
 func TestWerfDataLayers_SkipsEmptyLayers(t *testing.T) {
 	tests := []struct {
 		name                string

@@ -29,9 +29,7 @@ func SecretValuesFileEdit(ctx context.Context, valuesFilePath string, opts Secre
 		return fmt.Errorf("build secret values file edit options: %w", err)
 	}
 
-	defer setEnvUntilRestore("WERF_SECRET_KEY", opts.SecretKey)()
-
-	if err := secret.SecretEdit(ctx, secrets_manager.Manager, opts.SecretWorkDir, opts.TempDirPath, valuesFilePath, true); err != nil {
+	if err := secret.SecretEdit(ctx, secrets_manager.NewSecretsManagerWithSecretKey(opts.SecretKey), opts.SecretWorkDir, opts.TempDirPath, valuesFilePath, true); err != nil {
 		return fmt.Errorf("secret edit: %w", err)
 	}
 

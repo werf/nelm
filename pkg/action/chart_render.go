@@ -202,8 +202,6 @@ func ChartRender(ctx context.Context, opts ChartRenderOptions) (*ChartRenderResu
 		return nil, fmt.Errorf("build chart render options: %w", err)
 	}
 
-	defer setEnvUntilRestore("WERF_SECRET_KEY", opts.SecretKey)()
-
 	if !opts.Remote {
 		opts.ReleaseStorageDriver = common.ReleaseStorageDriverMemory
 	}
@@ -270,6 +268,7 @@ func ChartRender(ctx context.Context, opts ChartRenderOptions) (*ChartRenderResu
 			DefaultSecretValuesDisable: opts.DefaultSecretValuesDisable,
 			DefaultValuesDisable:       opts.DefaultValuesDisable,
 			ExtraValues:                opts.LegacyExtraValues,
+			SecretKey:                  opts.SecretKey,
 			SecretKeyIgnore:            opts.SecretKeyIgnore,
 			SecretValuesFiles:          opts.SecretValuesFiles,
 			SecretWorkDir:              opts.SecretWorkDir,

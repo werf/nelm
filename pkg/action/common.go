@@ -592,23 +592,6 @@ func selectLastReleases(ctx context.Context, history *release.History) (*release
 	return last, release.NewReleaseFromRevision(ctx, deployedRevision, history), nil
 }
 
-func setEnvUntilRestore(name, value string) func() {
-	if value == "" {
-		return func() {}
-	}
-
-	prevValue, wasSet := os.LookupEnv(name)
-	lo.Must0(os.Setenv(name, value))
-
-	return func() {
-		if wasSet {
-			lo.Must0(os.Setenv(name, prevValue))
-		} else {
-			lo.Must0(os.Unsetenv(name))
-		}
-	}
-}
-
 func subchartValues(values interface{}, subchartName string) interface{} {
 	switch v := values.(type) {
 	case map[string]interface{}:

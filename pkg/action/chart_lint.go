@@ -172,8 +172,6 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("build chart lint options: %w", err)
 	}
 
-	defer setEnvUntilRestore("WERF_SECRET_KEY", opts.SecretKey)()
-
 	if !opts.Remote {
 		opts.ReleaseStorageDriver = common.ReleaseStorageDriverMemory
 	}
@@ -239,6 +237,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 			DefaultSecretValuesDisable: opts.DefaultSecretValuesDisable,
 			DefaultValuesDisable:       opts.DefaultValuesDisable,
 			ExtraValues:                opts.LegacyExtraValues,
+			SecretKey:                  opts.SecretKey,
 			SecretKeyIgnore:            opts.SecretKeyIgnore,
 			SecretValuesFiles:          opts.SecretValuesFiles,
 			SecretWorkDir:              opts.SecretWorkDir,

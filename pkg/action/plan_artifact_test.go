@@ -17,6 +17,37 @@ import (
 	"github.com/werf/nelm/v2/pkg/plan"
 )
 
+func TestPlanArtifact_EncryptionNeedsAnExplicitSecretKey(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+
+	t.Setenv("WERF_SECRET_KEY", key)
+
+	newArtifact := func() *PlanArtifact {
+		return &PlanArtifact{APIVersion: PlanArtifactSchemeVersion, Data: &PlanArtifactData{}}
+	}
+
+	t.Run("written as plaintext", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "plan.gz")
+		require.NoError(t, WritePlanArtifact(context.Background(), newArtifact(), path, "", ""))
+
+		artifact, err := ReadPlanArtifact(context.Background(), path, "", "")
+		require.NoError(t, err)
+		assert.False(t, artifact.Encrypted)
+	})
+
+	t.Run("encrypted artifact rejected on read", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "plan.gz")
+		require.NoError(t, WritePlanArtifact(context.Background(), newArtifact(), path, key, ""))
+
+		_, err := ReadPlanArtifact(context.Background(), path, "", "")
+		require.ErrorContains(t, err, "artifact is encrypted but no secret key provided")
+
+		artifact, err := ReadPlanArtifact(context.Background(), path, key, "")
+		require.NoError(t, err)
+		assert.True(t, artifact.Encrypted)
+	})
+}
+
 func TestPlanArtifact_RoundTripsInstallableResourceInfoWithDryApplyErr(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "plan.gz")
 	dryApplyErr := fmt.Errorf("server-side dry-run apply resource: %w", apierrors.NewForbidden(

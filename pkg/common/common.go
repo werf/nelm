@@ -299,9 +299,12 @@ type ChartLoadOptions struct {
 	// dependencies or downloading the dependencies of Chart.lock.
 	NoDependenciesLoad bool
 	NoSecrets          bool
-	SecretKeyIgnore    bool
-	SecretValuesFiles  []string
-	SecretWorkDir      string
+	// SecretKey decrypts the secrets of the chart. Empty means the key is looked up in the
+	// environment, in SecretWorkDir and in the home directory.
+	SecretKey         string
+	SecretKeyIgnore   bool
+	SecretValuesFiles []string
+	SecretWorkDir     string
 	// WerfDataValuesSwitches makes the loader apply the default values switches of the .werf-data of
 	// the chart and of every dependency on top of these, to the chart and its dependencies.
 	WerfDataValuesSwitches bool

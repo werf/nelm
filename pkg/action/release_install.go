@@ -281,8 +281,6 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		return nil, fmt.Errorf("build release install options: %w", err)
 	}
 
-	defer setEnvUntilRestore("WERF_SECRET_KEY", opts.SecretKey)()
-
 	var planArtifact *PlanArtifact
 
 	if opts.PlanArtifactPath != "" {
@@ -515,6 +513,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 					DefaultSecretValuesDisable: opts.DefaultSecretValuesDisable,
 					DefaultValuesDisable:       opts.DefaultValuesDisable,
 					ExtraValues:                opts.LegacyExtraValues,
+					SecretKey:                  opts.SecretKey,
 					SecretKeyIgnore:            opts.SecretKeyIgnore,
 					SecretValuesFiles:          opts.SecretValuesFiles,
 					SecretWorkDir:              opts.SecretWorkDir,

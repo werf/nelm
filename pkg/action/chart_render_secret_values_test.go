@@ -2,8 +2,10 @@ package action
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,7 +14,73 @@ import (
 	"github.com/werf/nelm/v2/pkg/common"
 )
 
-func TestChartRender_SecretKey_RestoresEnv(t *testing.T) {
+func TestChartLint_SecretKey(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+
+	t.Setenv("WERF_SECRET_KEY", "11111111111111111111111111111111")
+
+	require.NoError(t, ChartLint(context.Background(), ChartLintOptions{
+		Chart: newEncryptedTestChart(t, "v2", "content", key),
+		ResourceValidationOptions: common.ResourceValidationOptions{
+			NoResourceValidation: true,
+		},
+		SecretValuesOptions: common.SecretValuesOptions{
+			SecretKey: key,
+		},
+		TempDirPath: t.TempDir(),
+	}))
+}
+
+func TestChartRender_SecretKey_ConcurrentRendersUseTheirOwnKey(t *testing.T) {
+	const envKey = "11111111111111111111111111111111"
+
+	t.Setenv("WERF_SECRET_KEY", envKey)
+
+	type render struct {
+		chartDir string
+		key      string
+		want     string
+	}
+
+	var renders []render
+	for i, key := range []string{"0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"} {
+		for _, apiVersion := range []string{"v2", "v3"} {
+			name := fmt.Sprintf("chart-%d-%s", i, apiVersion)
+			renders = append(renders, render{chartDir: newEncryptedTestChart(t, apiVersion, name, key), key: key, want: name})
+		}
+	}
+
+	var wg sync.WaitGroup
+	for range 10 {
+		for _, r := range renders {
+			wg.Add(1)
+
+			go func() {
+				defer wg.Done()
+
+				res, err := ChartRender(context.Background(), ChartRenderOptions{
+					Chart:         r.chartDir,
+					OutputNoPrint: true,
+					SecretValuesOptions: common.SecretValuesOptions{
+						SecretKey: r.key,
+					},
+					TempDirPath: t.TempDir(),
+				})
+				if !assert.NoError(t, err) || !assert.Len(t, res.Resources, 1) {
+					return
+				}
+
+				assert.Equal(t, map[string]interface{}{"value": r.want, "file": r.want}, res.Resources[0].Unstruct.Object["data"])
+			}()
+		}
+	}
+
+	wg.Wait()
+
+	assert.Equal(t, envKey, os.Getenv("WERF_SECRET_KEY"))
+}
+
+func TestChartRender_SecretKey_LeavesEnvUntouched(t *testing.T) {
 	t.Run("previously set", func(t *testing.T) {
 		t.Setenv("WERF_SECRET_KEY", "previous")
 
@@ -29,6 +97,43 @@ func TestChartRender_SecretKey_RestoresEnv(t *testing.T) {
 
 		_, isSet := os.LookupEnv("WERF_SECRET_KEY")
 		assert.False(t, isSet)
+	})
+}
+
+func TestChartRender_SecretKey_LooksUpTheKeyWhenNotSet(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+
+	render := func(t *testing.T, chartDir, secretWorkDir string) {
+		t.Helper()
+
+		res, err := ChartRender(context.Background(), ChartRenderOptions{
+			Chart:         chartDir,
+			OutputNoPrint: true,
+			SecretValuesOptions: common.SecretValuesOptions{
+				SecretWorkDir: secretWorkDir,
+			},
+			TempDirPath: t.TempDir(),
+		})
+		require.NoError(t, err)
+		require.Len(t, res.Resources, 1)
+		assert.Equal(t, map[string]interface{}{"value": "content", "file": "content"}, res.Resources[0].Unstruct.Object["data"])
+	}
+
+	t.Run("environment", func(t *testing.T) {
+		chartDir := newEncryptedTestChart(t, "v2", "content", key)
+		t.Setenv("WERF_SECRET_KEY", key)
+
+		render(t, chartDir, t.TempDir())
+	})
+
+	t.Run("key file in the secret work dir", func(t *testing.T) {
+		chartDir := newEncryptedTestChart(t, "v2", "content", key)
+		t.Setenv("WERF_SECRET_KEY", "")
+
+		workDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(workDir, ".werf_secret_key"), []byte(key+"\n"), 0o600))
+
+		render(t, chartDir, workDir)
 	})
 }
 
