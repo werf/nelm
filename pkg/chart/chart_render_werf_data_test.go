@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
+	"github.com/werf/common-go/pkg/secrets_manager"
 	"github.com/werf/nelm/v2/pkg/common"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	chartcommonutil "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common/util"
@@ -1300,7 +1301,7 @@ func TestRenderChart_WerfDataSecretValuesWithExplicitSecretKey(t *testing.T) {
 		werfDataFlagsAsFiles(t, werfDataFlags{SecretValues: "b: published-secret"}))
 
 	opts := RenderChartOptions{}
-	opts.HelmOptions.ChartLoadOpts.SecretKey = layeredValuesSecretKey
+	opts.HelmOptions.ChartLoadOpts.SecretsManager = secrets_manager.NewSecretsManagerWithSecretKey(layeredValuesSecretKey)
 
 	result, err := renderWerfDataTestChartWithSecretKey(t, chartPath, "", opts)
 	require.NoError(t, err)

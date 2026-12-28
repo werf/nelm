@@ -14,6 +14,7 @@ import (
 	"github.com/samber/lo"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/werf/common-go/pkg/secrets_manager"
 	"github.com/werf/nelm/v2/pkg/log"
 )
 
@@ -301,12 +302,12 @@ type ChartLoadOptions struct {
 	// NoMissingChartLockWarning turns off loader.NoChartLockWarning for this load.
 	NoMissingChartLockWarning bool
 	NoSecrets                 bool
-	// SecretKey decrypts the secrets of the chart. Empty means the key is looked up in the
-	// environment, in SecretWorkDir and in the home directory.
-	SecretKey         string
-	SecretKeyIgnore   bool
-	SecretValuesFiles []string
-	SecretWorkDir     string
+	SecretKeyIgnore           bool
+	SecretValuesFiles         []string
+	SecretWorkDir             string
+	// SecretsManager decrypts the secrets of the chart, nil means secrets_manager.Manager. It holds
+	// the key behind a pointer, so that printing a ctx with these options cannot show the key.
+	SecretsManager *secrets_manager.SecretsManager
 	// WerfDataValuesSwitches makes the loader apply the default values switches of the .werf-data of
 	// the chart and of every dependency on top of these, to the chart and its dependencies.
 	WerfDataValuesSwitches bool
@@ -326,6 +327,10 @@ func HasHelmOptions(ctx context.Context) bool {
 
 func HelmOptionsFromContext(ctx context.Context) HelmOptions {
 	opts, _ := ctx.Value(helmOptionsContextKey{}).(HelmOptions)
+
+	if opts.ChartLoadOpts.SecretsManager == nil {
+		opts.ChartLoadOpts.SecretsManager = secrets_manager.Manager
+	}
 
 	return opts
 }

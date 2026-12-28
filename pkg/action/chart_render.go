@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
 
+	"github.com/werf/common-go/pkg/secrets_manager"
 	"github.com/werf/nelm/v2/pkg/chart"
 	"github.com/werf/nelm/v2/pkg/common"
 	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
@@ -268,7 +269,7 @@ func ChartRender(ctx context.Context, opts ChartRenderOptions) (*ChartRenderResu
 			DefaultSecretValuesDisable: opts.DefaultSecretValuesDisable,
 			DefaultValuesDisable:       opts.DefaultValuesDisable,
 			ExtraValues:                opts.LegacyExtraValues,
-			SecretKey:                  opts.SecretKey,
+			SecretsManager:             secrets_manager.NewSecretsManagerWithSecretKey(opts.SecretKey),
 			SecretKeyIgnore:            opts.SecretKeyIgnore,
 			SecretValuesFiles:          opts.SecretValuesFiles,
 			SecretWorkDir:              opts.SecretWorkDir,

@@ -11,6 +11,7 @@ import (
 	"github.com/samber/lo"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/werf/common-go/pkg/secrets_manager"
 	"github.com/werf/nelm/v2/pkg/chart"
 	"github.com/werf/nelm/v2/pkg/common"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
@@ -237,7 +238,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 			DefaultSecretValuesDisable: opts.DefaultSecretValuesDisable,
 			DefaultValuesDisable:       opts.DefaultValuesDisable,
 			ExtraValues:                opts.LegacyExtraValues,
-			SecretKey:                  opts.SecretKey,
+			SecretsManager:             secrets_manager.NewSecretsManagerWithSecretKey(opts.SecretKey),
 			SecretKeyIgnore:            opts.SecretKeyIgnore,
 			SecretValuesFiles:          opts.SecretValuesFiles,
 			SecretWorkDir:              opts.SecretWorkDir,

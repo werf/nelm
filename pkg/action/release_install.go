@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/werf/common-go/pkg/secrets_manager"
 	"github.com/werf/kubedog/pkg/dyntracker/logstore"
 	"github.com/werf/kubedog/pkg/dyntracker/statestore"
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
@@ -510,7 +511,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 					DefaultSecretValuesDisable: opts.DefaultSecretValuesDisable,
 					DefaultValuesDisable:       opts.DefaultValuesDisable,
 					ExtraValues:                opts.LegacyExtraValues,
-					SecretKey:                  opts.SecretKey,
+					SecretsManager:             secrets_manager.NewSecretsManagerWithSecretKey(opts.SecretKey),
 					SecretKeyIgnore:            opts.SecretKeyIgnore,
 					SecretValuesFiles:          opts.SecretValuesFiles,
 					SecretWorkDir:              opts.SecretWorkDir,

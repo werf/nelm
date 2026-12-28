@@ -399,7 +399,7 @@ func decryptPublishedSecretValues(ctx context.Context, data *werfdata.Data) (map
 		return map[string]interface{}{}, nil
 	}
 
-	encoder, err := secrets_manager.NewSecretsManagerWithSecretKey(chartLoadOpts.SecretKey).GetYamlEncoder(ctx, chartLoadOpts.SecretWorkDir, chartLoadOpts.SecretKeyIgnore)
+	encoder, err := chartLoadOpts.SecretsManager.GetYamlEncoder(ctx, chartLoadOpts.SecretWorkDir, chartLoadOpts.SecretKeyIgnore)
 	if err != nil {
 		return nil, fmt.Errorf("get secrets yaml encoder: %w", err)
 	}
