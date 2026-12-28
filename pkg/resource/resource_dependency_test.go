@@ -60,7 +60,7 @@ func TestBuildResourcesDependencyFallbackForAllResources(t *testing.T) {
 
 					ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
 
-					_, err := resource.BuildResources(ctx, deployType, testRelease(t, deployType), previous, current, nil, resource.BuildResourcesOptions{})
+					_, err := resource.BuildResources(ctx, deployType, testRelease(t, deployType), previous, current, resource.BuildResourcesOptions{})
 					if tt.wantErr != "" {
 						require.ErrorContains(t, err, tt.wantErr)
 						require.Empty(t, out.String())
@@ -116,7 +116,7 @@ func TestBuildResourcesDependencyFallbackWarningsAreNotDuplicated(t *testing.T) 
 
 			ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
 			_, err := resource.BuildResources(ctx, common.DeployTypeUpgrade, testRelease(t, common.DeployTypeUpgrade),
-				[]*spec.ResourceSpec{previous}, []*spec.ResourceSpec{current}, nil, resource.BuildResourcesOptions{})
+				[]*spec.ResourceSpec{previous}, []*spec.ResourceSpec{current}, resource.BuildResourcesOptions{})
 			require.NoError(t, err)
 			require.Equal(t, 1, strings.Count(out.String(), annotation))
 		})
@@ -153,7 +153,7 @@ func TestBuildResourcesDependencyWarningsUseRelevantRevisions(t *testing.T) {
 				var out bytes.Buffer
 
 				ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
-				_, err := resource.BuildResources(ctx, deployType, testRelease(t, deployType), previous, current, nil, resource.BuildResourcesOptions{})
+				_, err := resource.BuildResources(ctx, deployType, testRelease(t, deployType), previous, current, resource.BuildResourcesOptions{})
 				require.NoError(t, err)
 
 				var deployWarnings int
@@ -216,7 +216,7 @@ func TestBuildResourcesDependencyWarningsWithCanceledContext(t *testing.T) {
 					var err error
 
 					require.NotPanics(t, func() {
-						_, err = resource.BuildResources(ctx, common.DeployTypeUpgrade, testRelease(t, common.DeployTypeUpgrade), prev, prev, nil, resource.BuildResourcesOptions{})
+						_, err = resource.BuildResources(ctx, common.DeployTypeUpgrade, testRelease(t, common.DeployTypeUpgrade), prev, prev, resource.BuildResourcesOptions{})
 					})
 
 					if tt.wantErr != "" {
@@ -272,12 +272,12 @@ func TestBuildResourcesUninstallDeployWarningsOnlyForInstalledResources(t *testi
 				annotations["werf.io/deploy-on"] = tt.deployOn
 			}
 
-			var patchers []spec.ResourcePatcher
+			var opts resource.BuildResourcesOptions
 			if tt.patch {
 				delete(annotations, deployDependencyAnnotation)
-				patchers = []spec.ResourcePatcher{spec.NewExtraMetadataPatcher(map[string]string{
+				opts.RuntimeAnnotations = map[string]string{
 					deployDependencyAnnotation: "state=ready,kind=Deployment,name=test-deployment",
-				}, nil)}
+				}
 			}
 
 			previous := []*spec.ResourceSpec{newDependentConfigMapSpec(testReleaseNamespace, annotations)}
@@ -288,7 +288,7 @@ func TestBuildResourcesUninstallDeployWarningsOnlyForInstalledResources(t *testi
 			var out bytes.Buffer
 
 			ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
-			resources, err := resource.BuildResources(ctx, common.DeployTypeUninstall, testRelease(t, common.DeployTypeUninstall), previous, nil, patchers, resource.BuildResourcesOptions{})
+			resources, err := resource.BuildResources(ctx, common.DeployTypeUninstall, testRelease(t, common.DeployTypeUninstall), previous, nil, opts)
 			require.NoError(t, err)
 			require.Equal(t, tt.wantWarnings, strings.Count(out.String(), deployDependencyAnnotation))
 			require.Equal(t, 1, strings.Count(out.String(), deleteDependencyAnnotation))
@@ -307,15 +307,14 @@ func TestBuildResourcesUninstallDeployWarningsOnlyForInstalledResources(t *testi
 
 func TestBuildResourcesWarnsOnPatchedDependencyFallback(t *testing.T) {
 	resSpec := newDependentConfigMapSpec(testReleaseNamespace, nil)
-	patcher := spec.NewExtraMetadataPatcher(map[string]string{
-		deployDependencyAnnotation: "state=ready,kind=Deployment,name=target",
-	}, nil)
 
 	var out bytes.Buffer
 
 	ctx := logboek.NewContext(context.Background(), logboek.NewLogger(&out, &out))
 	resources, err := resource.BuildResources(ctx, common.DeployTypeInitial, testRelease(t, common.DeployTypeInitial), nil,
-		[]*spec.ResourceSpec{resSpec}, []spec.ResourcePatcher{patcher}, resource.BuildResourcesOptions{})
+		[]*spec.ResourceSpec{resSpec}, resource.BuildResourcesOptions{
+			RuntimeAnnotations: map[string]string{deployDependencyAnnotation: "state=ready,kind=Deployment,name=target"},
+		})
 	require.NoError(t, err)
 	require.Len(t, resources.Installable, 1)
 	require.Len(t, resources.Installable[0].ManualDependencies, 1)

@@ -240,28 +240,15 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("convert release to rollback to resource specs: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build transformed resource specs")
-
-	transformedResSpecs, err := spec.BuildTransformedResourceSpecs(ctx, releaseNamespace, rollbackReleaseResSpecs, []spec.ResourceTransformer{
-		spec.NewResourceListsTransformer(),
-	})
-	if err != nil {
-		return fmt.Errorf("build transformed resource specs: %w", err)
-	}
-
 	log.Default.Debug(ctx, "Build releasable resource specs")
 
-	patchers := []spec.ResourcePatcher{
-		spec.NewSecretStringDataPatcher(),
+	releasableResSpecs, err := spec.BuildReleasableResourceSpecs(ctx, releaseNamespace, rollbackReleaseResSpecs, spec.BuildReleasableResourceSpecsOptions{})
+	if err != nil {
+		return fmt.Errorf("build releasable resource specs: %w", err)
 	}
 
 	if opts.LegacyHelmCompatibleTracking {
-		patchers = append(patchers, spec.NewLegacyOnlyTrackJobsPatcher())
-	}
-
-	releasableResSpecs, err := spec.BuildPatchedResourceSpecs(ctx, releaseNamespace, transformedResSpecs, patchers)
-	if err != nil {
-		return fmt.Errorf("build releasable resource specs: %w", err)
+		releasableResSpecs = spec.BuildHelmCompatibleTrackingResourceSpecs(ctx, releaseNamespace, releasableResSpecs)
 	}
 
 	chartAccessor, err := rollbackTarget.Chart(ctx)
@@ -316,10 +303,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	log.Default.Debug(ctx, "Build resources")
 
-	resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
-		spec.NewReleaseMetadataPatcher(releaseName, releaseNamespace),
-		spec.NewExtraMetadataPatcher(opts.ExtraRuntimeAnnotations, opts.ExtraRuntimeLabels),
-	}, resource.BuildResourcesOptions{
+	resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, resource.BuildResourcesOptions{
 		DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
 		DeleteOnlyResSpecs:       lastDeployedOnlyResSpecs,
 		NoPodLogs:                opts.NoPodLogs,
@@ -348,13 +332,17 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		}
 	}
 
-	patches, err := resolveDiffPatches(chartAccessor, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches)
+	diffPatches, err := spec.ResolveDiffPatches(ctx, chartAccessor, spec.ResolveDiffPatchesOptions{
+		DefaultPatchesDisable: opts.DefaultPatchesDisable,
+		Patches:               opts.LegacyPatches,
+		PatchesFiles:          opts.PatchesFiles,
+	})
 	if err != nil {
 		return fmt.Errorf("resolve patches: %w", err)
 	}
 
 	resInfos, err := plan.BuildResourceInfos(ctx, deployType, resources, prevReleaseFailed, clientFactory, plan.BuildResourceInfosOptions{
-		DiffPatches:                        patches.Diff,
+		DiffPatches:                        diffPatches,
 		NetworkParallelism:                 opts.NetworkParallelism,
 		NoRemoveManualChanges:              opts.NoRemoveManualChanges,
 		LastDeployedOrLastRelResourceSpecs: lastDeployedOrLastRelResSpecs,

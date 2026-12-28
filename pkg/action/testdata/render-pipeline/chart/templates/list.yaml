@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: List
+items:
+- apiVersion: v1
+  kind: Secret
+  metadata:
+    name: merged-secret
+  data:
+    stored: c3RvcmVk
+  stringData:
+    plain: {{ .Values.key }}
+- apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: listed
+    namespace: {{ .Release.Namespace }}

@@ -58,7 +58,6 @@ func TestBuildResourceInfosCleansRuntimeMetadataFromCarrier(t *testing.T) {
 		common.DeployTypeUpgrade, testResources(t, common.DeployTypeUpgrade, "release", "default", nil, nil).Release,
 		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "cm", "default", nil)},
 		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "cm", "default", nil)},
-		[]spec.ResourcePatcher{spec.NewExtraMetadataPatcher(runtimeAnnotations, nil)},
 		resource.BuildResourcesOptions{RuntimeAnnotations: runtimeAnnotations},
 	)
 	require.NoError(t, err)
@@ -89,7 +88,7 @@ func TestResourceInfosCarryAnalysisResults(t *testing.T) {
 		common.DeployTypeInitial, testResources(t, common.DeployTypeInitial, "release", "default", nil, nil).Release,
 		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "old", "default", nil)},
 		[]*spec.ResourceSpec{carrierConfigMapSpec(t, "cm", "default", nil)},
-		nil, resource.BuildResourcesOptions{},
+		resource.BuildResourcesOptions{},
 	)
 	require.NoError(t, err)
 

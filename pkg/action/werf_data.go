@@ -47,9 +47,9 @@ func ResolveRecordedRelease(ctx context.Context, chartPath, releaseName, release
 // mergeWerfDataRuntimeOptions merges the annotations and labels recorded in the chart into opts. The
 // caller's annotations and labels win over the chart's per key.
 func mergeWerfDataRuntimeOptions(chart helmchart.Accessor, opts common.ReleaseInstallRuntimeOptions) (common.ReleaseInstallRuntimeOptions, error) {
-	werfData, err := chartMetadataWerfData(chart)
+	werfData, err := werfdata.FromChartWithLegacyMetadata(chart)
 	if err != nil {
-		return common.ReleaseInstallRuntimeOptions{}, err
+		return common.ReleaseInstallRuntimeOptions{}, fmt.Errorf("get chart annotations and labels: %w", err)
 	}
 
 	opts.ExtraAnnotations = mergeChartMetadataMap(werfData.Metadata.ExtraAnnotations, opts.ExtraAnnotations)
@@ -58,39 +58,6 @@ func mergeWerfDataRuntimeOptions(chart helmchart.Accessor, opts common.ReleaseIn
 	opts.ReleaseInfoAnnotations = mergeChartMetadataMap(werfData.Metadata.ReleaseInfoAnnotations, opts.ReleaseInfoAnnotations)
 
 	return opts, nil
-}
-
-// chartMetadataWerfData is chartWerfData for applying the chart's annotations and labels: a chart
-// without .werf-data published in the legacy bundle format gets the ones of its
-// extra_annotations.json and extra_labels.json, as legacy bundles were applied with them. Only
-// install, plan, render and lint read them, so a stored release's files never block rollback or
-// uninstall.
-func chartMetadataWerfData(chart helmchart.Accessor) (*werfdata.Data, error) {
-	if chart == nil || len(chart.WerfDataFiles()) > 0 {
-		return chartWerfData(chart)
-	}
-
-	data := &werfdata.Data{}
-	if _, err := migrateLegacyExtraAnnotationsAndLabels(chart.Files(), data); err != nil {
-		return nil, fmt.Errorf("read legacy annotations and labels of chart %q: %w", chart.Name(), err)
-	}
-
-	return data, nil
-}
-
-// chartWerfData returns the parsed .werf-data of the chart, empty if it has none. Stored releases
-// never have .werf-data, so rollback and uninstall get an empty one.
-func chartWerfData(chart helmchart.Accessor) (*werfdata.Data, error) {
-	if chart == nil || len(chart.WerfDataFiles()) == 0 {
-		return &werfdata.Data{}, nil
-	}
-
-	data, err := werfdata.Parse(chart.WerfDataFiles())
-	if err != nil {
-		return nil, fmt.Errorf("parse %s of chart %q: %w", werfdata.DirName, chart.Name(), err)
-	}
-
-	return data, nil
 }
 
 // loadRecordedRelease downloads a remote chart into downloadDir and returns its local path, to
