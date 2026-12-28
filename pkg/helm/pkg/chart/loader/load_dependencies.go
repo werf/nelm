@@ -124,7 +124,7 @@ func LoadChartDependencies(
 	}
 
 	if chartMetadataLock == nil {
-		if len(chartMetadata.Dependencies) > 0 && NoChartLockWarning != "" {
+		if len(chartMetadata.Dependencies) > 0 && !opts.ChartLoadOpts.NoMissingChartLockWarning && NoChartLockWarning != "" {
 			log.FromContext(ctx).Warn(ctx, "%s", NoChartLockWarning)
 		}
 

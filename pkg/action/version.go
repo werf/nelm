@@ -12,7 +12,6 @@ import (
 	"github.com/gookit/color"
 
 	"github.com/werf/nelm/v2/pkg/common"
-	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/loader"
 	"github.com/werf/nelm/v2/pkg/log"
 	"github.com/werf/nelm/v2/pkg/util"
 )
@@ -47,8 +46,6 @@ func Version(ctx context.Context, opts VersionOptions) (*VersionResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build version options: %w", err)
 	}
-
-	loader.NoChartLockWarning = ""
 
 	result := &VersionResult{
 		FullVersion: common.Version,

@@ -298,7 +298,9 @@ type ChartLoadOptions struct {
 	// NoDependenciesLoad makes the loader take the chart as it is, without loading file://
 	// dependencies or downloading the dependencies of Chart.lock.
 	NoDependenciesLoad bool
-	NoSecrets          bool
+	// NoMissingChartLockWarning turns off loader.NoChartLockWarning for this load.
+	NoMissingChartLockWarning bool
+	NoSecrets                 bool
 	// SecretKey decrypts the secrets of the chart. Empty means the key is looked up in the
 	// environment, in SecretWorkDir and in the home directory.
 	SecretKey         string

@@ -182,8 +182,6 @@ func ChartPack(ctx context.Context, chartPath string, opts ChartPackOptions) (*C
 		return nil, fmt.Errorf("chart path %q is not a directory", chartPath)
 	}
 
-	loader.NoChartLockWarning = ""
-
 	registryClient, err := newChartRepoRegistryClient(ctx, opts.ChartRepoConnectionOptions, opts.RegistryCredentialsPath)
 	if err != nil {
 		return nil, fmt.Errorf("construct registry client: %w", err)
@@ -198,13 +196,14 @@ func ChartPack(ctx context.Context, chartPath string, opts ChartPackOptions) (*C
 	loadChart := func(depsDownloader common.ChartDepsDownloader) (helmchart.Charter, helmchart.Accessor, error) {
 		ctx = common.ContextWithHelmOptions(ctx, common.HelmOptions{
 			ChartLoadOpts: common.ChartLoadOptions{
-				ChartDepsDownloader:    depsDownloader,
-				ChartType:              common.LegacyChartTypeChart,
-				DefaultChartAPIVersion: opts.DefaultChartAPIVersion,
-				DefaultChartName:       opts.Name,
-				DefaultChartVersion:    opts.Version,
-				NoDependenciesLoad:     depsDownloader == nil,
-				NoSecrets:              true,
+				ChartDepsDownloader:       depsDownloader,
+				ChartType:                 common.LegacyChartTypeChart,
+				DefaultChartAPIVersion:    opts.DefaultChartAPIVersion,
+				DefaultChartName:          opts.Name,
+				DefaultChartVersion:       opts.Version,
+				NoDependenciesLoad:        depsDownloader == nil,
+				NoMissingChartLockWarning: true,
+				NoSecrets:                 true,
 			},
 		})
 

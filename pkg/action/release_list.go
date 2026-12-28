@@ -17,7 +17,6 @@ import (
 
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/nelm/v2/pkg/common"
-	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/loader"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -312,8 +311,6 @@ func ReleaseList(ctx context.Context, opts ReleaseListOptions) (*ReleaseListResu
 	if err != nil {
 		return nil, fmt.Errorf("construct release storage: %w", err)
 	}
-
-	loader.NoChartLockWarning = ""
 
 	log.FromContext(ctx).Info(ctx, "List releases")
 

@@ -14,7 +14,6 @@ import (
 	"github.com/jedib0t/go-pretty/v6/text"
 
 	"github.com/werf/nelm/v2/pkg/common"
-	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/loader"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -107,8 +106,6 @@ func ReleaseHistory(ctx context.Context, releaseName, releaseNamespace string, o
 	if err != nil {
 		return nil, fmt.Errorf("construct release storage: %w", err)
 	}
-
-	loader.NoChartLockWarning = ""
 
 	log.FromContext(ctx).Info(ctx, "Build release history")
 

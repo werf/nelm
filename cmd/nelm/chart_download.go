@@ -9,7 +9,6 @@ import (
 
 	"github.com/werf/common-go/pkg/cli"
 	"github.com/werf/nelm/v2/pkg/action"
-	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/loader"
 	helmcmd "github.com/werf/nelm/v2/pkg/helm/pkg/cmd"
 	"github.com/werf/nelm/v2/pkg/log"
 )
@@ -30,8 +29,6 @@ func newChartDownloadCommand(ctx context.Context, afterAllCommandsBuiltFuncs map
 		helmSettings := helmcmd.Settings
 
 		ctx = action.SetupLogging(ctx, lo.Ternary(helmSettings.Debug, log.DebugLevel, log.InfoLevel), action.SetupLoggingOptions{})
-
-		loader.NoChartLockWarning = ""
 
 		if err := originalRunE(cmd, args); err != nil {
 			return err

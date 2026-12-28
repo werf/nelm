@@ -12,8 +12,37 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/loader"
 	"github.com/werf/nelm/v2/pkg/log"
 )
+
+func TestChartPack_LeavesTheMissingChartLockWarningToOtherOperations(t *testing.T) {
+	setupChartPackTestDependencyCaches(t)
+
+	const chartYAML = "apiVersion: v2\nname: root\nversion: 1.0.0\ndependencies:\n- name: sub\n  version: 1.0.0\n"
+
+	// Only a chart with a missing dependency makes a pack load the dependencies.
+	missingDependencyDir := t.TempDir()
+	writeChartPackTestFiles(t, missingDependencyDir, map[string]string{"Chart.yaml": chartYAML})
+
+	vendoredDependencyDir := t.TempDir()
+	writeChartPackTestFiles(t, vendoredDependencyDir, map[string]string{
+		"Chart.yaml":            chartYAML,
+		"charts/sub/Chart.yaml": "apiVersion: v2\nname: sub\nversion: 1.0.0\n",
+	})
+
+	warning := loader.NoChartLockWarning
+	logger := newCapturingLogger()
+	ctx := log.ContextWithLogger(newChartPackTestContext(), logger)
+
+	_, err := ChartPack(ctx, missingDependencyDir, ChartPackOptions{Destination: t.TempDir()})
+	require.ErrorContains(t, err, "missing in charts/ directory")
+	assert.NotContains(t, logger.output(), warning)
+
+	_, err = ChartRender(ctx, ChartRenderOptions{Chart: vendoredDependencyDir, OutputNoPrint: true, TempDirPath: t.TempDir()})
+	require.NoError(t, err)
+	assert.Contains(t, logger.output(), warning)
+}
 
 func TestReleaseInstall_ParallelInstallsKeepTheirLoggerAndIdentity(t *testing.T) {
 	api := newProgressPhasesAPI(t)
