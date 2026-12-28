@@ -252,7 +252,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 
 	log.FromContext(ctx).TraceStruct(ctx, userVals, "Override values layers:")
 
-	vals, extraFreeVals, releaseConfig, skippedWarnings, storedChartValues, err := processDependencies(loadedChart, userVals, processDependenciesOptions{})
+	vals, extraFreeVals, releaseConfig, skippedWarnings, storedChartValues, err := processDependencies(ctx, loadedChart, userVals, processDependenciesOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("process chart %q dependencies: %w", chartAccessor.Name(), err)
 	}
@@ -446,7 +446,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 // in the release. The values to store in the release config are the user values with the values
 // exported from them, but without extra values, the secret-values.yaml of the chart and imported
 // values. The user values are not modified.
-func processDependencies(chrt helmchart.Charter, userVals userValues, opts processDependenciesOptions) (map[string]interface{}, map[string]interface{}, map[string]interface{}, []string, map[string]interface{}, error) {
+func processDependencies(ctx context.Context, chrt helmchart.Charter, userVals userValues, opts processDependenciesOptions) (map[string]interface{}, map[string]interface{}, map[string]interface{}, []string, map[string]interface{}, error) {
 	switch c := chrt.(type) {
 	case *v2chart.Chart:
 		layers := userValuesLayers(userVals)
@@ -462,7 +462,7 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 			return nil, nil, nil, nil, nil, fmt.Errorf("merge exported values layers: %w", err)
 		}
 
-		if err := chartv2util.ProcessDependenciesWithMergedValues(c, vals); err != nil {
+		if err := chartv2util.ProcessDependenciesWithMergedValues(ctx, c, vals); err != nil {
 			return nil, nil, nil, nil, nil, fmt.Errorf("process dependencies with merged values: %w", err)
 		}
 
@@ -557,7 +557,7 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 			return nil, nil, nil, nil, nil, fmt.Errorf("merge values layers to store in release: %w", err)
 		}
 
-		if err := chartv3util.ProcessDependenciesWithMergedValues(c, vals); err != nil {
+		if err := chartv3util.ProcessDependenciesWithMergedValues(ctx, c, vals); err != nil {
 			return nil, nil, nil, nil, nil, fmt.Errorf("process dependencies with merged values: %w", err)
 		}
 

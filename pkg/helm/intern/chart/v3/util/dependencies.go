@@ -16,6 +16,7 @@ limitations under the License.
 package util
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,6 +26,7 @@ import (
 	"github.com/werf/nelm/v2/pkg/helm/intern/copystructure"
 	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/common/util"
+	"github.com/werf/nelm/v2/pkg/log"
 )
 
 // ProcessDependencies checks through this chart's dependencies, processing accordingly. The service
@@ -38,13 +40,13 @@ func ProcessDependencies(c *chart.Chart, v common.Values) error {
 		return fmt.Errorf("get service and custom secret values: %w", err)
 	}
 
-	return ProcessDependenciesWithMergedValues(c, common.MergeMaps(v, extraVals))
+	return ProcessDependenciesWithMergedValues(context.Background(), c, common.MergeMaps(v, extraVals))
 }
 
 // ProcessDependenciesWithMergedValues processes dependencies like ProcessDependencies, except that v
 // must already contain the service values and the custom secret values.
-func ProcessDependenciesWithMergedValues(c *chart.Chart, v common.Values) error {
-	if err := processDependencyEnabled(c, v, ""); err != nil {
+func ProcessDependenciesWithMergedValues(ctx context.Context, c *chart.Chart, v common.Values) error {
+	if err := processDependencyEnabled(ctx, c, v, ""); err != nil {
 		return fmt.Errorf("process dependency enabled: %w", err)
 	}
 
@@ -52,11 +54,11 @@ func ProcessDependenciesWithMergedValues(c *chart.Chart, v common.Values) error 
 		return fmt.Errorf("apply dependencies secret values: %w", err)
 	}
 
-	return processDependencyImportValues(c, true)
+	return processDependencyImportValues(ctx, c, true)
 }
 
 // processDependencyConditions disables charts based on condition path value in values
-func processDependencyConditions(reqs []*chart.Dependency, cvals common.Values, cpath string) {
+func processDependencyConditions(ctx context.Context, reqs []*chart.Dependency, cvals common.Values, cpath string) {
 	if reqs == nil {
 		return
 	}
@@ -72,10 +74,10 @@ func processDependencyConditions(reqs []*chart.Dependency, cvals common.Values, 
 						r.Enabled = bv
 						break
 					}
-					slog.Warn("returned non-bool value", "path", c, "chart", r.Name)
+					slog.New(log.NewSlogHandler(ctx)).Warn("returned non-bool value", "path", c, "chart", r.Name)
 				} else if errors.As(err, &errNoValue) {
 					// this is a real error
-					slog.Warn("the method PathValue returned error", slog.Any("error", err))
+					slog.New(log.NewSlogHandler(ctx)).Warn("the method PathValue returned error", slog.Any("error", err))
 				}
 			}
 		}
@@ -83,7 +85,7 @@ func processDependencyConditions(reqs []*chart.Dependency, cvals common.Values, 
 }
 
 // processDependencyTags disables charts based on tags in values
-func processDependencyTags(reqs []*chart.Dependency, cvals common.Values) {
+func processDependencyTags(ctx context.Context, reqs []*chart.Dependency, cvals common.Values) {
 	if reqs == nil {
 		return
 	}
@@ -103,7 +105,7 @@ func processDependencyTags(reqs []*chart.Dependency, cvals common.Values) {
 						hasFalse = true
 					}
 				} else {
-					slog.Warn("returned non-bool value", "tag", k, "chart", r.Name)
+					slog.New(log.NewSlogHandler(ctx)).Warn("returned non-bool value", "tag", k, "chart", r.Name)
 				}
 			}
 		}
@@ -162,7 +164,7 @@ func copyMetadata(metadata *chart.Metadata) *chart.Metadata {
 }
 
 // processDependencyEnabled removes disabled charts from dependencies
-func processDependencyEnabled(c *chart.Chart, v map[string]any, path string) error {
+func processDependencyEnabled(ctx context.Context, c *chart.Chart, v map[string]any, path string) error {
 	if c.Metadata.Dependencies == nil {
 		return nil
 	}
@@ -205,8 +207,8 @@ Loop:
 		return fmt.Errorf("coalesce values: %w", err)
 	}
 	// flag dependencies as enabled/disabled
-	processDependencyTags(c.Metadata.Dependencies, cvals)
-	processDependencyConditions(c.Metadata.Dependencies, cvals, path)
+	processDependencyTags(ctx, c.Metadata.Dependencies, cvals)
+	processDependencyConditions(ctx, c.Metadata.Dependencies, cvals, path)
 	// make a map of charts to remove
 	rm := map[string]struct{}{}
 	for _, r := range c.Metadata.Dependencies {
@@ -235,7 +237,7 @@ Loop:
 	// recursively call self to process sub dependencies
 	for _, t := range cd {
 		subpath := path + t.Metadata.Name + "."
-		if err := processDependencyEnabled(t, cvals, subpath); err != nil {
+		if err := processDependencyEnabled(ctx, t, cvals, subpath); err != nil {
 			return fmt.Errorf("process dependency enabled for subchart %q: %w", t.Name(), err)
 		}
 	}
@@ -269,7 +271,7 @@ func set(path []string, data map[string]any) map[string]any {
 }
 
 // processImportValues merges values from child to parent based on the chart's dependencies' ImportValues field.
-func processImportValues(c *chart.Chart, merge bool) error {
+func processImportValues(ctx context.Context, c *chart.Chart, merge bool) error {
 	if c.Metadata.Dependencies == nil {
 		return nil
 	}
@@ -295,7 +297,7 @@ func processImportValues(c *chart.Chart, merge bool) error {
 				// get child table
 				vv, err := cvals.Table(r.Name + "." + child)
 				if err != nil {
-					slog.Warn(
+					slog.New(log.NewSlogHandler(ctx)).Warn(
 						"ImportValues missing table from chart",
 						slog.String("chart", "chart"),
 						slog.String("name", r.Name),
@@ -317,7 +319,7 @@ func processImportValues(c *chart.Chart, merge bool) error {
 				})
 				vm, err := cvals.Table(r.Name + "." + child)
 				if err != nil {
-					slog.Warn("ImportValues missing table", slog.Any("error", err))
+					slog.New(log.NewSlogHandler(ctx)).Warn("ImportValues missing table", slog.Any("error", err))
 					continue
 				}
 				if merge {
@@ -385,12 +387,12 @@ func istable(v any) bool {
 }
 
 // processDependencyImportValues imports specified chart values from child to parent.
-func processDependencyImportValues(c *chart.Chart, merge bool) error {
+func processDependencyImportValues(ctx context.Context, c *chart.Chart, merge bool) error {
 	for _, d := range c.Dependencies() {
 		// recurse
-		if err := processDependencyImportValues(d, merge); err != nil {
+		if err := processDependencyImportValues(ctx, d, merge); err != nil {
 			return fmt.Errorf("process dependency import values for subchart %q: %w", d.Name(), err)
 		}
 	}
-	return processImportValues(c, merge)
+	return processImportValues(ctx, c, merge)
 }

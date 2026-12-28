@@ -206,7 +206,7 @@ func renderValuesSchemaTestAI(t *testing.T, ctx context.Context, c *v2chart.Char
 
 	userVals := userValues{Deploy: valuesGroup{Service: c.ExtraValues, ValuesFiles: overrideValues}}
 
-	vals, extraFreeVals, _, _, _, err := processDependencies(c, userVals, processDependenciesOptions{})
+	vals, extraFreeVals, _, _, _, err := processDependencies(context.Background(), c, userVals, processDependenciesOptions{})
 	require.NoError(t, err)
 
 	return renderValuesToleratingExtraValues(ctx, c, vals, extraFreeVals, renderReleaseOptionsAI(), nil, false)
