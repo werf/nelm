@@ -355,6 +355,8 @@ func (m *Manager) downloadAll(ctx context.Context, deps []*chart.Dependency) err
 				getter.WithPassCredentialsAll(passCredentialsAll),
 				getter.WithInsecureSkipVerifyTLS(insecureSkipTLSVerify),
 				getter.WithTLSClientConfig(certFile, keyFile, caFile),
+				// Only for the logger of ctx: the requests are not cancelled with it.
+				getter.WithContext(context.WithoutCancel(ctx)),
 			},
 		}
 

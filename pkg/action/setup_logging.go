@@ -37,7 +37,7 @@ func SetupLogging(ctx context.Context, logLevel log.Level, opts SetupLoggingOpti
 		ctx = logboek.NewContext(ctx, logboek.DefaultLogger())
 	}
 
-	log.Default.SetLevel(ctx, logLevel)
+	log.FromContext(ctx).SetLevel(ctx, logLevel)
 
 	if opts.LogWidth > 0 {
 		logboek.Context(ctx).Streams().SetWidth(opts.LogWidth)

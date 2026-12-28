@@ -51,7 +51,7 @@ func downloadChart(ctx context.Context, chartPath string, registryClient *helmre
 
 func newChartDownloader(ctx context.Context, chartRef string, registryClient *helmregistry.Client, opts chartDownloaderOptions) (*helmdownloader.ChartDownloader, string, error) {
 	var out io.Writer
-	if log.Default.AcceptLevel(ctx, log.WarningLevel) {
+	if log.FromContext(ctx).AcceptLevel(ctx, log.WarningLevel) {
 		// TODO(log):
 		out = os.Stdout
 	} else {

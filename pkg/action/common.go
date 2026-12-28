@@ -196,12 +196,12 @@ func handleBuildPlanErr(ctx context.Context, installPlan *plan.Plan, planErr err
 	}
 
 	if err := savePlanAsDot(installPlan, graphPath); err != nil {
-		log.Default.Error(ctx, "Error: save plan graph: %s", err)
+		log.FromContext(ctx).Error(ctx, "Error: save plan graph: %s", err)
 
 		return
 	}
 
-	log.Default.Warn(ctx, "Plan graph saved to %q for debugging", graphPath)
+	log.FromContext(ctx).Warn(ctx, "Plan graph saved to %q for debugging", graphPath)
 }
 
 // resolveDiffPatches compiles only the diff rules, for rollback, uninstall, install from a
@@ -367,7 +367,7 @@ func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader,
 			}
 
 			if helmreleasestatus.Status(revision.Status).IsPending() {
-				log.Default.Warn(ctx, "Skipped stuck revision %d of release %q with status %q: %s", revision.Version, revision.Name, revision.Status, err)
+				log.FromContext(ctx).Warn(ctx, "Skipped stuck revision %d of release %q with status %q: %s", revision.Version, revision.Name, revision.Status, err)
 
 				continue
 			}
@@ -398,7 +398,7 @@ func newFailureContext(trackingCtx context.Context, timeout time.Duration) (cont
 func newInformerFactory(ctx context.Context, watchErrCh chan error, dynamicClient dynamic.Interface) *kdutil.Concurrent[*informer.InformerFactory] {
 	return informer.NewConcurrentInformerFactory(ctx.Done(), watchErrCh, dynamicClient, informer.ConcurrentInformerFactoryOptions{
 		OnNonFatalWatchError: func(gvr schema.GroupVersionResource, namespace string, err error) {
-			log.Default.Warn(ctx, "No access to %s in namespace %q, tracking continues without it: %s", gvr.GroupResource().String(), namespace, err)
+			log.FromContext(ctx).Warn(ctx, "No access to %s in namespace %q, tracking continues without it: %s", gvr.GroupResource().String(), namespace, err)
 		},
 	})
 }
@@ -423,10 +423,10 @@ func printNotes(ctx context.Context, notes string) {
 		return
 	}
 
-	log.Default.InfoBlock(ctx, log.BlockOptions{
+	log.FromContext(ctx).InfoBlock(ctx, log.BlockOptions{
 		BlockTitle: color.Style{color.Bold, color.Blue}.Render("Release notes"),
 	}, func() {
-		log.Default.Info(ctx, notes)
+		log.FromContext(ctx).Info(ctx, notes)
 	})
 }
 
@@ -436,31 +436,31 @@ func printReport(ctx context.Context, report *ReleaseReportV3) {
 	}
 
 	if len(report.CompletedOperations) > 0 {
-		log.Default.InfoBlock(ctx, log.BlockOptions{
+		log.FromContext(ctx).InfoBlock(ctx, log.BlockOptions{
 			BlockTitle: color.Style{color.Bold, color.Green}.Render("Completed operations"),
 		}, func() {
 			for _, op := range report.CompletedOperations {
-				log.Default.Info(ctx, util.Capitalize(op))
+				log.FromContext(ctx).Info(ctx, util.Capitalize(op))
 			}
 		})
 	}
 
 	if len(report.CanceledOperations) > 0 {
-		log.Default.InfoBlock(ctx, log.BlockOptions{
+		log.FromContext(ctx).InfoBlock(ctx, log.BlockOptions{
 			BlockTitle: color.Style{color.Bold, color.Yellow}.Render("Canceled operations"),
 		}, func() {
 			for _, op := range report.CanceledOperations {
-				log.Default.Info(ctx, util.Capitalize(op))
+				log.FromContext(ctx).Info(ctx, util.Capitalize(op))
 			}
 		})
 	}
 
 	if len(report.FailedOperations) > 0 {
-		log.Default.InfoBlock(ctx, log.BlockOptions{
+		log.FromContext(ctx).InfoBlock(ctx, log.BlockOptions{
 			BlockTitle: color.Style{color.Bold, color.Red}.Render("Failed operations"),
 		}, func() {
 			for _, op := range report.FailedOperations {
-				log.Default.Info(ctx, util.Capitalize(op))
+				log.FromContext(ctx).Info(ctx, util.Capitalize(op))
 			}
 		})
 	}
@@ -486,7 +486,7 @@ func runFailurePlan(ctx context.Context, releaseNamespace string, failedPlan *pl
 	critErrs = &util.MultiError{}
 	nonCritErrs = &util.MultiError{}
 
-	log.Default.Debug(ctx, "Build failure plan")
+	log.FromContext(ctx).Debug(ctx, "Build failure plan")
 
 	failurePlan, err := plan.BuildFailurePlan(ctx, failedPlan, infos, plan.BuildFailurePlanOptions{
 		NoFinalTracking: opts.NoFinalTracking,
@@ -506,7 +506,7 @@ func runFailurePlan(ctx context.Context, releaseNamespace string, failedPlan *pl
 		return &runFailurePlanResult{}, nonCritErrs, critErrs
 	}
 
-	log.Default.Debug(ctx, "Execute failure plan")
+	log.FromContext(ctx).Debug(ctx, "Execute failure plan")
 
 	if err := plan.ExecutePlan(ctx, releaseNamespace, failurePlan, taskStore, logStore, informerFactory, history, clientFactory, plan.ExecutePlanOptions{
 		LegacyProgressReporter: opts.LegacyProgressReporter,

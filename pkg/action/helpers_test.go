@@ -520,6 +520,67 @@ users:
 	return api
 }
 
+// capturingLogger records the messages of every level and the titles of the blocks.
+type capturingLogger struct {
+	log.Logger
+
+	lines []string
+	mu    sync.Mutex
+}
+
+func newCapturingLogger() *capturingLogger {
+	return &capturingLogger{Logger: log.NewLogboekLogger()}
+}
+
+func (l *capturingLogger) Debug(_ context.Context, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) Error(_ context.Context, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) Info(_ context.Context, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) InfoBlock(_ context.Context, opts log.BlockOptions, fn func()) {
+	l.record("%s", opts.BlockTitle)
+	fn()
+}
+
+func (l *capturingLogger) InfoBlockErr(_ context.Context, opts log.BlockOptions, fn func() error) error {
+	l.record("%s", opts.BlockTitle)
+
+	return fn()
+}
+
+func (l *capturingLogger) Trace(_ context.Context, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) TraceStruct(_ context.Context, _ interface{}, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) Warn(_ context.Context, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) output() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return strings.Join(l.lines, "\n")
+}
+
+func (l *capturingLogger) record(format string, a ...interface{}) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.lines = append(l.lines, fmt.Sprintf(format, a...))
+}
+
 type recordingLogger struct {
 	log.Logger
 

@@ -125,7 +125,7 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 
 	loader.NoChartLockWarning = ""
 
-	log.Default.Debug(ctx, "Get release")
+	log.FromContext(ctx).Debug(ctx, "Get release")
 
 	revision := release.Metadata{Name: releaseName, Namespace: releaseNamespace, Version: opts.Revision}
 

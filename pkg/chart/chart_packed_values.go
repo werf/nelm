@@ -10,6 +10,7 @@ import (
 	"github.com/werf/logboek"
 	"github.com/werf/nelm/v2/pkg/common"
 	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/loader"
+	"github.com/werf/nelm/v2/pkg/log"
 	"github.com/werf/nelm/v2/pkg/werfdata"
 )
 
@@ -46,7 +47,7 @@ func PackedValuesWarnings(ctx context.Context, chartPath string) ([]string, erro
 	}
 
 	// A deploy of the chart warns about the ignored metadata of the dependencies itself.
-	quietCtx := logboek.NewContext(ctx, logboek.NewLogger(io.Discard, io.Discard))
+	quietCtx := log.ContextWithLogger(logboek.NewContext(ctx, logboek.NewLogger(io.Discard, io.Discard)), log.NewLogboekLogger())
 
 	dependencyLayers, err := werfDataDependencyLayers(quietCtx, loadedChart)
 	if err != nil {

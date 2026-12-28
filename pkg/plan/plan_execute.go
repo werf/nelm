@@ -50,12 +50,12 @@ func ExecutePlan(parentCtx context.Context, releaseNamespace string, plan *Plan,
 	completedOpsIDsCh := make(chan string, 100000)
 	opsMap := lo.Must(plan.Graph.PredecessorMap())
 
-	log.Default.Debug(ctx, "Start plan operations")
+	log.FromContext(ctx).Debug(ctx, "Start plan operations")
 
 	for i := 0; len(opsMap) > 0; i++ {
 		if i > 0 {
 			if ctx.Err() != nil {
-				log.Default.Debug(ctx, "Stop scheduling plan operations due to context canceled: %s", context.Cause(ctx))
+				log.FromContext(ctx).Debug(ctx, "Stop scheduling plan operations due to context canceled: %s", context.Cause(ctx))
 
 				break
 			}
@@ -83,7 +83,7 @@ func ExecutePlan(parentCtx context.Context, releaseNamespace string, plan *Plan,
 		}
 	}
 
-	log.Default.Debug(ctx, "Wait for all plan operations to complete")
+	log.FromContext(ctx).Debug(ctx, "Wait for all plan operations to complete")
 
 	if err := workerPool.Wait(); err != nil {
 		return fmt.Errorf("wait for operations completion: %w", err)
@@ -108,7 +108,7 @@ func execOperation(opID, releaseNamespace string, completedOpsIDsCh chan string,
 		op := lo.Must(plan.Operation(opID))
 		reportOperationStatus(op, OperationStatusPending, reporter)
 
-		log.Default.Debug(ctx, util.Capitalize(op.IDHuman()))
+		log.FromContext(ctx).Debug(ctx, util.Capitalize(op.IDHuman()))
 
 		if err = execOp(ctx, op, releaseNamespace, taskStore, logStore, informerFactory, history, clientFactory, readinessTimeout, presenceTimeout, absenceTimeout, noPodLogs); err != nil {
 			reportOperationStatus(op, OperationStatusFailed, reporter)

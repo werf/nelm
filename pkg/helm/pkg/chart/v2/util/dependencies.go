@@ -85,7 +85,7 @@ func ProcessDependencies(c *chart.Chart, v *map[string]interface{}) error {
 	*v = common.MergeMaps(importedVals, importedExtraVals)
 
 	for _, msg := range lo.Uniq(slices.Concat(exportSkipped, extraExportSkipped, importSkipped, extraImportSkipped, notFound)) {
-		log.Default.Warn(context.Background(), "%s", msg)
+		log.FromContext(context.Background()).Warn(context.Background(), "%s", msg)
 	}
 
 	return nil

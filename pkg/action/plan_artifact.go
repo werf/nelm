@@ -176,7 +176,7 @@ func WritePlanArtifact(ctx context.Context, artifact *PlanArtifact, path, secret
 
 	if err := enc.Encode(artifact); err != nil {
 		if err := gzipWriter.Close(); err != nil {
-			log.Default.Error(ctx, "Cannot close plan artifact gzip writer: %w", err)
+			log.FromContext(ctx).Error(ctx, "Cannot close plan artifact gzip writer: %w", err)
 		}
 
 		return fmt.Errorf("marshal plan artifact to json: %w", err)

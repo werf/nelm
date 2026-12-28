@@ -522,7 +522,7 @@ func warnDependencyFallbacks(ctx context.Context, resSpecs []*spec.ResourceSpec,
 
 				warned[warningKey] = struct{}{}
 
-				log.Default.Warn(ctx, "annotation %q in resource %q is treated as internal because name, kind or version is missing; no matching resource was found in the release; set external=false for an internal dependency or specify name, kind and version for an external dependency", key, resSpec.IDHuman())
+				log.FromContext(ctx).Warn(ctx, "annotation %q in resource %q is treated as internal because name, kind or version is missing; no matching resource was found in the release; set external=false for an internal dependency or specify name, kind and version for an external dependency", key, resSpec.IDHuman())
 			}
 		}
 	}
@@ -1450,7 +1450,7 @@ func warnDeprecatedExternalDependencies(ctx context.Context, meta *spec.Resource
 
 	if annotations, found := spec.FindAnnotationsOrLabelsByKeyPattern(meta.Annotations, deprecatedAnnotationPattern); found {
 		for key := range annotations {
-			log.Default.Warn(ctx, "annotation %q in resource %q is no longer supported, use %q or %q instead", key, meta.IDHuman(), common.AnnotationKeyHumanDeployDependency, common.AnnotationKeyHumanDeleteDependency)
+			log.FromContext(ctx).Warn(ctx, "annotation %q in resource %q is no longer supported, use %q or %q instead", key, meta.IDHuman(), common.AnnotationKeyHumanDeployDependency, common.AnnotationKeyHumanDeleteDependency)
 		}
 	}
 }

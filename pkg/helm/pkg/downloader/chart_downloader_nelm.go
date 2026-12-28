@@ -175,7 +175,7 @@ func (c *ChartDownloader) pinOCIDigest(digest string, u *url.URL, desc *ocispec.
 		desc = &resolved
 	}
 
-	log.Default.Info(logContext(ctx), "Resolved chart %s to digest %s", u, desc.Digest)
+	log.FromContext(ctx).Info(ctx, "Resolved chart %s to digest %s", u, desc.Digest)
 
 	pinned := *u
 	pinned.Path = repoPath + "@" + desc.Digest.String()
@@ -209,23 +209,13 @@ func (c *ChartDownloader) requestContext() context.Context {
 	return getter.RequestContext(c.Options...)
 }
 
-// logContext returns ctx if it carries a logger, else the default logger's context: the getter
-// context of a Helm caller may carry none.
-func logContext(ctx context.Context) context.Context {
-	if ctx.Value(log.LogboekLoggerCtxKeyName) == nil {
-		return context.Background()
-	}
-
-	return ctx
-}
-
 func logVerification(ctx context.Context, chartURL string, ver *provenance.Verification) {
 	if ver == nil || ver.SignedBy == nil {
 		return
 	}
 
 	signers := slices.Sorted(maps.Keys(ver.SignedBy.Identities))
-	log.Default.Info(logContext(ctx), "Verified chart %s signed by %s", chartURL, strings.Join(signers, ", "))
+	log.FromContext(ctx).Info(ctx, "Verified chart %s signed by %s", chartURL, strings.Join(signers, ", "))
 }
 
 // resolveChartVersion is ResolveChartVersion that also returns the descriptor of the manifest of

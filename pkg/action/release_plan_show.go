@@ -44,7 +44,7 @@ func ReleasePlanShow(ctx context.Context, opts ReleasePlanShowOptions) error {
 	} else {
 		var err error
 
-		log.Default.Debug(ctx, "Read plan artifact")
+		log.FromContext(ctx).Debug(ctx, "Read plan artifact")
 
 		planArtifact, err = ReadPlanArtifact(ctx, opts.PlanArtifactPath, opts.SecretKey, opts.SecretWorkDir)
 		if err != nil {

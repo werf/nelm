@@ -111,7 +111,7 @@ func NewKubeConfig(ctx context.Context, opts KubeConfigOptions) (*KubeConfig, er
 		RestConfig:         restConfig,
 	}
 
-	log.Default.TraceStruct(ctx, kubeConfig, "Constructed KubeConfig:")
+	log.FromContext(ctx).TraceStruct(ctx, kubeConfig, "Constructed KubeConfig:")
 
 	return kubeConfig, nil
 }

@@ -109,7 +109,7 @@ func collectWerfDataDependencyLayers(ctx context.Context, chrt helmchart.Charter
 
 			warnIgnoredDependencyMetadata(ctx, dep, depAcc.Name())
 
-			log.Default.Debug(ctx, "Using %s of dependency %q as its values layers", werfdata.DirName, depAcc.Name())
+			log.FromContext(ctx).Debug(ctx, "Using %s of dependency %q as its values layers", werfdata.DirName, depAcc.Name())
 		}
 
 		if chartOverrides == nil {
@@ -313,7 +313,7 @@ func warnIgnoredDependencyMetadata(ctx context.Context, dep helmchart.Charter, n
 		return
 	}
 
-	log.Default.Warn(ctx, "Ignoring %s in %s of dependency %q: only those of the root chart are applied", strings.Join(ignored, ", "), werfdata.DirName, name)
+	log.FromContext(ctx).Warn(ctx, "Ignoring %s in %s of dependency %q: only those of the root chart are applied", strings.Join(ignored, ", "), werfdata.DirName, name)
 }
 
 // werfDataLayers returns the non-empty secret-values.yaml and publish-time values layers of the
@@ -564,7 +564,7 @@ func logWerfData(ctx context.Context, data *werfdata.Data) {
 		loaded = append(loaded, "nothing")
 	}
 
-	log.Default.Info(ctx, "Using publish-time inputs from %s: %s", werfdata.DirName, strings.Join(loaded, ", "))
+	log.FromContext(ctx).Info(ctx, "Using publish-time inputs from %s: %s", werfdata.DirName, strings.Join(loaded, ", "))
 }
 
 // nestValues returns the values at the path.

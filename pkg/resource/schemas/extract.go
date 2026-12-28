@@ -89,7 +89,7 @@ func (b *embeddedBundle) extract(ctx context.Context, dir string) error {
 
 	defer func() {
 		if err := fileLock.Unlock(); err != nil {
-			log.Default.Error(ctx, "release lock on %s: %s", fileLock.Path(), err)
+			log.FromContext(ctx).Error(ctx, "release lock on %s: %s", fileLock.Path(), err)
 		}
 	}()
 
@@ -100,7 +100,7 @@ func (b *embeddedBundle) extract(ctx context.Context, dir string) error {
 		return nil
 	}
 
-	log.Default.Debug(ctx, "Unpacking %d embedded %s schemas, %.1f MiB, to %s",
+	log.FromContext(ctx).Debug(ctx, "Unpacking %d embedded %s schemas, %.1f MiB, to %s",
 		b.index.FilesCount, b.name, float64(b.index.UncompressedSize)/1024/1024, dir)
 
 	tmpDir, err := os.MkdirTemp(root, extractionTempPattern)
@@ -120,7 +120,7 @@ func (b *embeddedBundle) extract(ctx context.Context, dir string) error {
 	if present, err := isDir(dir); err != nil {
 		return err
 	} else if present {
-		log.Default.Debug(ctx, "Replacing incomplete embedded %s schemas at %s", b.name, dir)
+		log.FromContext(ctx).Debug(ctx, "Replacing incomplete embedded %s schemas at %s", b.name, dir)
 
 		if err := os.RemoveAll(dir); err != nil {
 			return fmt.Errorf("remove incomplete %q: %w", dir, err)
@@ -261,14 +261,14 @@ func newBundle(name, archiveFileName, schemaPathTemplate string, maxPathDepth in
 func removeStaleExtractions(ctx context.Context, root string) {
 	keep, err := liveExtractionDirNames()
 	if err != nil {
-		log.Default.Debug(ctx, "Cannot tell live embedded schemas apart from stale ones, skipping cleanup: %s", err)
+		log.FromContext(ctx).Debug(ctx, "Cannot tell live embedded schemas apart from stale ones, skipping cleanup: %s", err)
 
 		return
 	}
 
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		log.Default.Debug(ctx, "Cannot list %s to clean up stale embedded schemas: %s", root, err)
+		log.FromContext(ctx).Debug(ctx, "Cannot list %s to clean up stale embedded schemas: %s", root, err)
 
 		return
 	}
@@ -285,10 +285,10 @@ func removeStaleExtractions(ctx context.Context, root string) {
 
 		path := filepath.Join(root, entry.Name())
 
-		log.Default.Debug(ctx, "Removing stale embedded schemas %s", path)
+		log.FromContext(ctx).Debug(ctx, "Removing stale embedded schemas %s", path)
 
 		if err := os.RemoveAll(path); err != nil {
-			log.Default.Debug(ctx, "Cannot remove stale embedded schemas %s: %s", path, err)
+			log.FromContext(ctx).Debug(ctx, "Cannot remove stale embedded schemas %s: %s", path, err)
 		}
 	}
 }

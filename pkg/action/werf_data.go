@@ -157,7 +157,7 @@ func resolveRecordedRelease(ctx context.Context, recorded *werfdata.ReleaseMetad
 	}
 
 	if len(used) > 0 {
-		log.Default.Info(ctx, "Using %s recorded in %s", strings.Join(used, " and "), werfdata.DirName)
+		log.FromContext(ctx).Info(ctx, "Using %s recorded in %s", strings.Join(used, " and "), werfdata.DirName)
 	}
 
 	return releaseName, releaseNamespace, nil

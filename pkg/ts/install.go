@@ -70,7 +70,7 @@ func ensureDependencies(ctx context.Context, tsDir string, createLockFile bool) 
 	// The workspace of the lock file and its lock file are up to the user, so initializing a chart only tells
 	// how to install.
 	if createLockFile && installDir != "" && installDir != tsDir {
-		log.Default.Warn(ctx, "Dependencies of %s are not installed: the closest lock file is in %s. Set up the workspace and/or install the dependencies manually.", tsDir, installDir)
+		log.FromContext(ctx).Warn(ctx, "Dependencies of %s are not installed: the closest lock file is in %s. Set up the workspace and/or install the dependencies manually.", tsDir, installDir)
 
 		return nil
 	}
@@ -91,7 +91,7 @@ func ensureDependencies(ctx context.Context, tsDir string, createLockFile bool) 
 			return fmt.Errorf("no lock file in %s or above: run %q in %s and commit the lock file", tsDir, "npm install", tsDir)
 		}
 
-		log.Default.Warn(ctx, "No lock file in %s or above, so the dependencies installed there may differ elsewhere: run %q in %s and commit the lock file", tsDir, "npm install", tsDir)
+		log.FromContext(ctx).Warn(ctx, "No lock file in %s or above, so the dependencies installed there may differ elsewhere: run %q in %s and commit the lock file", tsDir, "npm install", tsDir)
 
 		return nil
 	}
@@ -180,7 +180,7 @@ func checkYarnVersion(ctx context.Context, installDir, yarnPath string) error {
 func runPackageManager(ctx context.Context, dir, managerPath, managerName string, args []string) error {
 	command := managerName + " " + strings.Join(args, " ")
 
-	log.Default.Info(ctx, "Run %q in %s", command, dir)
+	log.FromContext(ctx).Info(ctx, "Run %q in %s", command, dir)
 
 	var output bytes.Buffer
 
@@ -191,12 +191,12 @@ func runPackageManager(ctx context.Context, dir, managerPath, managerName string
 	cmd.Stderr = &output
 
 	if err := cmd.Run(); err != nil {
-		log.Default.Error(ctx, "%s output: %s", command, output.String())
+		log.FromContext(ctx).Error(ctx, "%s output: %s", command, output.String())
 
 		return fmt.Errorf("run %q in %s: %w", command, dir, err)
 	}
 
-	log.Default.Debug(ctx, "%s output: %s", command, output.String())
+	log.FromContext(ctx).Debug(ctx, "%s output: %s", command, output.String())
 
 	return nil
 }
@@ -210,7 +210,7 @@ func checkNotDenoChart(ctx context.Context, tsDir string) error {
 		}
 	}
 
-	log.Default.Debug(ctx, "No package.json in %s, nothing to install", tsDir)
+	log.FromContext(ctx).Debug(ctx, "No package.json in %s, nothing to install", tsDir)
 
 	return nil
 }
@@ -220,7 +220,7 @@ func dependenciesInstalled(ctx context.Context, installDir string) (bool, error)
 		if exists, err := fileExists(filepath.Join(installDir, marker)); err != nil {
 			return false, fmt.Errorf("check installed dependencies: %w", err)
 		} else if exists {
-			log.Default.Debug(ctx, "Dependencies in %s are already installed: %s exists", installDir, marker)
+			log.FromContext(ctx).Debug(ctx, "Dependencies in %s are already installed: %s exists", installDir, marker)
 
 			return true, nil
 		}

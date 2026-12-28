@@ -171,7 +171,7 @@ func (c *CompiledPatch) transform(ctx context.Context, unstruct *unstructured.Un
 	}()
 
 	debug := func(value interface{}) {
-		if !log.Default.AcceptLevel(ctx, log.DebugLevel) {
+		if !log.FromContext(ctx).AcceptLevel(ctx, log.DebugLevel) {
 			return
 		}
 
@@ -188,7 +188,7 @@ func (c *CompiledPatch) transform(ctx context.Context, unstruct *unstructured.Un
 
 				var indented bytes.Buffer
 				if err := json.Indent(&indented, data, "", "  "); err != nil {
-					log.Default.Warn(ctx, "%s: cannot pretty-print debug value: %v; using compact JSON", debugPrefix, err)
+					log.FromContext(ctx).Warn(ctx, "%s: cannot pretty-print debug value: %v; using compact JSON", debugPrefix, err)
 				} else {
 					message = indented.String()
 				}
@@ -197,7 +197,7 @@ func (c *CompiledPatch) transform(ctx context.Context, unstruct *unstructured.Un
 			}
 		}
 
-		log.Default.Debug(ctx, "%s:%s%s", debugPrefix, separator, message)
+		log.FromContext(ctx).Debug(ctx, "%s:%s%s", debugPrefix, separator, message)
 	}
 	variables := append([]interface{}{debug}, c.variables...)
 	iter := c.code.RunWithContext(ctx, input, variables...)

@@ -244,7 +244,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		},
 	}
 
-	log.Default.Debug(ctx, "Build release history")
+	log.FromContext(ctx).Debug(ctx, "Build release history")
 
 	history, err := release.BuildHistory(ctx, opts.ReleaseName, releaseStorage, release.BuildHistoryOptions{})
 	if err != nil {
@@ -283,7 +283,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		LocalLookupResourcesPaths:       opts.LocalLookupResourcesPaths,
 	}
 
-	log.Default.Debug(ctx, "Render chart")
+	log.FromContext(ctx).Debug(ctx, "Render chart")
 
 	renderChartResult, err := chart.RenderChart(ctx, opts.Chart, opts.ReleaseName, opts.ReleaseNamespace, newRevision, deployType, helmRegistryClient, clientFactory, chartTreeOptions)
 	if err != nil {
@@ -303,14 +303,14 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 	opts.ExtraLabels = runtimeOptions.ExtraLabels
 	opts.ExtraRuntimeAnnotations = runtimeOptions.ExtraRuntimeAnnotations
 
-	log.Default.Debug(ctx, "Resolve patches")
+	log.FromContext(ctx).Debug(ctx, "Resolve patches")
 
 	patches, err := resolvePatches(renderChartResult.Chart, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches, renderChartResult.Values)
 	if err != nil {
 		return fmt.Errorf("resolve patches: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build transformed resource specs")
+	log.FromContext(ctx).Debug(ctx, "Build transformed resource specs")
 
 	transformedResSpecs, err := spec.BuildTransformedResourceSpecs(ctx, opts.ReleaseNamespace, renderChartResult.ResourceSpecs, []spec.ResourceTransformer{
 		spec.NewResourceListsTransformer(),
@@ -319,14 +319,14 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("build transformed resource specs: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build render patched resource specs")
+	log.FromContext(ctx).Debug(ctx, "Build render patched resource specs")
 
 	renderPatchedResSpecs, err := spec.BuildRenderPatchedResourceSpecs(ctx, opts.ReleaseNamespace, transformedResSpecs, patches.Render)
 	if err != nil {
 		return fmt.Errorf("build render patched resource specs: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build releasable resource specs")
+	log.FromContext(ctx).Debug(ctx, "Build releasable resource specs")
 
 	releasableResSpecs, err := spec.BuildPatchedResourceSpecs(ctx, opts.ReleaseNamespace, renderPatchedResSpecs, []spec.ResourcePatcher{
 		spec.NewExtraMetadataPatcher(opts.ExtraAnnotations, opts.ExtraLabels),
@@ -341,7 +341,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("construct new release: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Convert previous release to resource specs")
+	log.FromContext(ctx).Debug(ctx, "Convert previous release to resource specs")
 
 	var prevRelResSpecs []*spec.ResourceSpec
 	if prevRelease != nil {
@@ -351,21 +351,21 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		}
 	}
 
-	log.Default.Debug(ctx, "Build last deployed only resource specs")
+	log.FromContext(ctx).Debug(ctx, "Build last deployed only resource specs")
 
 	lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, prevRelease, prevRelResSpecs, prevDeployedRelease)
 	if err != nil {
 		return fmt.Errorf("build last deployed only resource specs: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Convert new release to resource specs")
+	log.FromContext(ctx).Debug(ctx, "Convert new release to resource specs")
 
 	newRelResSpecs, err := newRelease.ResourceSpecs(ctx)
 	if err != nil {
 		return fmt.Errorf("convert new release to resource specs: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build resources")
+	log.FromContext(ctx).Debug(ctx, "Build resources")
 
 	resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, []spec.ResourcePatcher{
 		spec.NewReleaseMetadataPatcher(opts.ReleaseName, opts.ReleaseNamespace),
@@ -380,7 +380,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("build resources: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Locally validate resources")
+	log.FromContext(ctx).Debug(ctx, "Locally validate resources")
 
 	if err := resource.ValidateLocal(ctx, resources, opts.ResourceValidationOptions); err != nil {
 		return fmt.Errorf("locally validate resources: %w", err)
@@ -390,7 +390,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return nil
 	}
 
-	log.Default.Debug(ctx, "Build resource infos")
+	log.FromContext(ctx).Debug(ctx, "Build resource infos")
 
 	lastDeployedOrLastRelease := lo.Ternary(prevDeployedRelease != nil, prevDeployedRelease, prevRelease)
 
@@ -412,13 +412,13 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("build resource infos: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Remotely validate resources")
+	log.FromContext(ctx).Debug(ctx, "Remotely validate resources")
 
 	if err := plan.ValidateRemote(resInfos, opts.ForceAdoption); err != nil {
 		return fmt.Errorf("remotely validate resources: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build release infos")
+	log.FromContext(ctx).Debug(ctx, "Build release infos")
 
 	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.Release{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
 	if err != nil {
@@ -430,7 +430,7 @@ func ChartLint(ctx context.Context, opts ChartLintOptions) error {
 		return fmt.Errorf("build release infos: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build install plan")
+	log.FromContext(ctx).Debug(ctx, "Build install plan")
 
 	resInfos.Releases = relInfos
 

@@ -100,7 +100,7 @@ func (c *KubeClient) Apply(ctx context.Context, resSpec *spec.ResourceSpec, opts
 		dryRun = []string{metav1.DryRunAll}
 	}
 
-	log.Default.Debug(ctx, "Server-side %sapplying resource %q", lo.Ternary(opts.DryRun, "dry-run ", ""), resSpec.IDHuman())
+	log.FromContext(ctx).Debug(ctx, "Server-side %sapplying resource %q", lo.Ternary(opts.DryRun, "dry-run ", ""), resSpec.IDHuman())
 
 	var resultObj *unstructured.Unstructured
 
@@ -144,7 +144,7 @@ func (c *KubeClient) Apply(ctx context.Context, resSpec *spec.ResourceSpec, opts
 		}
 	}
 
-	log.Default.TraceStruct(ctx, resultObj, "Server-side %sapplied resource %q via Kubernetes API:", lo.Ternary(opts.DryRun, "dry-run ", ""), resSpec.IDHuman())
+	log.FromContext(ctx).TraceStruct(ctx, resultObj, "Server-side %sapplied resource %q via Kubernetes API:", lo.Ternary(opts.DryRun, "dry-run ", ""), resSpec.IDHuman())
 
 	return resultObj, nil
 }
@@ -178,7 +178,7 @@ func (c *KubeClient) Create(ctx context.Context, resSpec *spec.ResourceSpec, opt
 		}
 	}
 
-	log.Default.Debug(ctx, "Server-side applying resource %q", resSpec.IDHuman())
+	log.FromContext(ctx).Debug(ctx, "Server-side applying resource %q", resSpec.IDHuman())
 
 	var resultObj *unstructured.Unstructured
 
@@ -216,7 +216,7 @@ func (c *KubeClient) Create(ctx context.Context, resSpec *spec.ResourceSpec, opt
 		}
 	}
 
-	log.Default.TraceStruct(ctx, resultObj, "Created resource %q via Kubernetes API:", resSpec.IDHuman())
+	log.FromContext(ctx).TraceStruct(ctx, resultObj, "Created resource %q via Kubernetes API:", resSpec.IDHuman())
 
 	return resultObj, nil
 }
@@ -251,7 +251,7 @@ func (c *KubeClient) Delete(ctx context.Context, resMeta *spec.ResourceMeta, opt
 		propagationPolicy = common.DefaultDeletePropagation
 	}
 
-	log.Default.Debug(ctx, "Deleting resource %q", resMeta.IDHuman())
+	log.FromContext(ctx).Debug(ctx, "Deleting resource %q", resMeta.IDHuman())
 
 	err := clientResource.Delete(ctx, resMeta.Name, metav1.DeleteOptions{
 		PropagationPolicy: lo.ToPtr(propagationPolicy),
@@ -261,7 +261,7 @@ func (c *KubeClient) Delete(ctx context.Context, resMeta *spec.ResourceMeta, opt
 
 	if err != nil {
 		if IsNotFoundErr(err) {
-			log.Default.Debug(ctx, "Skipping deletion, not found resource %q", resMeta.IDHuman())
+			log.FromContext(ctx).Debug(ctx, "Skipping deletion, not found resource %q", resMeta.IDHuman())
 
 			return nil
 		}
@@ -298,7 +298,7 @@ func (c *KubeClient) Get(ctx context.Context, resMeta *spec.ResourceMeta, opts K
 
 			resultObj := res.Value().obj
 
-			log.Default.TraceStruct(ctx, resultObj, "Got resource %q from cache:", resMeta.IDHuman())
+			log.FromContext(ctx).TraceStruct(ctx, resultObj, "Got resource %q from cache:", resMeta.IDHuman())
 
 			return resultObj, nil
 		}
@@ -321,7 +321,7 @@ func (c *KubeClient) Get(ctx context.Context, resMeta *spec.ResourceMeta, opts K
 
 	clientResource := c.clientResource(gvr, resMeta.Namespace, opts.DefaultNamespace, namespaced)
 
-	log.Default.Debug(ctx, "Getting resource %q", resMeta.IDHuman())
+	log.FromContext(ctx).Debug(ctx, "Getting resource %q", resMeta.IDHuman())
 
 	resultObj, err := clientResource.Get(ctx, resMeta.Name, metav1.GetOptions{})
 	if err != nil {
@@ -334,7 +334,7 @@ func (c *KubeClient) Get(ctx context.Context, resMeta *spec.ResourceMeta, opts K
 
 	c.clusterCache.Set(resMeta.IDWithVersion(), &clusterCacheEntry{obj: resultObj.DeepCopy()}, 0)
 
-	log.Default.TraceStruct(ctx, resultObj, "Got resource %q via Kubernetes API:", resMeta.IDHuman())
+	log.FromContext(ctx).TraceStruct(ctx, resultObj, "Got resource %q via Kubernetes API:", resMeta.IDHuman())
 
 	return resultObj, nil
 }
@@ -362,7 +362,7 @@ func (c *KubeClient) MergePatch(ctx context.Context, resMeta *spec.ResourceMeta,
 
 	clientResource := c.clientResource(gvr, resMeta.Namespace, opts.DefaultNamespace, namespaced)
 
-	log.Default.Debug(ctx, "Merge patching resource %q", resMeta.IDHuman())
+	log.FromContext(ctx).Debug(ctx, "Merge patching resource %q", resMeta.IDHuman())
 
 	resultObj, err := clientResource.Patch(ctx, resMeta.Name, types.MergePatchType, patch, metav1.PatchOptions{
 		FieldManager: common.DefaultFieldManager,
@@ -375,7 +375,7 @@ func (c *KubeClient) MergePatch(ctx context.Context, resMeta *spec.ResourceMeta,
 
 	c.clusterCache.Set(resMeta.IDWithVersion(), &clusterCacheEntry{obj: resultObj.DeepCopy()}, 0)
 
-	log.Default.TraceStruct(ctx, resultObj, "Merge patched resource %q via Kubernetes API:", resMeta.IDHuman())
+	log.FromContext(ctx).TraceStruct(ctx, resultObj, "Merge patched resource %q via Kubernetes API:", resMeta.IDHuman())
 
 	return resultObj, nil
 }
@@ -555,7 +555,7 @@ func retryOnWebhookErr(ctx context.Context, fn func() error) error {
 		lastErr = fn()
 		if lastErr != nil {
 			if IsWebhookErr(lastErr) {
-				log.Default.Debug(ctx, "Retrying due to webhook error: %s", lastErr)
+				log.FromContext(ctx).Debug(ctx, "Retrying due to webhook error: %s", lastErr)
 
 				return false, nil
 			}

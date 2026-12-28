@@ -182,8 +182,8 @@ func BuildResourceInfos(ctx context.Context, deployType common.DeployType, resou
 	delResourceInfos = filterDelResourcesPresentInInstResources(instResourceInfos, delResourceInfos)
 	delResourceInfos = deduplicateDeletableResourceInfos(delResourceInfos)
 
-	log.Default.TraceStruct(ctx, instResourceInfos, "Built InstallableResourceInfos:")
-	log.Default.TraceStruct(ctx, delResourceInfos, "Built DeletableResourceInfos:")
+	log.FromContext(ctx).TraceStruct(ctx, instResourceInfos, "Built InstallableResourceInfos:")
+	log.FromContext(ctx).TraceStruct(ctx, delResourceInfos, "Built DeletableResourceInfos:")
 
 	return &ResourceInfos{
 		Deletable:   delResourceInfos,
@@ -258,7 +258,7 @@ func buildInstallableResourceInfo(ctx context.Context, localRes *resource.Instal
 			warning += " Pods that use it will fail to schedule once they are recreated, and its data may be lost."
 		}
 
-		log.Default.Warn(ctx, "%s", warning)
+		log.FromContext(ctx).Warn(ctx, "%s", warning)
 	}
 
 	mustDeleteOnSuccess := mustDeleteOnSuccessfulDeploy(localRes, getMeta, installType, releaseNamespace, skippedByPolicy)
@@ -297,14 +297,14 @@ func fixManagedFieldsInCluster(ctx context.Context, releaseNamespace string, get
 		return nil, fmt.Errorf("marshal fixed managed fields for resource %q: %w", localRes.IDHuman(), err)
 	}
 
-	log.Default.Debug(ctx, "Fixing managed fields for resource %q", localRes.IDHuman())
+	log.FromContext(ctx).Debug(ctx, "Fixing managed fields for resource %q", localRes.IDHuman())
 
 	patchedObj, err := clientFactory.KubeClient().MergePatch(ctx, localRes.ResourceMeta, patch, kube.KubeClientMergePatchOptions{
 		DefaultNamespace: releaseNamespace,
 	})
 	if err != nil {
 		if kube.IsNotFoundErr(err) || kube.IsWebhookErr(err) {
-			log.Default.Debug(ctx, "Skipping managed fields fix for resource %q due to transient error: %s", localRes.IDHuman(), err)
+			log.FromContext(ctx).Debug(ctx, "Skipping managed fields fix for resource %q due to transient error: %s", localRes.IDHuman(), err)
 
 			return getObj, nil
 		}
@@ -581,7 +581,7 @@ func fixHelmUpdateManagedFields(ctx context.Context, localRes *resource.Installa
 	})
 	if err != nil {
 		if kube.IsInvalidErr(err) || kube.IsTypedObjectErr(err) {
-			log.Default.Warn(ctx, "Skipping Helm managed fields reconstruction for resource %q: previously deployed manifest is invalid: %s", localRes.IDHuman(), err)
+			log.FromContext(ctx).Warn(ctx, "Skipping Helm managed fields reconstruction for resource %q: previously deployed manifest is invalid: %s", localRes.IDHuman(), err)
 
 			return origFields, false, nil
 		}
@@ -1002,7 +1002,7 @@ func resourceInstallType(ctx context.Context, localRes *resource.InstallableReso
 			return ResourceInstallTypeNone, true, nil
 		}
 
-		log.Default.Trace(ctx, "Get/DryApply patch for %q: %s", localRes.IDHuman(), patch.String())
+		log.FromContext(ctx).Trace(ctx, "Get/DryApply patch for %q: %s", localRes.IDHuman(), patch.String())
 
 		return ResourceInstallTypeUpdate, false, nil
 	}

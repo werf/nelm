@@ -23,8 +23,8 @@ import (
 )
 
 func abort(ctx context.Context, err error, exitCode int) {
-	log.Default.WarnPop(ctx, "final")
-	log.Default.Error(ctx, "Error: %s", err)
+	log.FromContext(ctx).WarnPop(ctx, "final")
+	log.FromContext(ctx).Error(ctx, "Error: %s", err)
 	os.Exit(exitCode)
 }
 
@@ -71,7 +71,7 @@ func main() {
 	})
 
 	if unsupportedEnvVars := lo.Without(cli.FindUndefinedFlagEnvVarsInEnviron(), featGatesEnvVars...); len(unsupportedEnvVars) > 0 {
-		log.Default.Warn(ctx, "Unsupported environment variable(s): %s", strings.Join(unsupportedEnvVars, ","))
+		log.FromContext(ctx).Warn(ctx, "Unsupported environment variable(s): %s", strings.Join(unsupportedEnvVars, ","))
 	}
 
 	if err := rootCmd.ExecuteContext(ctx); err != nil {

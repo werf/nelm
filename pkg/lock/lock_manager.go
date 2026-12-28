@@ -35,10 +35,10 @@ func NewLockManager(ctx context.Context, namespace string, createNamespace bool,
 		MaxAcquireAttempts: 10,
 		MaxReleaseAttempts: 10,
 		CustomLogWarnFunc: func(msg string) {
-			log.Default.Warn(ctx, msg)
+			log.FromContext(ctx).Warn(ctx, msg)
 		},
 		CustomLogErrFunc: func(msg string) {
-			log.Default.Error(ctx, msg)
+			log.FromContext(ctx).Error(ctx, msg)
 		},
 	})
 
@@ -204,7 +204,7 @@ func defaultLockerOnLostLease(lock lockgate.LockHandle) error {
 
 func defaultLockerOnWait(ctx context.Context) func(lockName string, doWait func() error) error {
 	return func(lockName string, doWait func() error) error {
-		log.Default.Info(ctx, fmt.Sprintf("Waiting for locked %q", lockName))
+		log.FromContext(ctx).Info(ctx, fmt.Sprintf("Waiting for locked %q", lockName))
 
 		return doWait()
 	}

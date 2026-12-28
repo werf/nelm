@@ -25,7 +25,7 @@ func BundleChartsRecursive(ctx context.Context, chart helmchart.Accessor, path s
 	entrypoint, bundle := getEntrypointAndBundle(chart.RuntimeFiles())
 
 	if entrypoint != "" && (bundle == nil || rebuildBundle) {
-		log.Default.Info(ctx, "Bundle TypeScript for chart %q (entrypoint: %s)", chart.Name(), entrypoint)
+		log.FromContext(ctx).Info(ctx, "Bundle TypeScript for chart %q (entrypoint: %s)", chart.Name(), entrypoint)
 
 		tsDir, err := filepath.Abs(filepath.Join(path, common.ChartTSSourceDir))
 		if err != nil {
@@ -129,7 +129,7 @@ func buildBundle(ctx context.Context, tsDir, entryPoint string) ([]byte, error) 
 	})
 
 	for _, warning := range api.FormatMessages(result.Warnings, api.FormatMessagesOptions{Kind: api.WarningMessage}) {
-		log.Default.Warn(ctx, "%s", strings.TrimSpace(warning))
+		log.FromContext(ctx).Warn(ctx, "%s", strings.TrimSpace(warning))
 	}
 
 	if len(result.Errors) > 0 {

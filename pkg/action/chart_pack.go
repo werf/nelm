@@ -337,11 +337,11 @@ func ChartPack(ctx context.Context, chartPath string, opts ChartPackOptions) (*C
 	// The check sees only the values known at pack time, so it can fail where a deploy succeeds.
 	valuesWarnings, err := chart.PackedValuesWarnings(ctx, stagedArchivePath)
 	if err != nil {
-		log.Default.Debug(ctx, "Skipping the check of export-values and import-values of the packed values: %s", err)
+		log.FromContext(ctx).Debug(ctx, "Skipping the check of export-values and import-values of the packed values: %s", err)
 	}
 
 	for _, warning := range valuesWarnings {
-		log.Default.Warn(ctx, "%s", warning)
+		log.FromContext(ctx).Warn(ctx, "%s", warning)
 	}
 
 	archivePath := filepath.Join(opts.Destination, filepath.Base(stagedArchivePath))
@@ -373,7 +373,7 @@ func ChartPack(ctx context.Context, chartPath string, opts ChartPackOptions) (*C
 	// doesn't sign.
 	if err := os.Remove(archivePath + ".prov"); err == nil {
 		if !opts.Sign {
-			log.Default.Warn(ctx, "Removed %q: it signed a previous archive and the new one is not signed", archivePath+".prov")
+			log.FromContext(ctx).Warn(ctx, "Removed %q: it signed a previous archive and the new one is not signed", archivePath+".prov")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("remove provenance file of a previous archive: %w", err)
@@ -389,7 +389,7 @@ func ChartPack(ctx context.Context, chartPath string, opts ChartPackOptions) (*C
 		}
 	}
 
-	log.Default.Info(ctx, "Successfully packaged chart and saved it to: %s", archivePath)
+	log.FromContext(ctx).Info(ctx, "Successfully packaged chart and saved it to: %s", archivePath)
 
 	return result, nil
 }
@@ -615,7 +615,7 @@ func migrateLegacyExtraAnnotationsAndLabels(files []*chartcommon.File, data *wer
 
 func newChartRepoRegistryClient(ctx context.Context, opts common.ChartRepoConnectionOptions, registryCredentialsPath string, extraClientOpts ...registry.ClientOption) (*registry.Client, error) {
 	clientOpts := []registry.ClientOption{
-		registry.ClientOptDebug(log.Default.AcceptLevel(ctx, log.DebugLevel)),
+		registry.ClientOptDebug(log.FromContext(ctx).AcceptLevel(ctx, log.DebugLevel)),
 		registry.ClientOptEnableCache(true),
 		registry.ClientOptWriter(io.Discard),
 		registry.ClientOptCredentialsFile(registryCredentialsPath),
@@ -647,7 +647,7 @@ func newChartRepoRegistryClient(ctx context.Context, opts common.ChartRepoConnec
 
 	if transport != nil || opts.ChartRepoRequestTimeout > 0 {
 		if transport == nil {
-			transport = registry.NewTransport(log.Default.AcceptLevel(ctx, log.DebugLevel))
+			transport = registry.NewTransport(log.FromContext(ctx).AcceptLevel(ctx, log.DebugLevel))
 		}
 
 		clientOpts = append(clientOpts, registry.ClientOptHTTPClient(&http.Client{
@@ -937,7 +937,7 @@ func newChartPackDependencyDownloader(ctx context.Context, chartPath string, reg
 	return &helmdownloader.Manager{
 		Out:               io.Discard,
 		ChartPath:         chartPath,
-		Debug:             log.Default.AcceptLevel(ctx, log.DebugLevel),
+		Debug:             log.FromContext(ctx).AcceptLevel(ctx, log.DebugLevel),
 		SkipUpdate:        opts.ChartRepoSkipUpdate,
 		Getters:           getter.Getters(),
 		RegistryClient:    registryClient,

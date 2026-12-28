@@ -60,7 +60,7 @@ func InitChartStructure(ctx context.Context, chartPath, chartName string) error 
 		return fmt.Errorf("ensure helmignore entries: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Updated %s", helmignorePath)
+	log.FromContext(ctx).Debug(ctx, "Updated %s", helmignorePath)
 
 	return nil
 }
@@ -116,7 +116,7 @@ func InitTSBoilerplate(ctx context.Context, chartPath, chartName string, opts In
 			return fmt.Errorf("write %s: %w", destPath, err)
 		}
 
-		log.Default.Debug(ctx, "Created %s", destPath)
+		log.FromContext(ctx).Debug(ctx, "Created %s", destPath)
 
 		return nil
 	}); err != nil {
@@ -139,7 +139,7 @@ func ensureValuesFile(ctx context.Context, chartPath string) error {
 			return fmt.Errorf("write %s: %w", valuesPath, err)
 		}
 
-		log.Default.Debug(ctx, "Created %s", valuesPath)
+		log.FromContext(ctx).Debug(ctx, "Created %s", valuesPath)
 
 		return nil
 	}
@@ -152,7 +152,7 @@ func ensureValuesFile(ctx context.Context, chartPath string) error {
 	}
 
 	if exists {
-		log.Default.Debug(ctx, "Skipping existing file %s", examplePath)
+		log.FromContext(ctx).Debug(ctx, "Skipping existing file %s", examplePath)
 
 		return nil
 	}
@@ -161,7 +161,7 @@ func ensureValuesFile(ctx context.Context, chartPath string) error {
 		return fmt.Errorf("write %s: %w", examplePath, err)
 	}
 
-	log.Default.Warn(ctx, "values.yaml already exists, created values-ts-example.yaml instead")
+	log.FromContext(ctx).Warn(ctx, "values.yaml already exists, created values-ts-example.yaml instead")
 
 	return nil
 }

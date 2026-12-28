@@ -8,7 +8,7 @@ Nelm is a Go-based Kubernetes deployment tool, which deploys Helm charts, is com
 
 - NEVER add comments unless they document a non-obvious public API or explain genuinely non-obvious logic. NEVER add comments that restate what the code does, repeat the field/function name, describe obvious error handling, or act as section separators. When in doubt, don't comment.
 - ALWAYS use `task` commands for build/test/lint/format — NEVER raw `go build`, `go test`, `go vet`, `go fmt`, or `golangci-lint` directly.
-- ALWAYS use `log.Default` from `pkg/log` for logging. NEVER use `fmt.Println`, `slog`, or `logrus` directly.
+- ALWAYS log through `log.FromContext(ctx)` from `pkg/log`, NEVER through `log.Default`. NEVER use `fmt.Println`, `slog`, or `logrus` directly.
 - ALWAYS verify, don't assume — check the actual state before making changes.
 - ALWAYS start with the simplest possible solution. If it works, stop. Add complexity only when justified by a concrete, current requirement — NEVER for hypothetical future needs.
 - NEVER leave TODOs, stubs, or partial implementations.
