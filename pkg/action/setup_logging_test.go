@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -58,9 +59,12 @@ func TestSetupLoggingRoutesHelmForkMessagesThroughLogger(t *testing.T) {
 	render := func(t *testing.T, chartPath string, level log.Level, valuesFiles []string) output {
 		prevSlogDefault, prevStdlogWriter, prevStdlogFlags := slog.Default(), stdlog.Writer(), stdlog.Flags()
 		prevStdout, prevStderr := os.Stdout, os.Stderr
+		prevLogrusOutput, prevLogrusLevel := logrus.StandardLogger().Out, logrus.GetLevel()
 		t.Cleanup(func() {
 			os.Stdout, os.Stderr = prevStdout, prevStderr
 
+			logrus.SetOutput(prevLogrusOutput)
+			logrus.SetLevel(prevLogrusLevel)
 			slog.SetDefault(prevSlogDefault)
 			stdlog.SetOutput(prevStdlogWriter)
 			stdlog.SetFlags(prevStdlogFlags)
@@ -92,6 +96,10 @@ func TestSetupLoggingRoutesHelmForkMessagesThroughLogger(t *testing.T) {
 		require.NoError(t, err)
 
 		os.Stdout, os.Stderr = prevStdout, prevStderr
+
+		// The registries of other tests leave goroutines that log through logrus, so it must stop
+		// writing to the buffers before they are read.
+		logrus.SetOutput(prevLogrusOutput)
 
 		require.NoError(t, stdoutFile.Close())
 		require.NoError(t, stderrFile.Close())
