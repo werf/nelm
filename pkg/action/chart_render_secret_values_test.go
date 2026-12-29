@@ -11,8 +11,37 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/werf/common-go/pkg/secrets_manager"
 	"github.com/werf/nelm/v2/pkg/common"
+	"github.com/werf/nelm/v2/pkg/log"
 )
+
+// contextRecorder prints what the log calls receive, the way a logger could.
+type contextRecorder struct {
+	log.Logger
+
+	hasOwnSecret bool
+	mu           sync.Mutex
+	printed      []string
+}
+
+func (r *contextRecorder) Debug(ctx context.Context, _ string, _ ...interface{}) {
+	r.record(ctx)
+}
+
+func (r *contextRecorder) Info(ctx context.Context, _ string, _ ...interface{}) {
+	r.record(ctx)
+}
+
+func (r *contextRecorder) record(ctx context.Context) {
+	opts := common.HelmOptionsFromContext(ctx)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.printed = append(r.printed, fmt.Sprintf("%+v %#v", ctx, opts))
+	r.hasOwnSecret = r.hasOwnSecret || opts.ChartLoadOpts.SecretsManager != secrets_manager.Manager
+}
 
 func TestChartLint_SecretKey(t *testing.T) {
 	const key = "0123456789abcdef0123456789abcdef"
@@ -78,6 +107,28 @@ func TestChartRender_SecretKey_ConcurrentRendersUseTheirOwnKey(t *testing.T) {
 	wg.Wait()
 
 	assert.Equal(t, envKey, os.Getenv("WERF_SECRET_KEY"))
+}
+
+func TestChartRender_SecretKey_IsNotShownByPrintingTheContext(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+
+	recorder := &contextRecorder{Logger: log.NewLogboekLogger()}
+
+	_, err := ChartRender(log.ContextWithLogger(context.Background(), recorder), ChartRenderOptions{
+		Chart:         newEncryptedTestChart(t, "v2", "content", key),
+		OutputNoPrint: true,
+		SecretValuesOptions: common.SecretValuesOptions{
+			SecretKey: key,
+		},
+		TempDirPath: t.TempDir(),
+	})
+	require.NoError(t, err)
+
+	require.True(t, recorder.hasOwnSecret, "no log call received the secrets manager of the render")
+
+	for _, printed := range recorder.printed {
+		require.NotContains(t, printed, key)
+	}
 }
 
 func TestChartRender_SecretKey_LeavesEnvUntouched(t *testing.T) {
