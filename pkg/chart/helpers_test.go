@@ -1,18 +1,24 @@
 package chart
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
@@ -21,10 +27,14 @@ import (
 	"github.com/werf/logboek"
 	"github.com/werf/nelm/v2/pkg/common"
 	v3chart "github.com/werf/nelm/v2/pkg/helm/intern/chart/v3"
+	"github.com/werf/nelm/v2/pkg/helm/intern/resolver"
 	helmchart "github.com/werf/nelm/v2/pkg/helm/pkg/chart"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	chartcommonutil "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common/util"
 	v2chart "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
+	v2loader "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2/loader"
+	v2util "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2/util"
+	repo "github.com/werf/nelm/v2/pkg/helm/pkg/repo/v1"
 	"github.com/werf/nelm/v2/pkg/log"
 	"github.com/werf/nelm/v2/pkg/werfdata"
 )
@@ -95,6 +105,70 @@ type layeredValuesRenderOptions struct {
 	SetJSON                    []string
 	SetString                  []string
 	ValuesFiles                []string
+}
+
+// overlapWriter records whether a write started before the previous one returned.
+type overlapWriter struct {
+	mu         sync.Mutex
+	overlapped atomic.Bool
+	updates    atomic.Int32
+}
+
+func (w *overlapWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("Successfully got an update")) {
+		w.updates.Add(1)
+	}
+
+	if !w.mu.TryLock() {
+		w.overlapped.Store(true)
+
+		return len(p), nil
+	}
+	defer w.mu.Unlock()
+
+	time.Sleep(100 * time.Millisecond)
+
+	return len(p), nil
+}
+
+// newTestChartWithRemoteDependencies returns a chart depending on a chart "dep-<name>" for each of
+// names, which has a ConfigMap "cm-<name>" and is locked to a chart repository of its own.
+func newTestChartWithRemoteDependencies(t *testing.T, names ...string) string {
+	t.Helper()
+
+	var deps []*v2chart.Dependency
+
+	requirements, locked := "", ""
+	for _, name := range names {
+		repoDir := t.TempDir()
+		server := httptest.NewServer(http.FileServer(http.Dir(repoDir)))
+		t.Cleanup(server.Close)
+
+		depDir := writeWerfDataTestChart(t, map[string]string{
+			"Chart.yaml":        "apiVersion: v2\nname: dep-" + name + "\nversion: 0.1.0\n",
+			"templates/cm.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-" + name + "\n",
+		})
+		depChart, err := v2loader.Load(context.Background(), depDir)
+		require.NoError(t, err)
+		_, err = v2util.Save(depChart, repoDir)
+		require.NoError(t, err)
+
+		index, err := repo.IndexDirectory(repoDir, server.URL)
+		require.NoError(t, err)
+		require.NoError(t, index.WriteFile(filepath.Join(repoDir, "index.yaml"), 0o644))
+
+		deps = append(deps, &v2chart.Dependency{Name: "dep-" + name, Version: "0.1.0", Repository: server.URL})
+		requirements += fmt.Sprintf("- name: dep-%s\n  version: 0.1.0\n  repository: %s\n", name, server.URL)
+		locked += fmt.Sprintf("- name: dep-%s\n  repository: %s\n  version: 0.1.0\n", name, server.URL)
+	}
+
+	digest, err := resolver.HashReq(deps, deps)
+	require.NoError(t, err)
+
+	return writeWerfDataTestChart(t, map[string]string{
+		"Chart.yaml": "apiVersion: v2\nname: root\nversion: 1.0.0\ndependencies:\n" + requirements,
+		"Chart.lock": fmt.Sprintf("dependencies:\n%sdigest: %s\ngenerated: \"2024-01-01T00:00:00Z\"\n", locked, digest),
+	})
 }
 
 // werfDataFlagsAsFiles returns the .werf-data files that store the inputs. The default paths of

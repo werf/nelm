@@ -47,6 +47,7 @@ import (
 	"oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/registry/remote"
 
+	"github.com/werf/common-go/pkg/secrets_manager"
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/logboek"
 	"github.com/werf/nelm/v2/pkg/common"
@@ -677,6 +678,33 @@ func (l *fakeRevisionLoader) Revisions(ctx context.Context) ([]release.Metadata,
 	}
 
 	return l.revisions, nil
+}
+
+// contextRecorder prints what the log calls receive, the way a logger could.
+type contextRecorder struct {
+	log.Logger
+
+	hasOwnSecret bool
+	mu           sync.Mutex
+	printed      []string
+}
+
+func (r *contextRecorder) Debug(ctx context.Context, _ string, _ ...interface{}) {
+	r.record(ctx)
+}
+
+func (r *contextRecorder) Info(ctx context.Context, _ string, _ ...interface{}) {
+	r.record(ctx)
+}
+
+func (r *contextRecorder) record(ctx context.Context) {
+	opts := common.HelmOptionsFromContext(ctx)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.printed = append(r.printed, fmt.Sprintf("%+v %#v %#v", ctx, ctx, opts))
+	r.hasOwnSecret = r.hasOwnSecret || opts.ChartLoadOpts.SecretsManager != secrets_manager.Manager
 }
 
 // installTestValuesRelease installs revision 1 of the release with newTestValuesChart, so that the

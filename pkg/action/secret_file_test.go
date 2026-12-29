@@ -23,7 +23,10 @@ func TestSecretFileEditAndDecrypt_SecretKey(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(plainPath, []byte("before\n"), 0o600))
 	require.NoError(t, os.WriteFile(editedPath, []byte("after\n"), 0o600))
-	t.Setenv("EDITOR", "cp "+editedPath)
+
+	// The value of EDITOR is split on spaces, which the path of a temporary directory may have.
+	t.Chdir(dir)
+	t.Setenv("EDITOR", "cp edited")
 
 	require.NoError(t, SecretFileEncrypt(context.Background(), plainPath, SecretFileEncryptOptions{
 		OutputFilePath: encryptedPath,
@@ -58,7 +61,8 @@ func TestSecretValuesFileEditAndDecrypt_SecretKey(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(plainPath, []byte("value: before\n"), 0o600))
 	require.NoError(t, os.WriteFile(editedPath, []byte("value: after\n"), 0o600))
-	t.Setenv("EDITOR", "cp "+editedPath)
+	t.Chdir(dir)
+	t.Setenv("EDITOR", "cp edited.yaml")
 
 	require.NoError(t, SecretValuesFileEncrypt(context.Background(), plainPath, SecretValuesFileEncryptOptions{
 		OutputFilePath: encryptedPath,

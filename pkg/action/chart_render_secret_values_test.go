@@ -11,37 +11,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/werf/common-go/pkg/secrets_manager"
 	"github.com/werf/nelm/v2/pkg/common"
 	"github.com/werf/nelm/v2/pkg/log"
 )
-
-// contextRecorder prints what the log calls receive, the way a logger could.
-type contextRecorder struct {
-	log.Logger
-
-	hasOwnSecret bool
-	mu           sync.Mutex
-	printed      []string
-}
-
-func (r *contextRecorder) Debug(ctx context.Context, _ string, _ ...interface{}) {
-	r.record(ctx)
-}
-
-func (r *contextRecorder) Info(ctx context.Context, _ string, _ ...interface{}) {
-	r.record(ctx)
-}
-
-func (r *contextRecorder) record(ctx context.Context) {
-	opts := common.HelmOptionsFromContext(ctx)
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	r.printed = append(r.printed, fmt.Sprintf("%+v %#v", ctx, opts))
-	r.hasOwnSecret = r.hasOwnSecret || opts.ChartLoadOpts.SecretsManager != secrets_manager.Manager
-}
 
 func TestChartLint_SecretKey(t *testing.T) {
 	const key = "0123456789abcdef0123456789abcdef"
