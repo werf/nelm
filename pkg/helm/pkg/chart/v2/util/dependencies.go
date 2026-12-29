@@ -43,6 +43,8 @@ func ProcessDependencies(c *chart.Chart, v *map[string]interface{}) error {
 		return fmt.Errorf("process dependencies: values map pointer is nil")
 	}
 
+	ctx := context.Background()
+
 	extraVals, err := util.ServiceAndCustomSecretValues(c)
 	if err != nil {
 		return fmt.Errorf("get service and custom secret values: %w", err)
@@ -63,7 +65,7 @@ func ProcessDependencies(c *chart.Chart, v *map[string]interface{}) error {
 		return fmt.Errorf("export service and custom secret values: %w", err)
 	}
 
-	if err := ProcessDependenciesWithMergedValues(c, common.MergeMaps(exportedVals, exportedExtraVals)); err != nil {
+	if err := ProcessDependenciesWithMergedValues(ctx, c, common.MergeMaps(exportedVals, exportedExtraVals)); err != nil {
 		return fmt.Errorf("process dependencies with merged values: %w", err)
 	}
 
@@ -85,7 +87,7 @@ func ProcessDependencies(c *chart.Chart, v *map[string]interface{}) error {
 	*v = common.MergeMaps(importedVals, importedExtraVals)
 
 	for _, msg := range lo.Uniq(slices.Concat(exportSkipped, extraExportSkipped, importSkipped, extraImportSkipped, notFound)) {
-		log.Default.Warn(context.Background(), "%s", msg)
+		log.FromContext(ctx).Warn(ctx, "%s", msg)
 	}
 
 	return nil
@@ -148,16 +150,16 @@ func ExportUserValues(c *chart.Chart, v map[string]interface{}, opts ExportUserV
 // ProcessDependenciesWithMergedValues processes dependencies like ProcessDependencies, except that v
 // must already contain the exported user values (see ExportUserValues), the service values and the
 // custom secret values, and import-values are not applied to v (see ImportUserValues).
-func ProcessDependenciesWithMergedValues(c *chart.Chart, v map[string]interface{}) error {
-	if err := processDependencyEnabledWithExportedChartValues(c, v); err != nil {
+func ProcessDependenciesWithMergedValues(ctx context.Context, c *chart.Chart, v map[string]interface{}) error {
+	if err := processDependencyEnabledWithExportedChartValues(ctx, c, v); err != nil {
 		return fmt.Errorf("process dependency enabled: %w", err)
 	}
 
-	return processDependencyImportExportValues(c, true)
+	return processDependencyImportExportValues(ctx, c, true)
 }
 
 // processDependencyConditions disables charts based on condition path value in values
-func processDependencyConditions(reqs []*chart.Dependency, cvals common.Values, cpath string) {
+func processDependencyConditions(ctx context.Context, reqs []*chart.Dependency, cvals common.Values, cpath string) {
 	if reqs == nil {
 		return
 	}
@@ -173,10 +175,10 @@ func processDependencyConditions(reqs []*chart.Dependency, cvals common.Values, 
 						r.Enabled = bv
 						break
 					}
-					slog.Warn("returned non-bool value", "path", c, "chart", r.Name)
+					slog.New(log.NewSlogHandler(ctx)).Warn("returned non-bool value", "path", c, "chart", r.Name)
 				} else if !errors.As(err, &errNoValue) {
 					// this is a real error
-					slog.Warn("the method PathValue returned error", slog.Any("error", err))
+					slog.New(log.NewSlogHandler(ctx)).Warn("the method PathValue returned error", slog.Any("error", err))
 				}
 			}
 		}
@@ -184,7 +186,7 @@ func processDependencyConditions(reqs []*chart.Dependency, cvals common.Values, 
 }
 
 // processDependencyTags disables charts based on tags in values
-func processDependencyTags(reqs []*chart.Dependency, cvals common.Values) {
+func processDependencyTags(ctx context.Context, reqs []*chart.Dependency, cvals common.Values) {
 	if reqs == nil {
 		return
 	}
@@ -204,7 +206,7 @@ func processDependencyTags(reqs []*chart.Dependency, cvals common.Values) {
 						hasFalse = true
 					}
 				} else {
-					slog.Warn("returned non-bool value", "tag", k, "chart", r.Name)
+					slog.New(log.NewSlogHandler(ctx)).Warn("returned non-bool value", "tag", k, "chart", r.Name)
 				}
 			}
 		}
@@ -263,7 +265,7 @@ func copyMetadata(metadata *chart.Metadata) *chart.Metadata {
 }
 
 // processDependencyEnabled removes disabled charts from dependencies
-func processDependencyEnabled(c *chart.Chart, v map[string]any, path string) error {
+func processDependencyEnabled(ctx context.Context, c *chart.Chart, v map[string]any, path string) error {
 	if c.Metadata.Dependencies == nil {
 		return nil
 	}
@@ -306,8 +308,8 @@ Loop:
 		return fmt.Errorf("coalesce values: %w", err)
 	}
 	// flag dependencies as enabled/disabled
-	processDependencyTags(c.Metadata.Dependencies, cvals)
-	processDependencyConditions(c.Metadata.Dependencies, cvals, path)
+	processDependencyTags(ctx, c.Metadata.Dependencies, cvals)
+	processDependencyConditions(ctx, c.Metadata.Dependencies, cvals, path)
 	// make a map of charts to remove
 	rm := map[string]struct{}{}
 	for _, r := range c.Metadata.Dependencies {
@@ -336,7 +338,7 @@ Loop:
 	// recursively call self to process sub dependencies
 	for _, t := range cd {
 		subpath := path + t.Metadata.Name + "."
-		if err := processDependencyEnabled(t, cvals, subpath); err != nil {
+		if err := processDependencyEnabled(ctx, t, cvals, subpath); err != nil {
 			return fmt.Errorf("process dependency enabled for subchart %q: %w", t.Name(), err)
 		}
 	}
@@ -489,8 +491,8 @@ func processDependencyImportValues(c *chart.Chart, merge bool) error {
 	return processImportValues(c, merge)
 }
 
-func processDependencyImportExportValues(c *chart.Chart, merge bool) error {
-	if err := processDependencyExportValues(c, merge); err != nil {
+func processDependencyImportExportValues(ctx context.Context, c *chart.Chart, merge bool) error {
+	if err := processDependencyExportValues(ctx, c, merge); err != nil {
 		return fmt.Errorf("process dependency export values: %w", err)
 	}
 
@@ -501,7 +503,7 @@ func processDependencyImportExportValues(c *chart.Chart, merge bool) error {
 	return nil
 }
 
-func valueMapFromExport(parentChartName, dependencyName string, pvals common.Values, parent, child string) (map[string]interface{}, bool) {
+func valueMapFromExport(ctx context.Context, parentChartName, dependencyName string, pvals common.Values, parent, child string) (map[string]interface{}, bool) {
 	vm, err := pvals.Table(parent)
 	if err == nil {
 		if child == "" {
@@ -514,7 +516,7 @@ func valueMapFromExport(parentChartName, dependencyName string, pvals common.Val
 	if valueErr != nil {
 		// Not a warning: the parent path may be set only in user-supplied or service values, which
 		// are exported by ExportUserValues.
-		slog.Debug(
+		slog.New(log.NewSlogHandler(ctx)).Debug(
 			"ExportValues parent path not found in chart values",
 			slog.String("chart", parentChartName),
 			slog.String("dependency", dependencyName),
@@ -526,7 +528,7 @@ func valueMapFromExport(parentChartName, dependencyName string, pvals common.Val
 
 	childSlice := parsePath(child)
 	if len(childSlice) == 1 && childSlice[0] == "" {
-		slog.Warn(
+		slog.New(log.NewSlogHandler(ctx)).Warn(
 			"ExportValues cannot map primitive to root",
 			slog.String("chart", parentChartName),
 			slog.String("dependency", dependencyName),

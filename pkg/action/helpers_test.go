@@ -47,6 +47,7 @@ import (
 	"oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/registry/remote"
 
+	"github.com/werf/common-go/pkg/secrets_manager"
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/logboek"
 	"github.com/werf/nelm/v2/pkg/common"
@@ -520,6 +521,67 @@ users:
 	return api
 }
 
+// capturingLogger records the messages of every level and the titles of the blocks.
+type capturingLogger struct {
+	log.Logger
+
+	lines []string
+	mu    sync.Mutex
+}
+
+func newCapturingLogger() *capturingLogger {
+	return &capturingLogger{Logger: log.NewLogboekLogger()}
+}
+
+func (l *capturingLogger) Debug(_ context.Context, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) Error(_ context.Context, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) Info(_ context.Context, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) InfoBlock(_ context.Context, opts log.BlockOptions, fn func()) {
+	l.record("%s", opts.BlockTitle)
+	fn()
+}
+
+func (l *capturingLogger) InfoBlockErr(_ context.Context, opts log.BlockOptions, fn func() error) error {
+	l.record("%s", opts.BlockTitle)
+
+	return fn()
+}
+
+func (l *capturingLogger) Trace(_ context.Context, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) TraceStruct(_ context.Context, _ interface{}, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) Warn(_ context.Context, format string, a ...interface{}) {
+	l.record(format, a...)
+}
+
+func (l *capturingLogger) output() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return strings.Join(l.lines, "\n")
+}
+
+func (l *capturingLogger) record(format string, a ...interface{}) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.lines = append(l.lines, fmt.Sprintf(format, a...))
+}
+
 type recordingLogger struct {
 	log.Logger
 
@@ -616,6 +678,33 @@ func (l *fakeRevisionLoader) Revisions(ctx context.Context) ([]release.Metadata,
 	}
 
 	return l.revisions, nil
+}
+
+// contextRecorder prints what the log calls receive, the way a logger could.
+type contextRecorder struct {
+	log.Logger
+
+	hasOwnSecret bool
+	mu           sync.Mutex
+	printed      []string
+}
+
+func (r *contextRecorder) Debug(ctx context.Context, _ string, _ ...interface{}) {
+	r.record(ctx)
+}
+
+func (r *contextRecorder) Info(ctx context.Context, _ string, _ ...interface{}) {
+	r.record(ctx)
+}
+
+func (r *contextRecorder) record(ctx context.Context) {
+	opts := common.HelmOptionsFromContext(ctx)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.printed = append(r.printed, fmt.Sprintf("%+v %#v %#v", ctx, ctx, opts))
+	r.hasOwnSecret = r.hasOwnSecret || opts.ChartLoadOpts.SecretsManager != secrets_manager.Manager
 }
 
 // installTestValuesRelease installs revision 1 of the release with newTestValuesChart, so that the
@@ -1465,6 +1554,39 @@ func newChartRenderInstallRenderOptions(t *testing.T, api *progressPhasesAPI, ch
 		Remote:                true,
 		TempDirPath:           t.TempDir(),
 	}
+}
+
+// newEncryptedTestChart creates a chart whose secret values and secret file, both holding content,
+// are encrypted with key.
+func newEncryptedTestChart(t *testing.T, apiVersion, content, key string) string {
+	t.Helper()
+
+	chartDir := t.TempDir()
+	plainDir := t.TempDir()
+
+	for path, data := range map[string]string{
+		filepath.Join(chartDir, "Chart.yaml"):           "apiVersion: " + apiVersion + "\nname: encrypted\nversion: 0.1.0\n",
+		filepath.Join(chartDir, "templates", "cm.yaml"): "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\ndata:\n  value: {{ .Values.value }}\n  file: {{ werf_secret_file \"file\" }}\n",
+		filepath.Join(plainDir, "secret-values.yaml"):   "value: " + content + "\n",
+		filepath.Join(plainDir, "file"):                 content,
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(data), 0o644))
+	}
+
+	require.NoError(t, os.MkdirAll(filepath.Join(chartDir, "secret"), 0o755))
+	require.NoError(t, SecretValuesFileEncrypt(context.Background(), filepath.Join(plainDir, "secret-values.yaml"), SecretValuesFileEncryptOptions{
+		OutputFilePath: filepath.Join(chartDir, "secret-values.yaml"),
+		SecretKey:      key,
+		TempDirPath:    t.TempDir(),
+	}))
+	require.NoError(t, SecretFileEncrypt(context.Background(), filepath.Join(plainDir, "file"), SecretFileEncryptOptions{
+		OutputFilePath: filepath.Join(chartDir, "secret", "file"),
+		SecretKey:      key,
+		TempDirPath:    t.TempDir(),
+	}))
+
+	return chartDir
 }
 
 func newLogCapturingContext(t *testing.T) (context.Context, *bytes.Buffer) {

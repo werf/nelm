@@ -1,6 +1,7 @@
 package util
 
 import (
+	"context"
 	"testing"
 
 	"github.com/samber/lo"
@@ -379,7 +380,7 @@ func TestProcessDependenciesWithMergedValues_TypeMismatchNamesSubchartPath(t *te
 	}}
 	c.AddDependency(mid)
 
-	err := ProcessDependenciesWithMergedValues(c, map[string]any{"mid": map[string]any{"leaf": "some-string"}})
+	err := ProcessDependenciesWithMergedValues(context.Background(), c, map[string]any{"mid": map[string]any{"leaf": "some-string"}})
 
 	assert.EqualError(t, err, "process dependency enabled: coalesce values: type mismatch on parent.mid.leaf: expected a table, got string (some-string)")
 }

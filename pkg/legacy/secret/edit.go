@@ -99,7 +99,7 @@ func SecretEdit(ctx context.Context, m *secrets_manager.SecretsManager, workingD
 		err := editIteration()
 		if err != nil {
 			if strings.HasPrefix(err.Error(), "encryption failed") {
-				log.Default.Warn(ctx, "Error: %s\n", err)
+				log.FromContext(ctx).Warn(ctx, "Error: %s\n", err)
 				ok, err := askForConfirmation()
 				if err != nil {
 					return err

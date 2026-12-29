@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/werf/common-go/pkg/secrets_manager"
 	"github.com/werf/kubedog/pkg/dyntracker/logstore"
 	"github.com/werf/kubedog/pkg/dyntracker/statestore"
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
@@ -282,14 +283,12 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		return nil, fmt.Errorf("build release install options: %w", err)
 	}
 
-	defer setEnvUntilRestore("WERF_SECRET_KEY", opts.SecretKey)()
-
 	var planArtifact *PlanArtifact
 
 	if opts.PlanArtifactPath != "" {
-		log.Default.Info(ctx, "Using %s plan artifact", opts.PlanArtifactPath)
+		log.FromContext(ctx).Info(ctx, "Using %s plan artifact", opts.PlanArtifactPath)
 
-		log.Default.Debug(ctx, "Read plan artifact")
+		log.FromContext(ctx).Debug(ctx, "Read plan artifact")
 
 		planArtifact, err = ReadPlanArtifact(ctx, opts.PlanArtifactPath, opts.SecretKey, opts.SecretWorkDir)
 		if err != nil {
@@ -302,7 +301,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 	usePlan := planArtifact != nil
 
 	if usePlan {
-		log.Default.Debug(ctx, "Validate plan artifact")
+		log.FromContext(ctx).Debug(ctx, "Validate plan artifact")
 
 		if err := ValidatePlanArtifact(planArtifact, opts.PlanArtifactLifetime); err != nil {
 			return nil, fmt.Errorf("validate plan artifact: %w", err)
@@ -383,7 +382,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		}
 	}
 
-	log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render("Start release")+" %q (namespace: %q)", releaseName, releaseNamespace)
+	log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render("Start release")+" %q (namespace: %q)", releaseName, releaseNamespace)
 
 	if lockEnabled {
 		if lock, err := lockManager.LockRelease(ctx, releaseName); err != nil {
@@ -395,7 +394,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		}
 	}
 
-	log.Default.Debug(ctx, "Build release history")
+	log.FromContext(ctx).Debug(ctx, "Build release history")
 
 	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{})
 	if err != nil {
@@ -460,7 +459,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		)
 
 		if opts.LegacyChartRenderResult != nil {
-			log.Default.Debug(ctx, "Use chart render result")
+			log.FromContext(ctx).Debug(ctx, "Use chart render result")
 
 			installable := opts.LegacyChartRenderResult.installable
 
@@ -512,13 +511,14 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 					DefaultSecretValuesDisable: opts.DefaultSecretValuesDisable,
 					DefaultValuesDisable:       opts.DefaultValuesDisable,
 					ExtraValues:                opts.LegacyExtraValues,
+					SecretsManager:             secrets_manager.NewSecretsManagerWithSecretKey(opts.SecretKey),
 					SecretKeyIgnore:            opts.SecretKeyIgnore,
 					SecretValuesFiles:          opts.SecretValuesFiles,
 					SecretWorkDir:              opts.SecretWorkDir,
 				},
 			}
 
-			log.Default.Debug(ctx, "Render chart")
+			log.FromContext(ctx).Debug(ctx, "Render chart")
 
 			if phaseReporter != nil {
 				phaseReporter.ReportPhase(ctx, progrep.PhaseKindRendering, plan.ReportPhaseOptions{
@@ -553,7 +553,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 				return nil, fmt.Errorf("merge chart %s options: %w", werfdata.DirName, err)
 			}
 
-			log.Default.Debug(ctx, "Resolve patches")
+			log.FromContext(ctx).Debug(ctx, "Resolve patches")
 
 			patches, err := spec.ResolvePatches(ctx, renderChartResult.Chart, renderChartResult.Values, spec.ResolvePatchesOptions{
 				DefaultPatchesDisable: opts.DefaultPatchesDisable,
@@ -564,7 +564,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 				return nil, fmt.Errorf("resolve patches: %w", err)
 			}
 
-			log.Default.Debug(ctx, "Build releasable resource specs")
+			log.FromContext(ctx).Debug(ctx, "Build releasable resource specs")
 
 			releasableResSpecs, err = spec.BuildReleasableResourceSpecs(ctx, releaseNamespace, renderChartResult.ResourceSpecs, spec.BuildReleasableResourceSpecsOptions{
 				Chart:            renderChartResult.Chart,
@@ -603,7 +603,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 			return nil, fmt.Errorf("construct new release: %w", err)
 		}
 
-		log.Default.Debug(ctx, "Convert previous release to resource specs")
+		log.FromContext(ctx).Debug(ctx, "Convert previous release to resource specs")
 
 		var prevRelResSpecs []*spec.ResourceSpec
 		if prevRelease != nil {
@@ -613,21 +613,21 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 			}
 		}
 
-		log.Default.Debug(ctx, "Build last deployed only resource specs")
+		log.FromContext(ctx).Debug(ctx, "Build last deployed only resource specs")
 
 		lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, prevRelease, prevRelResSpecs, prevDeployedRelease)
 		if err != nil {
 			return nil, fmt.Errorf("build last deployed only resource specs: %w", err)
 		}
 
-		log.Default.Debug(ctx, "Convert new release to resource specs")
+		log.FromContext(ctx).Debug(ctx, "Convert new release to resource specs")
 
 		newRelResSpecs, err := newRelease.ResourceSpecs(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("convert new release to resource specs: %w", err)
 		}
 
-		log.Default.Debug(ctx, "Build resources")
+		log.FromContext(ctx).Debug(ctx, "Build resources")
 
 		resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, resource.BuildResourcesOptions{
 			DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
@@ -640,13 +640,13 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 			return nil, fmt.Errorf("build resources: %w", err)
 		}
 
-		log.Default.Debug(ctx, "Locally validate resources")
+		log.FromContext(ctx).Debug(ctx, "Locally validate resources")
 
 		if err := resource.ValidateLocal(ctx, resources, opts.ResourceValidationOptions); err != nil {
 			return nil, fmt.Errorf("locally validate resources: %w", err)
 		}
 
-		log.Default.Debug(ctx, "Build resource infos")
+		log.FromContext(ctx).Debug(ctx, "Build resource infos")
 
 		lastDeployedOrLastRelease := lo.Ternary(prevDeployedRelease != nil, prevDeployedRelease, prevRelease)
 
@@ -682,13 +682,13 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 			phaseReporter.ReportPhase(ctx, progrep.PhaseKindPlanning, plan.ReportPhaseOptions{})
 		}
 
-		log.Default.Debug(ctx, "Remotely validate resources")
+		log.FromContext(ctx).Debug(ctx, "Remotely validate resources")
 
 		if err := plan.ValidateRemote(resInfos, opts.ForceAdoption); err != nil {
 			return nil, fmt.Errorf("remotely validate resources: %w", err)
 		}
 
-		log.Default.Debug(ctx, "Build release infos")
+		log.FromContext(ctx).Debug(ctx, "Build release infos")
 
 		prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.Release{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
 		if err != nil {
@@ -700,7 +700,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 			return nil, fmt.Errorf("build release infos: %w", err)
 		}
 
-		log.Default.Debug(ctx, "Build install plan")
+		log.FromContext(ctx).Debug(ctx, "Build install plan")
 
 		resInfos.Releases = relInfos
 
@@ -764,7 +764,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 			reporter.ReportCheckpoint(ctx)
 		}
 
-		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped release %q (namespace: %q): cluster resources already as desired", releaseName, releaseNamespace)))
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped release %q (namespace: %q): cluster resources already as desired", releaseName, releaseNamespace)))
 
 		return newReleaseInstallResult(releaseName, releaseNamespace, prevRelease.Version(), helmreleasestatus.Status("skipped"), instResInfos), nil
 	}
@@ -793,7 +793,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 	watchErrCh := make(chan error, 1)
 	informerFactory := newInformerFactory(trackingCtx, watchErrCh, clientFactory.Dynamic())
 
-	log.Default.Debug(ctx, "Start tracking")
+	log.FromContext(ctx).Debug(ctx, "Start tracking")
 
 	go func() {
 		for {
@@ -821,7 +821,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 	criticalErrs := &util.MultiError{}
 	nonCriticalErrs := &util.MultiError{}
 
-	log.Default.Debug(ctx, "Execute release install plan")
+	log.FromContext(ctx).Debug(ctx, "Execute release install plan")
 
 	executePlanErr := plan.ExecutePlan(ctx, releaseNamespace, installPlan, taskStore, logStore, informerFactory, history, clientFactory, plan.ExecutePlanOptions{
 		LegacyProgressReporter:   reporter,
@@ -956,7 +956,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		return installResult, fmt.Errorf("succeeded release %q (namespace: %q), but non-critical errors encountered: %w", releaseName, releaseNamespace, nonCriticalErrs)
 	}
 
-	log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Succeeded release %q (namespace: %q)", releaseName, releaseNamespace)))
+	log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Succeeded release %q (namespace: %q)", releaseName, releaseNamespace)))
 
 	return installResult, nil
 }
@@ -1078,7 +1078,7 @@ func createReleaseNamespace(ctx context.Context, clientFactory kube.ClientFactor
 		return fmt.Errorf("dry-run apply release namespace: %w", nsApplyErr)
 	}
 
-	log.Default.Debug(ctx, "Ensure release namespace %q", releaseNamespace)
+	log.FromContext(ctx).Debug(ctx, "Ensure release namespace %q", releaseNamespace)
 
 	if _, err := clientFactory.KubeClient().Create(ctx, nsResSpec, kube.KubeClientCreateOptions{}); err != nil {
 		return fmt.Errorf("create release namespace: %w", err)
@@ -1117,14 +1117,14 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 	critErrs = &util.MultiError{}
 	nonCritErrs = &util.MultiError{}
 
-	log.Default.Debug(ctx, "Convert prev deployed release to resource specs")
+	log.FromContext(ctx).Debug(ctx, "Convert prev deployed release to resource specs")
 
 	resSpecs, err := lastDeployedRelease.ResourceSpecs(ctx)
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("convert previous deployed release to resource specs: %w", err))
 	}
 
-	log.Default.Debug(ctx, "Build releasable resource specs")
+	log.FromContext(ctx).Debug(ctx, "Build releasable resource specs")
 
 	releasableResSpecs, err := spec.BuildReleasableResourceSpecs(ctx, releaseNamespace, resSpecs, spec.BuildReleasableResourceSpecsOptions{
 		ExtraAnnotations: opts.ExtraAnnotations,
@@ -1162,21 +1162,21 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("construct new release: %w", err))
 	}
 
-	log.Default.Debug(ctx, "Convert failed release to resource specs")
+	log.FromContext(ctx).Debug(ctx, "Convert failed release to resource specs")
 
 	failedRelResSpecs, err := failedRelease.ResourceSpecs(ctx)
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("convert previous release to resource specs: %w", err))
 	}
 
-	log.Default.Debug(ctx, "Convert new release to resource specs")
+	log.FromContext(ctx).Debug(ctx, "Convert new release to resource specs")
 
 	newRelResSpecs, err := newRelease.ResourceSpecs(ctx)
 	if err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("convert new release to resource specs: %w", err))
 	}
 
-	log.Default.Debug(ctx, "Build resources")
+	log.FromContext(ctx).Debug(ctx, "Build resources")
 
 	resources, err := resource.BuildResources(ctx, common.DeployTypeRollback, newRelease, failedRelResSpecs, newRelResSpecs, resource.BuildResourcesOptions{
 		DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
@@ -1188,13 +1188,13 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("build resources: %w", err))
 	}
 
-	log.Default.Debug(ctx, "Locally validate resources")
+	log.FromContext(ctx).Debug(ctx, "Locally validate resources")
 
 	if err := resource.ValidateLocal(ctx, resources, opts.ResourceValidationOptions); err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("locally validate resources: %w", err))
 	}
 
-	log.Default.Debug(ctx, "Build resource infos")
+	log.FromContext(ctx).Debug(ctx, "Build resource infos")
 
 	lastDeployedOrLastRelResSpecs, err := lastDeployedRelease.ResourceSpecs(ctx)
 	if err != nil {
@@ -1220,13 +1220,13 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("build resource infos: %w", err))
 	}
 
-	log.Default.Debug(ctx, "Remotely validate resources")
+	log.FromContext(ctx).Debug(ctx, "Remotely validate resources")
 
 	if err := plan.ValidateRemote(resInfos, opts.ForceAdoption); err != nil {
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("remotely validate resources: %w", err))
 	}
 
-	log.Default.Debug(ctx, "Build release infos")
+	log.FromContext(ctx).Debug(ctx, "Build release infos")
 
 	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.Release{lastDeployedRelease}, previousReleaseOptions{skipPruned: true})
 	if err != nil {
@@ -1238,7 +1238,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 		return nil, nonCritErrs, critErrs.Add(fmt.Errorf("build release infos: %w", err))
 	}
 
-	log.Default.Debug(ctx, "Build rollback plan")
+	log.FromContext(ctx).Debug(ctx, "Build rollback plan")
 
 	resInfos.Releases = relInfos
 
@@ -1267,12 +1267,12 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 	planIsUseless := !plan.PlanTriggersRelease(rollbackPlan)
 
 	if releaseIsUpToDate && planIsUseless {
-		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render("Skipped rollback release")+" %q (namespace: %q): cluster resources already as desired", releaseName, releaseNamespace)
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render("Skipped rollback release")+" %q (namespace: %q): cluster resources already as desired", releaseName, releaseNamespace)
 
 		return &runRollbackPlanResult{}, nonCritErrs, critErrs
 	}
 
-	log.Default.Debug(ctx, "Execute rollback plan")
+	log.FromContext(ctx).Debug(ctx, "Execute rollback plan")
 
 	executePlanErr := plan.ExecutePlan(ctx, releaseNamespace, rollbackPlan, taskStore, logStore, informerFactory, history, clientFactory, plan.ExecutePlanOptions{
 		TrackingOptions:          opts.TrackingOptions,

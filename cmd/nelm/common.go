@@ -38,7 +38,7 @@ func cancelOnFirstSignal(ctx context.Context) context.Context {
 		sig := <-signalCh
 		ctxCancelFn(fmt.Errorf("context canceled: received signal %q", sig.String()))
 
-		go log.Default.Warn(ctx, "Received signal %q, canceling. Send it again to exit immediately", sig.String())
+		go log.FromContext(ctx).Warn(ctx, "Received signal %q, canceling. Send it again to exit immediately", sig.String())
 
 		sig = <-signalCh
 		os.Exit(128 + int(sig.(syscall.Signal)))

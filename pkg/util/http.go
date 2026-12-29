@@ -21,7 +21,7 @@ func NewRestyClient(ctx context.Context) *resty.Client {
 			},
 		)
 
-	switch log.Default.Level(ctx) {
+	switch log.FromContext(ctx).Level(ctx) {
 	case log.TraceLevel, log.DebugLevel:
 		client.SetDebug(true)
 	default:

@@ -470,9 +470,13 @@ func newPinTestRegistry(t *testing.T) (*repotest.OCIServer, *registry.Client) {
 
 	go srv.ListenAndServe()
 
+	// A login with an empty credentials file saves the password in the credentials store of the system.
+	credentialsFile := filepath.Join(srv.Dir, "config.json")
+	require.NoError(t, os.WriteFile(credentialsFile, []byte(`{"auths":{"placeholder.invalid":{}}}`), 0o600))
+
 	registryClient, err := registry.NewClient(
 		registry.ClientOptWriter(io.Discard),
-		registry.ClientOptCredentialsFile(filepath.Join(srv.Dir, "config.json")),
+		registry.ClientOptCredentialsFile(credentialsFile),
 	)
 	require.NoError(t, err)
 

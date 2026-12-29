@@ -62,17 +62,17 @@ func NewRestyLogger(ctx context.Context) *RestyLogger {
 }
 
 func (l RestyLogger) Debugf(format string, v ...interface{}) {
-	Default.Trace(l.context, format, v...)
+	FromContext(l.context).Trace(l.context, format, v...)
 }
 
 func (l RestyLogger) Errorf(format string, v ...interface{}) {
-	Default.Debug(l.context, format, v...)
+	FromContext(l.context).Debug(l.context, format, v...)
 }
 
 func (l RestyLogger) Infof(format string, v ...interface{}) {
-	Default.Debug(l.context, format, v...)
+	FromContext(l.context).Debug(l.context, format, v...)
 }
 
 func (l RestyLogger) Warnf(format string, v ...interface{}) {
-	Default.Debug(l.context, format, v...)
+	FromContext(l.context).Debug(l.context, format, v...)
 }

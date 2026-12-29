@@ -19,7 +19,7 @@ func listedHeadRevision(ctx context.Context, head *storedObject) (Metadata, bool
 			return Metadata{}, false, fmt.Errorf("read multipart revision from %q: %w", head.Key, err)
 		}
 
-		log.Default.Error(ctx, "Skipped storage object: %s", err)
+		log.FromContext(ctx).Error(ctx, "Skipped storage object: %s", err)
 
 		return Metadata{}, false, nil
 	}

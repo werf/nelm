@@ -32,7 +32,6 @@ import (
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
-	"github.com/werf/common-go/pkg/secrets_manager"
 	nelmcommon "github.com/werf/nelm/v2/pkg/common"
 	chart "github.com/werf/nelm/v2/pkg/helm/intern/chart/v3"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
@@ -163,7 +162,7 @@ func LoadFiles(ctx context.Context, files []*archive.BufferedFile) (*chart.Chart
 				if err := c.SecretsRuntimeData.DecodeAndLoadSecrets(
 					ctx,
 					convertBufferedFiles(files),
-					secrets_manager.Manager,
+					helmOpts.ChartLoadOpts.SecretsManager,
 					chartcommon.DecodeAndLoadSecretsOptions{
 						CustomSecretValueFiles:     helmOpts.ChartLoadOpts.SecretValuesFiles,
 						LoadFromLocalFilesystem:    true,
@@ -186,7 +185,7 @@ func LoadFiles(ctx context.Context, files []*archive.BufferedFile) (*chart.Chart
 				if err := c.SecretsRuntimeData.DecodeAndLoadSecrets(
 					ctx,
 					convertBufferedFiles(files),
-					secrets_manager.Manager,
+					helmOpts.ChartLoadOpts.SecretsManager,
 					chartcommon.DecodeAndLoadSecretsOptions{
 						CustomSecretValueFiles:     helmOpts.ChartLoadOpts.SecretValuesFiles,
 						LoadFromLocalFilesystem:    nelmcommon.ChartFileReader == nil,
@@ -219,7 +218,7 @@ func LoadFiles(ctx context.Context, files []*archive.BufferedFile) (*chart.Chart
 				if err := c.SecretsRuntimeData.DecodeAndLoadSecrets(
 					ctx,
 					convertBufferedFiles(files),
-					secrets_manager.Manager,
+					helmOpts.ChartLoadOpts.SecretsManager,
 					chartcommon.DecodeAndLoadSecretsOptions{
 						LoadFromLocalFilesystem:    nelmcommon.ChartFileReader == nil,
 						NoDecryptSecrets:           helmOpts.ChartLoadOpts.SecretKeyIgnore,
@@ -235,7 +234,7 @@ func LoadFiles(ctx context.Context, files []*archive.BufferedFile) (*chart.Chart
 				if err := c.SecretsRuntimeData.DecodeAndLoadSecrets(
 					ctx,
 					convertBufferedFiles(files),
-					secrets_manager.Manager,
+					helmOpts.ChartLoadOpts.SecretsManager,
 					chartcommon.DecodeAndLoadSecretsOptions{
 						LoadFromLocalFilesystem:    true,
 						NoDecryptSecrets:           helmOpts.ChartLoadOpts.SecretKeyIgnore,

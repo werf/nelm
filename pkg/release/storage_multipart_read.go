@@ -160,7 +160,7 @@ func (b *kubeStorageBackend) loadMultipartGroup(ctx context.Context, obj *stored
 		return fmt.Errorf("%w: decode group: %w", ErrReleaseUndecodable, err)
 	}
 
-	log.Default.Debug(ctx, "Read group %q of multipart revision %d of release %q: %s (parts: %d)", name, state.Revision, state.Name, humanize.IBytes(uint64(len(body))), state.Groups[name].PartCount)
+	log.FromContext(ctx).Debug(ctx, "Read group %q of multipart revision %d of release %q: %s (parts: %d)", name, state.Revision, state.Name, humanize.IBytes(uint64(len(body))), state.Groups[name].PartCount)
 
 	return nil
 }
@@ -241,7 +241,7 @@ func (b *kubeStorageBackend) readMultipartGroup(ctx context.Context, obj *stored
 
 		body.Write(chunk)
 
-		log.Default.Trace(ctx, "Read part %q: %s", key, humanize.IBytes(uint64(len(chunk))))
+		log.FromContext(ctx).Trace(ctx, "Read part %q: %s", key, humanize.IBytes(uint64(len(chunk))))
 	}
 
 	if body.Len() != descriptor.CompressedSize {

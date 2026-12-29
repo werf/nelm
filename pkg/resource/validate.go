@@ -59,7 +59,7 @@ func validateResourceSchemas(ctx context.Context, releaseNamespace string, resou
 		if ok, err := shouldSkipValidation(ctx, opts.ValidationSkip, releaseNamespace, res.ResourceMeta); err != nil {
 			return fmt.Errorf("skip validation: %w", err)
 		} else if ok {
-			log.Default.Debug(ctx, "Skip local validation for resource (due to ValidationSkip): %s", res.IDHuman())
+			log.FromContext(ctx).Debug(ctx, "Skip local validation for resource (due to ValidationSkip): %s", res.IDHuman())
 
 			continue
 		}

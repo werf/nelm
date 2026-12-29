@@ -102,7 +102,7 @@ func (b *kubeStorageBackend) deleteOrdinaryRevision(ctx context.Context, head *s
 	}
 
 	if len(leftovers) > 0 {
-		log.Default.Debug(ctx, "Removed %d leftover parts of revision %d of release %q", len(leftovers), version, name)
+		log.FromContext(ctx).Debug(ctx, "Removed %d leftover parts of revision %d of release %q", len(leftovers), version, name)
 	}
 
 	return nil
@@ -192,9 +192,9 @@ func (b *kubeStorageBackend) deleteRevisionHead(ctx context.Context, head *store
 	}
 
 	if len(groups) == 0 {
-		log.Default.Debug(ctx, "Removed %d leftover parts of revision %d of release %q", len(own), version, name)
+		log.FromContext(ctx).Debug(ctx, "Removed %d leftover parts of revision %d of release %q", len(own), version, name)
 	} else {
-		log.Default.Debug(ctx, "Deleted multipart revision %d of release %q with %d parts", version, name, len(own))
+		log.FromContext(ctx).Debug(ctx, "Deleted multipart revision %d of release %q with %d parts", version, name, len(own))
 	}
 
 	return nil
@@ -272,7 +272,7 @@ func (b *kubeStorageBackend) updateMultipartRevisionState(ctx context.Context, h
 		return fmt.Errorf("record updated multipart revision: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Set status %q on multipart revision %d of release %q", status, stored.Revision, stored.Name)
+	log.FromContext(ctx).Debug(ctx, "Set status %q on multipart revision %d of release %q", status, stored.Revision, stored.Name)
 
 	return nil
 }

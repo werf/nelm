@@ -142,7 +142,7 @@ func ensureKubernetesBundle(ctx context.Context, client *http.Client, opts optio
 
 	if !opts.force && isBundleUpToDate(archivePath, existing, opts.kubernetesRepo, opts.kubernetesRef) &&
 		kubeVersionsMatch(existing.KubeVersions, opts.kubeVersion, minors) {
-		log.Default.Info(ctx, "Embedded schemas for Kubernetes %s are up to date (%d schemas)",
+		log.FromContext(ctx).Info(ctx, "Embedded schemas for Kubernetes %s are up to date (%d schemas)",
 			strings.Join(existing.KubeVersions, ", "), existing.FilesCount)
 
 		return existing, nil
@@ -210,7 +210,7 @@ func bumpKubeVersion(ctx context.Context, client *http.Client, opts options) err
 	}
 
 	if pinned == latest {
-		log.Default.Info(ctx, "Pinned Kubernetes %s is already the newest upstream has", pinned)
+		log.FromContext(ctx).Info(ctx, "Pinned Kubernetes %s is already the newest upstream has", pinned)
 
 		return nil
 	}
@@ -219,7 +219,7 @@ func bumpKubeVersion(ctx context.Context, client *http.Client, opts options) err
 		return fmt.Errorf("write %s: %w", taskfilePath, err)
 	}
 
-	log.Default.Info(ctx, "Bumped pinned Kubernetes version in %s from %s to %s, now run: task generate:validation-schemas:force",
+	log.FromContext(ctx).Info(ctx, "Bumped pinned Kubernetes version in %s from %s to %s, now run: task generate:validation-schemas:force",
 		taskfilePath, pinned, latest)
 
 	return nil
@@ -339,7 +339,7 @@ func verifyBundles(ctx context.Context, opts options) error {
 		return err
 	}
 
-	log.Default.Info(ctx, "Embedded schemas are consistent: %d Kubernetes schemas of %s, and %d CRD schemas",
+	log.FromContext(ctx).Info(ctx, "Embedded schemas are consistent: %d Kubernetes schemas of %s, and %d CRD schemas",
 		index.Kubernetes.FilesCount, strings.Join(index.Kubernetes.KubeVersions, ", "), index.CRDs.FilesCount)
 
 	return nil
@@ -416,7 +416,7 @@ func ensureCRDsBundle(ctx context.Context, client *http.Client, opts options, ex
 	}
 
 	if !opts.force && isBundleUpToDate(archivePath, existing, opts.crdsRepo, opts.crdsRef) {
-		log.Default.Info(ctx, "Embedded CRD schemas are up to date (%d schemas)", existing.FilesCount)
+		log.FromContext(ctx).Info(ctx, "Embedded CRD schemas are up to date (%d schemas)", existing.FilesCount)
 
 		return existing, nil
 	}
@@ -426,7 +426,7 @@ func ensureCRDsBundle(ctx context.Context, client *http.Client, opts options, ex
 		return nil, fmt.Errorf("resolve %s of %s: %w", opts.crdsRef, opts.crdsRepo, err)
 	}
 
-	log.Default.Info(ctx, "Downloading CRD schemas from %s@%s", opts.crdsRepo, commit[:7])
+	log.FromContext(ctx).Info(ctx, "Downloading CRD schemas from %s@%s", opts.crdsRepo, commit[:7])
 
 	// The catalog is thousands of files, so it is fetched as one repository tarball rather than
 	// file by file.
@@ -505,7 +505,7 @@ func removeLegacyKubernetesBundles(ctx context.Context, outputDir string) error 
 	}
 
 	for _, path := range paths {
-		log.Default.Info(ctx, "Removing no longer embedded %s", path)
+		log.FromContext(ctx).Info(ctx, "Removing no longer embedded %s", path)
 
 		if err := os.Remove(path); err != nil {
 			return fmt.Errorf("remove %s: %w", path, err)
@@ -544,7 +544,7 @@ func checkBundlesSize(ctx context.Context, opts options) error {
 			humanize.IBytes(total), humanize.IBytes(limit))
 	}
 
-	log.Default.Info(ctx, "Embedded archives take %s of the %s limit", humanize.IBytes(total), humanize.IBytes(limit))
+	log.FromContext(ctx).Info(ctx, "Embedded archives take %s of the %s limit", humanize.IBytes(total), humanize.IBytes(limit))
 
 	return nil
 }
@@ -597,7 +597,7 @@ func packBundle(ctx context.Context, archivePath string, files []schemaFile, bun
 	bundle.SHA256 = hex.EncodeToString(digest[:])
 	bundle.UncompressedSize = uncompressedSize
 
-	log.Default.Info(ctx, "Packed %d schemas into %s (%.0f KiB compressed, %.1f MiB unpacked)",
+	log.FromContext(ctx).Info(ctx, "Packed %d schemas into %s (%.0f KiB compressed, %.1f MiB unpacked)",
 		bundle.FilesCount, archivePath, float64(len(archive))/1024, float64(uncompressedSize)/1024/1024)
 
 	return &bundle, nil
@@ -699,7 +699,7 @@ func main() {
 	ctx := context.Background()
 
 	if err := run(ctx); err != nil {
-		log.Default.Error(ctx, "Error: %s", err)
+		log.FromContext(ctx).Error(ctx, "Error: %s", err)
 		os.Exit(1)
 	}
 }

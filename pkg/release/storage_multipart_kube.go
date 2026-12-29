@@ -232,7 +232,7 @@ func (b *kubeStorageBackend) publishMultipart(ctx context.Context, write *multip
 		return fmt.Sprintf("%s: %d", name, observed.Groups[name].PartCount)
 	})
 
-	log.Default.Info(ctx, "Stored revision %d of release %q in multipart format: %s in %d parts (%s)", state.Revision, state.Name, humanize.IBytes(size), len(write.parts), strings.Join(groupParts, ", "))
+	log.FromContext(ctx).Info(ctx, "Stored revision %d of release %q in multipart format: %s in %d parts (%s)", state.Revision, state.Name, humanize.IBytes(size), len(write.parts), strings.Join(groupParts, ", "))
 
 	return &next, nil
 }

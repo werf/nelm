@@ -538,7 +538,7 @@ func ChartCopy(ctx context.Context, from, to string, opts ChartCopyOptions) erro
 		return fmt.Errorf("copy chart to %q: %w", toAddr.Repo, err)
 	}
 
-	log.Default.Info(ctx, "Copied chart %s to %s", from, to)
+	log.FromContext(ctx).Info(ctx, "Copied chart %s to %s", from, to)
 
 	return nil
 }
@@ -629,7 +629,7 @@ func copyChartToRepo(ctx context.Context, registryClient *registry.Client, sourc
 	} else if extraTag != "" {
 		// The tag of a chart in an archive comes from the archive, unchecked.
 		if err := (orasregistry.Reference{Reference: extraTag}).ValidateReferenceAsTag(); err != nil {
-			log.Default.Warn(ctx, "Not pushing the chart under the source tag %q, which is not a valid tag: %s", extraTag, err)
+			log.FromContext(ctx).Warn(ctx, "Not pushing the chart under the source tag %q, which is not a valid tag: %s", extraTag, err)
 			extraTag = ""
 		}
 	}
@@ -681,7 +681,7 @@ func copyChartToRepo(ctx context.Context, registryClient *registry.Client, sourc
 		newImageRef += "@" + image.Desc.Digest.String()
 		imageMapping[image.Ref] = newImageRef
 
-		log.Default.Info(ctx, "Copied image %s to %s", image.Ref, newImageRef)
+		log.FromContext(ctx).Info(ctx, "Copied image %s to %s", image.Ref, newImageRef)
 	}
 
 	edit := chartyaml.EditOptions{}
@@ -868,7 +868,7 @@ func writeChartCopyArchive(ctx context.Context, source *chartCopySource, loadedC
 		}
 		entries = append(entries, desc)
 
-		log.Default.Info(ctx, "Saved image %s", imageRef)
+		log.FromContext(ctx).Info(ctx, "Saved image %s", imageRef)
 	}
 
 	if err := writeChartCopyArchiveIndex(layoutDir, entries); err != nil {
@@ -1979,7 +1979,7 @@ func saveChartCopy(ctx context.Context, loadedChart helmchart.Charter, chartAcce
 
 	if !opts.Sign {
 		if sourceSigned {
-			log.Default.Warn(ctx, "Chart is signed, but its copy is not: the copy changes the chart and no signing key is given")
+			log.FromContext(ctx).Warn(ctx, "Chart is signed, but its copy is not: the copy changes the chart and no signing key is given")
 		}
 
 		return chartData, nil, nil

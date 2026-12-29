@@ -210,7 +210,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 	if exists, err := isReleaseNamespaceExist(ctx, clientFactory, nsMeta); err != nil {
 		return fmt.Errorf("check release namespace existence: %w", err)
 	} else if !exists {
-		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped release %q uninstall: no release namespace %q found", releaseName, releaseNamespace)))
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped release %q uninstall: no release namespace %q found", releaseName, releaseNamespace)))
 
 		return nil
 	}
@@ -237,7 +237,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 	}()
 
 	if err := func() error {
-		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render("Delete release")+" %q (namespace: %q)", releaseName, releaseNamespace)
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render("Delete release")+" %q (namespace: %q)", releaseName, releaseNamespace)
 
 		if lockEnabled {
 			if lock, err := lockManager.LockRelease(ctx, releaseName); err != nil {
@@ -249,7 +249,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			}
 		}
 
-		log.Default.Debug(ctx, "Build release history")
+		log.FromContext(ctx).Debug(ctx, "Build release history")
 
 		history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{})
 		if err != nil {
@@ -266,12 +266,12 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 				return fmt.Errorf("clean up release storage: %w", err)
 			}
 
-			log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped release %q (namespace: %q) uninstall: no release found", releaseName, releaseNamespace)))
+			log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped release %q (namespace: %q) uninstall: no release found", releaseName, releaseNamespace)))
 
 			return nil
 		}
 
-		log.Default.Debug(ctx, "Convert previous release to resource specs")
+		log.FromContext(ctx).Debug(ctx, "Convert previous release to resource specs")
 
 		prevRelResSpecs, err := lastRelease.ResourceSpecs(ctx)
 		if err != nil {
@@ -289,14 +289,14 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 
 		prevReleaseFailed := lastRelease.Status() == helmreleasestatus.StatusFailed
 
-		log.Default.Debug(ctx, "Build last deployed only resource specs")
+		log.FromContext(ctx).Debug(ctx, "Build last deployed only resource specs")
 
 		lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, lastRelease, prevRelResSpecs, lastDeployedRelease)
 		if err != nil {
 			return fmt.Errorf("build last deployed only resource specs: %w", err)
 		}
 
-		log.Default.Debug(ctx, "Build resources")
+		log.FromContext(ctx).Debug(ctx, "Build resources")
 
 		resources, err := resource.BuildResources(ctx, common.DeployTypeUninstall, lastRelease, prevRelResSpecs, nil, resource.BuildResourcesOptions{
 			DefaultDeletePropagation:     metav1.DeletionPropagation(opts.DefaultDeletePropagation),
@@ -308,7 +308,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return fmt.Errorf("build resources: %w", err)
 		}
 
-		log.Default.Debug(ctx, "Build resource infos")
+		log.FromContext(ctx).Debug(ctx, "Build resource infos")
 
 		patches, err := resolveSavedDiffPatches(ctx, lastRelease, opts.DefaultPatchesDisable, opts.PatchesFiles, opts.LegacyPatches)
 		if err != nil {
@@ -339,14 +339,14 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			phaseReporter.ReportPhase(ctx, progrep.PhaseKindPlanning, plan.ReportPhaseOptions{})
 		}
 
-		log.Default.Debug(ctx, "Build release infos")
+		log.FromContext(ctx).Debug(ctx, "Build release infos")
 
 		relInfos, err := plan.BuildUninstallReleaseInfos(ctx, revisions, lastRelease)
 		if err != nil {
 			return fmt.Errorf("build release infos: %w", err)
 		}
 
-		log.Default.Debug(ctx, "Build delete plan")
+		log.FromContext(ctx).Debug(ctx, "Build delete plan")
 
 		resInfos.Releases = relInfos
 
@@ -375,7 +375,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 		taskStore := kdutil.NewConcurrent(statestore.NewTaskStore())
 		logStore := kdutil.NewConcurrent(logstore.NewLogStore())
 
-		log.Default.Debug(ctx, "Start tracking")
+		log.FromContext(ctx).Debug(ctx, "Start tracking")
 
 		var progressPrinter *track.ProgressTablesPrinter
 		if !opts.NoProgressTablePrint {
@@ -392,7 +392,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			phaseReporter.ReportPhase(ctx, progrep.PhaseKindExecuting, plan.ReportPhaseOptions{})
 		}
 
-		log.Default.Debug(ctx, "Execute release delete plan")
+		log.FromContext(ctx).Debug(ctx, "Execute release delete plan")
 
 		executePlanErr := plan.ExecutePlan(ctx, releaseNamespace, deletePlan, taskStore, logStore, informerFactory, history, clientFactory, plan.ExecutePlanOptions{
 			LegacyProgressReporter: reporter,
@@ -502,7 +502,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return fmt.Errorf("uninstall succeeded for release %q (namespace: %q), but non-critical errors encountered: %w", releaseName, releaseNamespace, nonCriticalErrs)
 		}
 
-		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Uninstalled release %q (namespace: %q)", releaseName, releaseNamespace)))
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Uninstalled release %q (namespace: %q)", releaseName, releaseNamespace)))
 
 		return nil
 	}(); err != nil {
@@ -510,7 +510,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 	}
 
 	if opts.DeleteReleaseNamespace {
-		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Delete release namespace %q", nsMeta.Name)))
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Delete release namespace %q", nsMeta.Name)))
 
 		namespaceDeleteDetails := &progrep.NamespaceDeleteDetails{
 			Name:               nsMeta.Name,
@@ -574,7 +574,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			})
 		}
 
-		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Deleted release namespace %q", nsMeta.Name)))
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Deleted release namespace %q", nsMeta.Name)))
 	}
 
 	return nil

@@ -17,7 +17,6 @@ import (
 
 	kdutil "github.com/werf/kubedog/pkg/dyntracker/util"
 	"github.com/werf/nelm/v2/pkg/common"
-	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/loader"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -313,9 +312,7 @@ func ReleaseList(ctx context.Context, opts ReleaseListOptions) (*ReleaseListResu
 		return nil, fmt.Errorf("construct release storage: %w", err)
 	}
 
-	loader.NoChartLockWarning = ""
-
-	log.Default.Info(ctx, "List releases")
+	log.FromContext(ctx).Info(ctx, "List releases")
 
 	var result *ReleaseListResultV2
 	if listsReleasesByMetadata(opts) {
@@ -418,7 +415,7 @@ func buildReleaseListResult(ctx context.Context, storage release.ReleaseStorager
 	releases := make([]*ReleaseListResultRelease, 0, len(summaries))
 	for _, summary := range summaries {
 		if summary.DecodeErr != nil {
-			log.Default.Error(ctx, "Showing release %q (namespace: %q, revision: %d) without its details: %s", summary.Name, summary.Namespace, summary.Version, summary.DecodeErr)
+			log.FromContext(ctx).Error(ctx, "Showing release %q (namespace: %q, revision: %d) without its details: %s", summary.Name, summary.Namespace, summary.Version, summary.DecodeErr)
 		}
 
 		releases = append(releases, &ReleaseListResultRelease{
@@ -544,7 +541,7 @@ func setReleaseListOutputTableStyle(ctx context.Context, table prtable.Writer) {
 		},
 	}
 
-	tableWidth := log.Default.BlockContentWidth(ctx)
+	tableWidth := log.FromContext(ctx).BlockContentWidth(ctx)
 	if tableWidth < 20 {
 		tableWidth = 140
 	} else if tableWidth > 200 {

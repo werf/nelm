@@ -916,7 +916,7 @@ func truncateDeletableMatches(ctx context.Context, matched []*matchedDeletableRe
 	}
 
 	if dep.MaxMatches > 0 && len(matched) > dep.MaxMatches {
-		log.Default.Warn(ctx, "Dependency matched %d resources, but maxMatches is %d, only first %d will be used", len(matched), dep.MaxMatches, dep.MaxMatches)
+		log.FromContext(ctx).Warn(ctx, "Dependency matched %d resources, but maxMatches is %d, only first %d will be used", len(matched), dep.MaxMatches, dep.MaxMatches)
 
 		sort.SliceStable(matched, func(i, j int) bool {
 			return spec.ResourceMetaSortHandler(matched[i].ResourceMeta, matched[j].ResourceMeta)
@@ -934,7 +934,7 @@ func truncateInstallableMatches(ctx context.Context, matched []*InstallableResou
 	}
 
 	if dep.MaxMatches > 0 && len(matched) > dep.MaxMatches {
-		log.Default.Warn(ctx, "Dependency matched %d resources, but maxMatches is %d, only first %d will be used", len(matched), dep.MaxMatches, dep.MaxMatches)
+		log.FromContext(ctx).Warn(ctx, "Dependency matched %d resources, but maxMatches is %d, only first %d will be used", len(matched), dep.MaxMatches, dep.MaxMatches)
 
 		sort.SliceStable(matched, func(i, j int) bool {
 			return spec.ResourceMetaSortHandler(matched[i].ResourceMeta, matched[j].ResourceMeta)

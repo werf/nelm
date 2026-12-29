@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path"
@@ -52,10 +53,14 @@ type RenderChartOptions struct {
 	common.ChartRepoConnectionOptions
 	common.ValuesOptions
 
-	ChartProvenanceKeyring          string
-	ChartProvenanceStrategy         string
-	ChartRepoNoUpdate               bool
-	ChartVersion                    string
+	ChartProvenanceKeyring  string
+	ChartProvenanceStrategy string
+	ChartRepoNoUpdate       bool
+	ChartVersion            string
+	// DependencyLogWriter receives the output of the chart and dependency downloads.
+	// Nil means os.Stdout. A writer shared by renders running in parallel has to be safe for
+	// concurrent use.
+	DependencyLogWriter             io.Writer
 	DropInvalidAnnotationsAndLabels bool
 	ExtraAPIVersions                []string
 	HelmOptions                     common.HelmOptions
@@ -155,16 +160,17 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		ChartProvenanceKeyring:     opts.ChartProvenanceKeyring,
 		ChartProvenanceStrategy:    opts.ChartProvenanceStrategy,
 		ChartVersion:               opts.ChartVersion,
+		DependencyLogWriter:        opts.DependencyLogWriter,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("download chart %q: %w", chartPath, err)
 	}
 
 	depDownloader := &helmdownloader.Manager{
-		Out:               os.Stdout,
+		Out:               dependencyLogWriter(opts.DependencyLogWriter),
 		ChartPath:         chartPath,
 		Verify:            parseVerificationStrategy(opts.ChartProvenanceStrategy),
-		Debug:             log.Default.AcceptLevel(ctx, log.DebugLevel),
+		Debug:             log.FromContext(ctx).AcceptLevel(ctx, log.DebugLevel),
 		Keyring:           opts.ChartProvenanceKeyring,
 		SkipUpdate:        opts.ChartRepoNoUpdate,
 		Getters:           getter.Getters(),
@@ -191,16 +197,16 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		LiteralValues: opts.ValuesSetLiteral,
 	}
 
-	log.Default.TraceStruct(ctx, valuesFilesOpts, "Values files options:")
-	log.Default.TraceStruct(ctx, setValuesOpts, "Set values options:")
-	log.Default.Debug(ctx, "Merging values files for chart at %q", chartPath)
+	log.FromContext(ctx).TraceStruct(ctx, valuesFilesOpts, "Values files options:")
+	log.FromContext(ctx).TraceStruct(ctx, setValuesOpts, "Set values options:")
+	log.FromContext(ctx).Debug(ctx, "Merging values files for chart at %q", chartPath)
 
 	valuesFilesValues, err := valuesFilesOpts.MergeValues(ctx, getter.Getters())
 	if err != nil {
 		return nil, fmt.Errorf("merge values files for chart at %q: %w", chartPath, err)
 	}
 
-	log.Default.Debug(ctx, "Loading chart at %q", chartPath)
+	log.FromContext(ctx).Debug(ctx, "Loading chart at %q", chartPath)
 
 	ctx, loadedChart, publishedData, err := loadChartWithWerfData(ctx, chartPath, &opts.HelmOptions)
 	if err != nil {
@@ -235,9 +241,9 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		return nil, fmt.Errorf("validate chart at %q: %w", chartPath, err)
 	}
 
-	log.Default.TraceStruct(ctx, loadedChart, "Chart:")
+	log.FromContext(ctx).TraceStruct(ctx, loadedChart, "Chart:")
 
-	log.Default.Debug(ctx, "Merging override values for chart at %q", chartPath)
+	log.FromContext(ctx).Debug(ctx, "Merging override values for chart at %q", chartPath)
 
 	userVals, err := buildUserValues(ctx, setValuesOpts, valuesFilesValues, loadedChart, publishedData)
 	if err != nil {
@@ -250,19 +256,19 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		mergePublishedValuesIntoChart(loadedChart, userVals)
 	}
 
-	log.Default.TraceStruct(ctx, userVals, "Override values layers:")
+	log.FromContext(ctx).TraceStruct(ctx, userVals, "Override values layers:")
 
-	vals, extraFreeVals, releaseConfig, skippedWarnings, storedChartValues, err := processDependencies(loadedChart, userVals, processDependenciesOptions{})
+	vals, extraFreeVals, releaseConfig, skippedWarnings, storedChartValues, err := processDependencies(ctx, loadedChart, userVals, processDependenciesOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("process chart %q dependencies: %w", chartAccessor.Name(), err)
 	}
 
 	for _, warning := range skippedWarnings {
-		log.Default.Warn(ctx, "%s", warning)
+		log.FromContext(ctx).Warn(ctx, "%s", warning)
 	}
 
-	log.Default.TraceStruct(ctx, loadedChart, "Chart after processing dependencies:")
-	log.Default.TraceStruct(ctx, vals, "Merged override values after processing dependencies:")
+	log.FromContext(ctx).TraceStruct(ctx, loadedChart, "Chart after processing dependencies:")
+	log.FromContext(ctx).TraceStruct(ctx, vals, "Merged override values after processing dependencies:")
 
 	var chartKubeVersion string
 	if chartV2 != nil {
@@ -280,7 +286,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		return nil, fmt.Errorf("build capabilities for chart %q: %w", chartAccessor.Name(), err)
 	}
 
-	log.Default.TraceStruct(ctx, caps, "Capabilities:")
+	log.FromContext(ctx).TraceStruct(ctx, caps, "Capabilities:")
 
 	if chartKubeVersion != "" && !chartv2util.IsCompatibleRange(chartKubeVersion, caps.KubeVersion.String()) {
 		return nil, fmt.Errorf("chart requires kubeVersion: %s which is incompatible with Kubernetes %s", chartKubeVersion, caps.KubeVersion.String())
@@ -296,7 +302,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		return nil, fmt.Errorf("build default root context: %w", err)
 	}
 
-	log.Default.TraceStruct(ctx, defaultRootContext, "Default root context:")
+	log.FromContext(ctx).TraceStruct(ctx, defaultRootContext, "Default root context:")
 
 	var isUpgrade bool
 
@@ -309,7 +315,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		panic("unexpected deployType")
 	}
 
-	log.Default.Debug(ctx, "Rendering values for chart at %q", chartPath)
+	log.FromContext(ctx).Debug(ctx, "Rendering values for chart at %q", chartPath)
 
 	releaseOptions := chartcommon.ReleaseOptions{
 		Name:      releaseName,
@@ -330,7 +336,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		}
 	}
 
-	log.Default.TraceStruct(ctx, renderedValues.AsMap(), "Rendered values:")
+	log.FromContext(ctx).TraceStruct(ctx, renderedValues.AsMap(), "Rendered values:")
 
 	var engine *helmengine.Engine
 	if opts.Remote && clientFactory.KubeClient() != nil {
@@ -350,7 +356,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 	engine.EnableDNS = opts.TemplatesAllowDNS
 	engine.LintMode = opts.LintMode
 
-	log.Default.Debug(ctx, "Rendering resources for chart at %q", chartPath)
+	log.FromContext(ctx).Debug(ctx, "Rendering resources for chart at %q", chartPath)
 
 	var resources []*spec.ResourceSpec
 
@@ -392,7 +398,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		return nil, fmt.Errorf("render resources for chart %q: %w", chartAccessor.Name(), err)
 	}
 
-	log.Default.Debug(ctx, "Rendering TypeScript resources for chart %q and its dependencies", chartAccessor.Name())
+	log.FromContext(ctx).Debug(ctx, "Rendering TypeScript resources for chart %q and its dependencies", chartAccessor.Name())
 
 	jsRenderedTemplates, err := ts.RenderChart(ctx, chartAccessor, renderedValues, opts.IgnoreBundleJS, chartPath, opts.TempDirPath, opts.NodeBinaryPath)
 	if err != nil {
@@ -403,7 +409,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 		maps.Copy(renderedTemplates, jsRenderedTemplates)
 	}
 
-	log.Default.Debug(ctx, "Rendered content:")
+	log.FromContext(ctx).Debug(ctx, "Rendered content:")
 
 	for filePath, fileContent := range renderedTemplates {
 		if strings.HasPrefix(path.Base(filePath), "_") ||
@@ -412,7 +418,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 			continue
 		}
 
-		log.Default.Debug(ctx, "---\n# Source: %s\n%s\n", filePath, fileContent)
+		log.FromContext(ctx).Debug(ctx, "---\n# Source: %s\n%s\n", filePath, fileContent)
 	}
 
 	if r, err := renderedTemplatesToResourceSpecs(ctx, renderedTemplates, releaseNamespace, opts); err != nil {
@@ -423,7 +429,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 
 	notes := buildChartNotes(chartAccessor.Name(), renderedTemplates, opts.SubchartNotes)
 
-	log.Default.TraceStruct(ctx, notes, "Rendered notes:")
+	log.FromContext(ctx).TraceStruct(ctx, notes, "Rendered notes:")
 
 	sort.SliceStable(resources, func(i, j int) bool {
 		return spec.ResourceSpecSortHandler(resources[i], resources[j])
@@ -446,7 +452,7 @@ func RenderChart(ctx context.Context, chartPath, releaseName, releaseNamespace s
 // in the release. The values to store in the release config are the user values with the values
 // exported from them, but without extra values, the secret-values.yaml of the chart and imported
 // values. The user values are not modified.
-func processDependencies(chrt helmchart.Charter, userVals userValues, opts processDependenciesOptions) (map[string]interface{}, map[string]interface{}, map[string]interface{}, []string, map[string]interface{}, error) {
+func processDependencies(ctx context.Context, chrt helmchart.Charter, userVals userValues, opts processDependenciesOptions) (map[string]interface{}, map[string]interface{}, map[string]interface{}, []string, map[string]interface{}, error) {
 	switch c := chrt.(type) {
 	case *v2chart.Chart:
 		layers := userValuesLayers(userVals)
@@ -462,7 +468,7 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 			return nil, nil, nil, nil, nil, fmt.Errorf("merge exported values layers: %w", err)
 		}
 
-		if err := chartv2util.ProcessDependenciesWithMergedValues(c, vals); err != nil {
+		if err := chartv2util.ProcessDependenciesWithMergedValues(ctx, c, vals); err != nil {
 			return nil, nil, nil, nil, nil, fmt.Errorf("process dependencies with merged values: %w", err)
 		}
 
@@ -557,7 +563,7 @@ func processDependencies(chrt helmchart.Charter, userVals userValues, opts proce
 			return nil, nil, nil, nil, nil, fmt.Errorf("merge values layers to store in release: %w", err)
 		}
 
-		if err := chartv3util.ProcessDependenciesWithMergedValues(c, vals); err != nil {
+		if err := chartv3util.ProcessDependenciesWithMergedValues(ctx, c, vals); err != nil {
 			return nil, nil, nil, nil, nil, fmt.Errorf("process dependencies with merged values: %w", err)
 		}
 
@@ -756,7 +762,7 @@ func buildValuesGroup(ctx context.Context, chrt helmchart.Charter, valuesFilesVa
 	// set a key of a map that is exported as a scalar, then they patch the unexported values.
 	withSecrets, err := applySet(setBase)
 	if err != nil {
-		log.Default.Debug(ctx, "Applying --set* values over the values files values with export-values applied failed, applying them over the values files values: %s", err)
+		log.FromContext(ctx).Debug(ctx, "Applying --set* values over the values files values with export-values applied failed, applying them over the values files values: %s", err)
 
 		unexportedSetBase := map[string]interface{}{}
 		for _, layer := range setBaseLayers {
@@ -940,7 +946,7 @@ func buildChartCapabilities(ctx context.Context, clientFactory kube.ClientFactor
 		apiVersions, err := action.GetVersionSet(clientFactory.Discovery())
 		if err != nil {
 			if discovery.IsGroupDiscoveryFailedError(err) {
-				log.Default.Warn(ctx, "Discovery failed: %s", err.Error())
+				log.FromContext(ctx).Warn(ctx, "Discovery failed: %s", err.Error())
 			} else {
 				return nil, fmt.Errorf("get version set: %w", err)
 			}
@@ -1314,7 +1320,7 @@ func validateChart(ctx context.Context, chrt helmchart.Charter, acc helmchart.Ac
 
 	if acc.Deprecated() {
 		chartVersion, _ := meta["Version"].(string)
-		log.Default.Warn(ctx, `Chart "%s:%s" is deprecated`, acc.Name(), chartVersion)
+		log.FromContext(ctx).Warn(ctx, `Chart "%s:%s" is deprecated`, acc.Name(), chartVersion)
 	}
 
 	return nil

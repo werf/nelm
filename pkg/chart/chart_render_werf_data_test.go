@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 
+	"github.com/werf/common-go/pkg/secrets_manager"
 	"github.com/werf/nelm/v2/pkg/common"
 	chartcommon "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	chartcommonutil "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common/util"
@@ -1292,6 +1293,20 @@ func TestRenderChart_WerfDataSchemaValidation(t *testing.T) {
 			assert.Equal(t, "service", valueAtPath(t, renderedChartValues(t, result), tt.wantValuePath))
 		})
 	}
+}
+
+func TestRenderChart_WerfDataSecretValuesWithExplicitSecretKey(t *testing.T) {
+	chartPath := writeWerfDataTestChart(t,
+		werfDataCardChart("", "a: chart", "", ""),
+		werfDataFlagsAsFiles(t, werfDataFlags{SecretValues: "b: published-secret"}))
+
+	opts := RenderChartOptions{}
+	opts.HelmOptions.ChartLoadOpts.SecretsManager = secrets_manager.NewSecretsManagerWithSecretKey(layeredValuesSecretKey)
+
+	result, err := renderWerfDataTestChartWithSecretKey(t, chartPath, "", opts)
+	require.NoError(t, err)
+
+	assert.Equal(t, parseTestValues(t, "a: chart\nb: published-secret"), renderedChartValues(t, result))
 }
 
 func TestWerfDataLayers_SkipsEmptyLayers(t *testing.T) {

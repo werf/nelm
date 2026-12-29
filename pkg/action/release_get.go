@@ -14,7 +14,6 @@ import (
 
 	"github.com/werf/nelm/v2/pkg/common"
 	chartcommonutil "github.com/werf/nelm/v2/pkg/helm/pkg/chart/common/util"
-	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/loader"
 	chartv2 "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
@@ -123,9 +122,7 @@ func ReleaseGet(ctx context.Context, releaseName, releaseNamespace string, opts 
 		return nil, fmt.Errorf("construct release storage: %w", err)
 	}
 
-	loader.NoChartLockWarning = ""
-
-	log.Default.Debug(ctx, "Get release")
+	log.FromContext(ctx).Debug(ctx, "Get release")
 
 	revision := release.Metadata{Name: releaseName, Namespace: releaseNamespace, Version: opts.Revision}
 

@@ -148,7 +148,7 @@ func ChartUpload(ctx context.Context, archivePath, remote string, opts ChartUplo
 		return nil, fmt.Errorf("push chart to %q: %w", repo, err)
 	}
 
-	log.Default.Info(ctx, "Uploaded chart %s:%s with tags %s (digest %s)", repo, version, strings.Join(tags, ", "), pushResult.Manifest.Digest)
+	log.FromContext(ctx).Info(ctx, "Uploaded chart %s:%s with tags %s (digest %s)", repo, version, strings.Join(tags, ", "), pushResult.Manifest.Digest)
 
 	return &ChartUploadResult{
 		ManifestDigest: pushResult.Manifest.Digest,
@@ -161,7 +161,7 @@ func ChartUpload(ctx context.Context, archivePath, remote string, opts ChartUplo
 func checkChartUploadTagsDoNotOverwriteImages(ctx context.Context, loadedChart helmchart.Charter, repo string, tags []string) error {
 	images, err := chartCopyImages(ctx, loadedChart)
 	if err != nil {
-		log.Default.Warn(ctx, "Not checking that the chart tags do not overwrite the chart images: read chart images: %s", err)
+		log.FromContext(ctx).Warn(ctx, "Not checking that the chart tags do not overwrite the chart images: read chart images: %s", err)
 
 		return nil
 	}

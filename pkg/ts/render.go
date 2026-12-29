@@ -50,7 +50,7 @@ func RenderChart(ctx context.Context, chart helmchart.Accessor, renderedValues c
 }
 
 func renderChartRecursive(ctx context.Context, chart helmchart.Accessor, values chartcommon.Values, pathPrefix, chartPath, tempDirPath, nodeBin string) (map[string]string, error) {
-	log.Default.Debug(ctx, "Rendering TypeScript for chart %q (path prefix: %s)", chart.Name(), pathPrefix)
+	log.FromContext(ctx).Debug(ctx, "Rendering TypeScript for chart %q (path prefix: %s)", chart.Name(), pathPrefix)
 
 	results := make(map[string]string)
 	entrypoint, bundle := getEntrypointAndBundle(chart.RuntimeFiles())
@@ -64,7 +64,7 @@ func renderChartRecursive(ctx context.Context, chart helmchart.Accessor, values 
 		if content != "" {
 			outputPath := path.Join(pathPrefix, common.ChartTSSourceDir, lo.CoalesceOrEmpty(entrypoint, bundle.Name))
 			results[outputPath] = content
-			log.Default.Debug(ctx, "Rendered TypeScript output for chart %s: %s", chart.Name(), outputPath)
+			log.FromContext(ctx).Debug(ctx, "Rendered TypeScript output for chart %s: %s", chart.Name(), outputPath)
 		}
 	}
 
@@ -74,7 +74,7 @@ func renderChartRecursive(ctx context.Context, chart helmchart.Accessor, values 
 			return nil, fmt.Errorf("create accessor for dependency: %w", err)
 		}
 
-		log.Default.Debug(ctx, "Processing dependency %q for chart %q", depAcc.Name(), chart.Name())
+		log.FromContext(ctx).Debug(ctx, "Processing dependency %q for chart %q", depAcc.Name(), chart.Name())
 
 		depResults, err := renderChartRecursive(
 			ctx,
@@ -109,7 +109,7 @@ func renderChart(ctx context.Context, bundle *chartcommon.File, chart helmchart.
 	// The input holds the values, decrypted secrets included.
 	defer func() {
 		if err := os.RemoveAll(renderDir); err != nil {
-			log.Default.Warn(ctx, "Unable to remove %s: %s", renderDir, err)
+			log.FromContext(ctx).Warn(ctx, "Unable to remove %s: %s", renderDir, err)
 		}
 	}()
 
@@ -195,14 +195,14 @@ func runBundle(ctx context.Context, nodeBin, renderDir string, bundle []byte) er
 	stdoutErrChan := make(chan error, 1)
 	go func() {
 		stdoutErrChan <- readOutputLines(stdoutPipe, func(line string) {
-			log.Default.Debug(ctx, "%s", line)
+			log.FromContext(ctx).Debug(ctx, "%s", line)
 		})
 	}()
 
 	stderrErrChan := make(chan error, 1)
 	go func() {
 		stderrErrChan <- readOutputLines(stderrPipe, func(line string) {
-			log.Default.Error(ctx, "error from node app: %s", line)
+			log.FromContext(ctx).Error(ctx, "error from node app: %s", line)
 		})
 	}()
 

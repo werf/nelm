@@ -746,7 +746,7 @@ func compareKindNameNamespace(iName, iNamespace, iKind, jName, jNamespace, jKind
 }
 
 func printTables(ctx context.Context, tablesBuilder *tablesBuilder) {
-	maxTableWidth := log.Default.BlockContentWidth(ctx) - 2
+	maxTableWidth := log.FromContext(ctx).BlockContentWidth(ctx) - 2
 	tablesBuilder.SetMaxTableWidth(maxTableWidth)
 
 	if tables, nonEmpty := tablesBuilder.BuildEventTables(); nonEmpty {
@@ -754,10 +754,10 @@ func printTables(ctx context.Context, tablesBuilder *tablesBuilder) {
 		sort.Strings(headers)
 
 		for _, header := range headers {
-			log.Default.InfoBlock(ctx, log.BlockOptions{
+			log.FromContext(ctx).InfoBlock(ctx, log.BlockOptions{
 				BlockTitle: header,
 			}, func() {
-				log.Default.Info(ctx, tables[header].Render())
+				log.FromContext(ctx).Info(ctx, tables[header].Render())
 			})
 		}
 	}
@@ -767,19 +767,19 @@ func printTables(ctx context.Context, tablesBuilder *tablesBuilder) {
 		sort.Strings(headers)
 
 		for _, header := range headers {
-			log.Default.InfoBlock(ctx, log.BlockOptions{
+			log.FromContext(ctx).InfoBlock(ctx, log.BlockOptions{
 				BlockTitle: header,
 			}, func() {
-				log.Default.Info(ctx, tables[header].Render())
+				log.FromContext(ctx).Info(ctx, tables[header].Render())
 			})
 		}
 	}
 
 	if table, nonEmpty := tablesBuilder.BuildProgressTable(); nonEmpty {
-		log.Default.InfoBlock(ctx, log.BlockOptions{
+		log.FromContext(ctx).InfoBlock(ctx, log.BlockOptions{
 			BlockTitle: color.Style{color.Bold, color.Blue}.Render("Progress status"),
 		}, func() {
-			log.Default.Info(ctx, table.Render())
+			log.FromContext(ctx).Info(ctx, table.Render())
 		})
 	}
 }

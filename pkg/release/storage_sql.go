@@ -868,7 +868,7 @@ func filterSQLReleases(builder sq.SelectBuilder, namespace, releaseName string, 
 
 func rollbackSQLTransaction(ctx context.Context, tx *sqlx.Tx) {
 	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-		log.Default.Warn(ctx, "Unable to roll back release storage transaction: %s", err)
+		log.FromContext(ctx).Warn(ctx, "Unable to roll back release storage transaction: %s", err)
 	}
 }
 
@@ -976,7 +976,7 @@ func sqlStorageMigrationsApplied(ctx context.Context, db *sqlx.DB, migrations []
 
 	records, err := migrate.MigrationSet{TableName: tableName, DisableCreateTable: true}.GetMigrationRecords(db.DB, sqlDialect)
 	if err != nil {
-		log.Default.Debug(ctx, "Unable to read applied release storage migrations: %s", err)
+		log.FromContext(ctx).Debug(ctx, "Unable to read applied release storage migrations: %s", err)
 
 		return false
 	}

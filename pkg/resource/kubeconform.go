@@ -111,7 +111,7 @@ validatorLoop:
 
 				return validationResult.Err
 			case validator.Skipped:
-				log.Default.Debug(ctx, "Skip validation for resource: %s", resourceSpec.IDHuman())
+				log.FromContext(ctx).Debug(ctx, "Skip validation for resource: %s", resourceSpec.IDHuman())
 			case validator.Invalid:
 				if !cacheEntryFound {
 					if err := schemaValidator.AddCacheEntry(ctx, resourceSpec.GroupVersionKind); err != nil {
@@ -235,7 +235,7 @@ func newKubeConformInstance(ctx context.Context, source, cacheDir, kubeVersion s
 		validatorOpts.Cache = ""
 	}
 
-	if log.Default.AcceptLevel(ctx, log.DebugLevel) {
+	if log.FromContext(ctx).AcceptLevel(ctx, log.DebugLevel) {
 		validatorOpts.Debug = true
 	}
 
@@ -262,7 +262,7 @@ func newKubeConformInstance(ctx context.Context, source, cacheDir, kubeVersion s
 
 	defer func() {
 		if err := v.fileLock.Unlock(); err != nil {
-			log.Default.Error(ctx, "release lock on schema validator %s: %s", v.lockFilePath(), err)
+			log.FromContext(ctx).Error(ctx, "release lock on schema validator %s: %s", v.lockFilePath(), err)
 		}
 	}()
 
@@ -283,7 +283,7 @@ func (v *kubeConformInstance) AddCacheEntry(ctx context.Context, gvk schema.Grou
 
 	defer func() {
 		if err := v.fileLock.Unlock(); err != nil {
-			log.Default.Error(ctx, "release lock on schema validator %s: %s", v.lockFilePath(), err)
+			log.FromContext(ctx).Error(ctx, "release lock on schema validator %s: %s", v.lockFilePath(), err)
 		}
 	}()
 
@@ -318,7 +318,7 @@ func (v *kubeConformInstance) FindCachedEntry(ctx context.Context, gvk schema.Gr
 
 	defer func() {
 		if err := v.fileLock.Unlock(); err != nil {
-			log.Default.Error(ctx, "release lock on schema validator %s: %s", v.lockFilePath(), err)
+			log.FromContext(ctx).Error(ctx, "release lock on schema validator %s: %s", v.lockFilePath(), err)
 		}
 	}()
 
@@ -346,7 +346,7 @@ func (v *kubeConformInstance) InvalidateCacheEntries(ctx context.Context) error 
 
 	defer func() {
 		if err := v.fileLock.Unlock(); err != nil {
-			log.Default.Error(ctx, "release lock on schema validator %s: %s", v.lockFilePath(), err)
+			log.FromContext(ctx).Error(ctx, "release lock on schema validator %s: %s", v.lockFilePath(), err)
 		}
 	}()
 
@@ -372,14 +372,14 @@ func (v *kubeConformInstance) InvalidateCacheEntries(ctx context.Context) error 
 			if err := os.Remove(schemaFilePath); err != nil {
 				if os.IsNotExist(err) {
 					// Normal: another process may have evicted it, or this source never had the schema.
-					log.Default.Debug(ctx, "Cached schema %s is already gone, nothing to evict", schemaFilePath)
+					log.FromContext(ctx).Debug(ctx, "Cached schema %s is already gone, nothing to evict", schemaFilePath)
 				} else {
-					log.Default.Warn(ctx, "Cannot remove cached schema %s: %s", schemaFilePath, err)
+					log.FromContext(ctx).Warn(ctx, "Cannot remove cached schema %s: %s", schemaFilePath, err)
 				}
 			}
 		}
 
-		log.Default.Debug(ctx, "Invalidating schema validator cache entry %s", hash)
+		log.FromContext(ctx).Debug(ctx, "Invalidating schema validator cache entry %s", hash)
 		delete(v.metadata.Entries, hash)
 
 		changed = true
@@ -405,7 +405,7 @@ func (v *kubeConformInstance) ValidateResource(ctx context.Context, res resource
 
 	defer func() {
 		if err := v.fileLock.Unlock(); err != nil {
-			log.Default.Error(ctx, "release lock on schema validator %s: %s", v.lockFilePath(), err)
+			log.FromContext(ctx).Error(ctx, "release lock on schema validator %s: %s", v.lockFilePath(), err)
 		}
 	}()
 
@@ -567,13 +567,13 @@ func readKubeConformMetadata(ctx context.Context, path string) (*kubeConformCach
 	var metadata kubeConformCacheMetadata
 
 	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
-		log.Default.Warn(ctx, "Resetting unreadable schema cache metadata %s: %s", path, err)
+		log.FromContext(ctx).Warn(ctx, "Resetting unreadable schema cache metadata %s: %s", path, err)
 
 		return newKubeConformCacheMetadata(), nil
 	}
 
 	if metadata.APIVersion != kubeConformCacheMetadataAPIVersion {
-		log.Default.Warn(ctx, "Resetting schema cache metadata %s written in unsupported format %q", path, metadata.APIVersion)
+		log.FromContext(ctx).Warn(ctx, "Resetting schema cache metadata %s written in unsupported format %q", path, metadata.APIVersion)
 
 		return newKubeConformCacheMetadata(), nil
 	}

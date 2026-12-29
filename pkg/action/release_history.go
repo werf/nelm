@@ -14,7 +14,6 @@ import (
 	"github.com/jedib0t/go-pretty/v6/text"
 
 	"github.com/werf/nelm/v2/pkg/common"
-	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/loader"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/log"
@@ -108,9 +107,7 @@ func ReleaseHistory(ctx context.Context, releaseName, releaseNamespace string, o
 		return nil, fmt.Errorf("construct release storage: %w", err)
 	}
 
-	loader.NoChartLockWarning = ""
-
-	log.Default.Info(ctx, "Build release history")
+	log.FromContext(ctx).Info(ctx, "Build release history")
 
 	result, err := buildReleaseHistoryResult(ctx, releaseStorage, releaseName, releaseNamespace, opts.RevisionsLimit)
 	if err != nil {
@@ -261,7 +258,7 @@ func buildReleaseHistoryResult(ctx context.Context, storage release.ReleaseStora
 		result.Releases = append(result.Releases, entry)
 
 		if summary.DecodeErr != nil {
-			log.Default.Error(ctx, "Showing revision %d of release %q without its details: %s", summary.Version, releaseName, summary.DecodeErr)
+			log.FromContext(ctx).Error(ctx, "Showing revision %d of release %q without its details: %s", summary.Version, releaseName, summary.DecodeErr)
 
 			continue
 		}
@@ -315,7 +312,7 @@ func setReleaseHistoryOutputTableStyle(ctx context.Context, table prtable.Writer
 		},
 	}
 
-	tableWidth := log.Default.BlockContentWidth(ctx)
+	tableWidth := log.FromContext(ctx).BlockContentWidth(ctx)
 	if tableWidth < 20 {
 		tableWidth = 140
 	} else if tableWidth > 200 {

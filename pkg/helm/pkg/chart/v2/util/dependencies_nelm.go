@@ -1,6 +1,7 @@
 package util
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/common"
 	"github.com/werf/nelm/v2/pkg/helm/pkg/chart/common/util"
 	chart "github.com/werf/nelm/v2/pkg/helm/pkg/chart/v2"
+	"github.com/werf/nelm/v2/pkg/log"
 )
 
 type chartValuesExport struct {
@@ -115,8 +117,8 @@ func mergeUserGlobals(higher, lower map[string]interface{}) map[string]interface
 // values that export-values copy within the chart values, like they see the values that
 // ExportUserValues copies within v. The chart values are restored afterwards: the export-values are
 // applied to them again after the disabled dependencies are removed. c must be the root chart.
-func processDependencyEnabledWithExportedChartValues(c *chart.Chart, v map[string]interface{}) error {
-	vals, err := chartValuesWithExportedValues(c, v)
+func processDependencyEnabledWithExportedChartValues(ctx context.Context, c *chart.Chart, v map[string]interface{}) error {
+	vals, err := chartValuesWithExportedValues(ctx, c, v)
 	if err != nil {
 		return fmt.Errorf("apply export values to chart values: %w", err)
 	}
@@ -125,7 +127,7 @@ func processDependencyEnabledWithExportedChartValues(c *chart.Chart, v map[strin
 	c.Values = vals
 	defer func() { c.Values = origVals }()
 
-	return processDependencyEnabled(c, v, "")
+	return processDependencyEnabled(ctx, c, v, "")
 }
 
 // chartValuesWithExportedValues returns a copy of the chart values with the values at the child
@@ -136,7 +138,7 @@ func processDependencyEnabledWithExportedChartValues(c *chart.Chart, v map[strin
 // without user values, or the dependencies can't be processed with the result, e.g. because a
 // scalar is exported where the values of a nested dependency must be a map, the chart values are
 // returned as is.
-func chartValuesWithExportedValues(c *chart.Chart, v map[string]interface{}) (map[string]interface{}, error) {
+func chartValuesWithExportedValues(ctx context.Context, c *chart.Chart, v map[string]interface{}) (map[string]interface{}, error) {
 	exports := collectUserValuesExports(c, nil)
 	if len(exports) == 0 || !hasDependencySelectors(c) {
 		return c.Values, nil
@@ -147,11 +149,11 @@ func chartValuesWithExportedValues(c *chart.Chart, v map[string]interface{}) (ma
 		return nil, fmt.Errorf("copy chart: %w", err)
 	}
 
-	if err := processDependencyEnabled(preview, map[string]interface{}{}, ""); err != nil {
+	if err := processDependencyEnabled(ctx, preview, map[string]interface{}{}, ""); err != nil {
 		return c.Values, nil
 	}
 
-	if err := processDependencyExportValues(preview, true); err != nil {
+	if err := processDependencyExportValues(ctx, preview, true); err != nil {
 		return c.Values, nil
 	}
 
@@ -172,7 +174,7 @@ func chartValuesWithExportedValues(c *chart.Chart, v map[string]interface{}) (ma
 	}
 
 	dryRun.Values = vals
-	if err := processDependencyEnabled(dryRun, v, ""); err != nil {
+	if err := processDependencyEnabled(ctx, dryRun, v, ""); err != nil {
 		return c.Values, nil
 	}
 
@@ -224,18 +226,18 @@ func copyChart(c *chart.Chart) (*chart.Chart, error) {
 // to the same dependency are applied together where batchChartValuesExports allows it, so that the
 // values in between, e.g. a scalar exported to a dependency root before a map exported there, are
 // never coalesced.
-func processDependencyExportValues(c *chart.Chart, merge bool) error {
+func processDependencyExportValues(ctx context.Context, c *chart.Chart, merge bool) error {
 	if err := applyDependenciesDefaultSecretValues(c); err != nil {
 		return fmt.Errorf("apply dependencies secret values: %w", err)
 	}
 
-	exports, err := prepareChartValuesExports(c, merge)
+	exports, err := prepareChartValuesExports(ctx, c, merge)
 	if err != nil {
 		return fmt.Errorf("prepare export values: %w", err)
 	}
 
 	for _, batch := range batchChartValuesExports(exports, dependencyPaths(c)) {
-		if err := applyChartValuesExports(batch, merge); err != nil {
+		if err := applyChartValuesExports(ctx, batch, merge); err != nil {
 			return fmt.Errorf("apply export values of dependency %q: %w", batch[0].Chart.ChartPath(), err)
 		}
 	}
@@ -298,7 +300,7 @@ func batchChartValuesExports(exports []chartValuesExport, depPaths [][]string) [
 // parents before their dependencies. It normalizes the export-values in the chart metadata and, for
 // each dependency in the chart metadata, replaces the values of the dependency and of its parents
 // with their merged values, like applying export-values that export nothing.
-func prepareChartValuesExports(c *chart.Chart, merge bool) ([]chartValuesExport, error) {
+func prepareChartValuesExports(ctx context.Context, c *chart.Chart, merge bool) ([]chartValuesExport, error) {
 	var exports []chartValuesExport
 
 	if r := dependencyForChart(c); r != nil {
@@ -309,7 +311,7 @@ func prepareChartValuesExports(c *chart.Chart, merge bool) ([]chartValuesExport,
 		for _, rev := range dependencyExportValues(r) {
 			parent, child, err := parseExportValues(rev)
 			if err != nil {
-				slog.Warn(
+				slog.New(log.NewSlogHandler(ctx)).Warn(
 					"invalid ExportValues definition",
 					slog.String("chart", c.Parent().Name()),
 					slog.String("dependency", r.Name),
@@ -340,7 +342,7 @@ func prepareChartValuesExports(c *chart.Chart, merge bool) ([]chartValuesExport,
 	}
 
 	for _, d := range c.Dependencies() {
-		depExports, err := prepareChartValuesExports(d, merge)
+		depExports, err := prepareChartValuesExports(ctx, d, merge)
 		if err != nil {
 			return nil, fmt.Errorf("prepare export values recursively: %w", err)
 		}
@@ -352,7 +354,7 @@ func prepareChartValuesExports(c *chart.Chart, merge bool) ([]chartValuesExport,
 }
 
 // applyChartValuesExports applies the exports to the same dependency, reading the parent values once.
-func applyChartValuesExports(exports []chartValuesExport, merge bool) error {
+func applyChartValuesExports(ctx context.Context, exports []chartValuesExport, merge bool) error {
 	c := exports[0].Chart
 
 	pvals, err := valuesForChart(c.Parent(), merge)
@@ -369,7 +371,7 @@ func applyChartValuesExports(exports []chartValuesExport, merge bool) error {
 
 	exportedValues := map[string]interface{}{}
 	for _, export := range exports {
-		childValMap, ok := valueMapFromExport(c.Parent().Name(), c.Name(), lo.Ternary(isGlobalValuesPath(export.Parent), globalPvals, pvals), export.Parent, export.Child)
+		childValMap, ok := valueMapFromExport(ctx, c.Parent().Name(), c.Name(), lo.Ternary(isGlobalValuesPath(export.Parent), globalPvals, pvals), export.Parent, export.Child)
 		if !ok {
 			continue
 		}

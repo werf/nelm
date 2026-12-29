@@ -82,9 +82,7 @@ func ReadPlanArtifact(ctx context.Context, path, secretKey, secretWorkDir string
 			return nil, fmt.Errorf("artifact is encrypted but no secret key provided")
 		}
 
-		defer setEnvUntilRestore("WERF_SECRET_KEY", secretKey)()
-
-		encoder, err := secrets_manager.Manager.GetYamlEncoder(ctx, secretWorkDir, false)
+		encoder, err := secrets_manager.NewSecretsManagerWithSecretKey(secretKey).GetYamlEncoder(ctx, secretWorkDir, false)
 		if err != nil {
 			return nil, fmt.Errorf("get yaml encoder: %w", err)
 		}
@@ -148,9 +146,7 @@ func WritePlanArtifact(ctx context.Context, artifact *PlanArtifact, path, secret
 	}
 
 	if secretKey != "" {
-		defer setEnvUntilRestore("WERF_SECRET_KEY", secretKey)()
-
-		encoder, err := secrets_manager.Manager.GetYamlEncoder(ctx, secretWorkDir, false)
+		encoder, err := secrets_manager.NewSecretsManagerWithSecretKey(secretKey).GetYamlEncoder(ctx, secretWorkDir, false)
 		if err != nil {
 			return fmt.Errorf("get yaml encoder: %w", err)
 		}
@@ -180,7 +176,7 @@ func WritePlanArtifact(ctx context.Context, artifact *PlanArtifact, path, secret
 
 	if err := enc.Encode(artifact); err != nil {
 		if err := gzipWriter.Close(); err != nil {
-			log.Default.Error(ctx, "Cannot close plan artifact gzip writer: %w", err)
+			log.FromContext(ctx).Error(ctx, "Cannot close plan artifact gzip writer: %w", err)
 		}
 
 		return fmt.Errorf("marshal plan artifact to json: %w", err)

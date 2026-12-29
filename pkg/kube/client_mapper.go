@@ -14,7 +14,7 @@ func NewKubeMapper(ctx context.Context, discoveryClient discovery.CachedDiscover
 	mapper := restmapper.NewDeferredDiscoveryRESTMapper(discoveryClient)
 
 	expander := restmapper.NewShortcutExpander(mapper, discoveryClient, func(msg string) {
-		log.Default.Warn(ctx, msg)
+		log.FromContext(ctx).Warn(ctx, msg)
 	})
 
 	return expander

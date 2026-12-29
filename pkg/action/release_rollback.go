@@ -182,7 +182,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return err
 	}
 
-	log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render("Start rollback of release")+" %q (namespace: %q)", releaseName, releaseNamespace)
+	log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render("Start rollback of release")+" %q (namespace: %q)", releaseName, releaseNamespace)
 
 	if lockEnabled {
 		if lock, err := lockManager.LockRelease(ctx, releaseName); err != nil {
@@ -194,7 +194,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		}
 	}
 
-	log.Default.Debug(ctx, "Build release history")
+	log.FromContext(ctx).Debug(ctx, "Build release history")
 
 	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{})
 	if err != nil {
@@ -233,14 +233,14 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 
 	deployType := common.DeployTypeRollback
 
-	log.Default.Debug(ctx, "Convert release to resource specs")
+	log.FromContext(ctx).Debug(ctx, "Convert release to resource specs")
 
 	rollbackReleaseResSpecs, err := rollbackTarget.ResourceSpecs(ctx)
 	if err != nil {
 		return fmt.Errorf("convert release to rollback to resource specs: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build releasable resource specs")
+	log.FromContext(ctx).Debug(ctx, "Build releasable resource specs")
 
 	releasableResSpecs, err := spec.BuildReleasableResourceSpecs(ctx, releaseNamespace, rollbackReleaseResSpecs, spec.BuildReleasableResourceSpecsOptions{})
 	if err != nil {
@@ -280,28 +280,28 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("construct new release: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Convert previous release to resource specs")
+	log.FromContext(ctx).Debug(ctx, "Convert previous release to resource specs")
 
 	prevRelResSpecs, err := prevRelease.ResourceSpecs(ctx)
 	if err != nil {
 		return fmt.Errorf("convert previous release to resource specs: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build last deployed only resource specs")
+	log.FromContext(ctx).Debug(ctx, "Build last deployed only resource specs")
 
 	lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, prevRelease, prevRelResSpecs, prevDeployedRelease)
 	if err != nil {
 		return fmt.Errorf("build last deployed only resource specs: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Convert new release to resource specs")
+	log.FromContext(ctx).Debug(ctx, "Convert new release to resource specs")
 
 	newRelResSpecs, err := newRelease.ResourceSpecs(ctx)
 	if err != nil {
 		return fmt.Errorf("convert new release to resource specs: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build resources")
+	log.FromContext(ctx).Debug(ctx, "Build resources")
 
 	resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, resource.BuildResourcesOptions{
 		DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
@@ -314,13 +314,13 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("build resources: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Locally validate resources")
+	log.FromContext(ctx).Debug(ctx, "Locally validate resources")
 
 	if err := resource.ValidateLocal(ctx, resources, opts.ResourceValidationOptions); err != nil {
 		return fmt.Errorf("locally validate resources: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build resource infos")
+	log.FromContext(ctx).Debug(ctx, "Build resource infos")
 
 	lastDeployedOrLastRelease := lo.Ternary(prevDeployedRelease != nil, prevDeployedRelease, prevRelease)
 
@@ -351,13 +351,13 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("build resource infos: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Remotely validate resources")
+	log.FromContext(ctx).Debug(ctx, "Remotely validate resources")
 
 	if err := plan.ValidateRemote(resInfos, opts.ForceAdoption); err != nil {
 		return fmt.Errorf("remotely validate resources: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build release infos")
+	log.FromContext(ctx).Debug(ctx, "Build release infos")
 
 	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.Release{prevRelease, prevDeployedRelease, rollbackTarget}, previousReleaseOptions{})
 	if err != nil {
@@ -369,7 +369,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 		return fmt.Errorf("build release infos: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build install plan")
+	log.FromContext(ctx).Debug(ctx, "Build install plan")
 
 	resInfos.Releases = relInfos
 
@@ -421,7 +421,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 			printNotes(ctx, notes)
 		}
 
-		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped rollback of release %q (namespace: %q): cluster resources already as desired", releaseName, releaseNamespace)))
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Skipped rollback of release %q (namespace: %q): cluster resources already as desired", releaseName, releaseNamespace)))
 
 		return nil
 	}
@@ -442,7 +442,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 	watchErrCh := make(chan error, 1)
 	informerFactory := newInformerFactory(trackingCtx, watchErrCh, clientFactory.Dynamic())
 
-	log.Default.Debug(ctx, "Start tracking")
+	log.FromContext(ctx).Debug(ctx, "Start tracking")
 
 	go func() {
 		for {
@@ -470,7 +470,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 	criticalErrs := &util.MultiError{}
 	nonCriticalErrs := &util.MultiError{}
 
-	log.Default.Debug(ctx, "Execute release install plan")
+	log.FromContext(ctx).Debug(ctx, "Execute release install plan")
 
 	executePlanErr := plan.ExecutePlan(ctx, releaseNamespace, installPlan, taskStore, logStore, informerFactory, history, clientFactory, plan.ExecutePlanOptions{
 		TrackingOptions:          opts.TrackingOptions,
@@ -577,7 +577,7 @@ func releaseRollback(ctx context.Context, ctxCancelFn context.CancelCauseFunc, d
 	if nonCriticalErrs.HasErrors() {
 		return fmt.Errorf("succeeded rollback of release %q (namespace: %q), but non-critical errors encountered: %w", releaseName, releaseNamespace, nonCriticalErrs)
 	} else {
-		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Succeeded rollback of release %q (namespace: %q)", releaseName, releaseNamespace)))
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("Succeeded rollback of release %q (namespace: %q)", releaseName, releaseNamespace)))
 
 		return nil
 	}

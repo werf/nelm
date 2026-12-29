@@ -14,6 +14,7 @@ import (
 	"github.com/samber/lo"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/werf/common-go/pkg/secrets_manager"
 	"github.com/werf/nelm/v2/pkg/chart"
 	"github.com/werf/nelm/v2/pkg/common"
 	helmreleasestatus "github.com/werf/nelm/v2/pkg/helm/pkg/release/common"
@@ -175,8 +176,6 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("build release plan install options: %w", err)
 	}
 
-	defer setEnvUntilRestore("WERF_SECRET_KEY", opts.SecretKey)()
-
 	helmRegistryClient, err := newChartRegistryClient(ctx, opts.Chart, opts.ChartRepoConnectionOptions, opts.RegistryCredentialsPath, opts.LegacyLogRegistryStreamOut)
 	if err != nil {
 		return nil, fmt.Errorf("construct registry client: %w", err)
@@ -234,15 +233,16 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 			DefaultSecretValuesDisable: opts.DefaultSecretValuesDisable,
 			DefaultValuesDisable:       opts.DefaultValuesDisable,
 			ExtraValues:                opts.LegacyExtraValues,
+			SecretsManager:             secrets_manager.NewSecretsManagerWithSecretKey(opts.SecretKey),
 			SecretKeyIgnore:            opts.SecretKeyIgnore,
 			SecretValuesFiles:          opts.SecretValuesFiles,
 			SecretWorkDir:              opts.SecretWorkDir,
 		},
 	}
 
-	log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render("Planning release install")+" %q (namespace: %q)", releaseName, releaseNamespace)
+	log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render("Planning release install")+" %q (namespace: %q)", releaseName, releaseNamespace)
 
-	log.Default.Debug(ctx, "Build release history")
+	log.FromContext(ctx).Debug(ctx, "Build release history")
 
 	history, err := release.BuildHistory(ctx, releaseName, releaseStorage, release.BuildHistoryOptions{})
 	if err != nil {
@@ -264,7 +264,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 	newRevision, deployType := resolveDeployState(revisions)
 	prevReleaseFailed := prevRelease != nil && prevRelease.Status() == helmreleasestatus.StatusFailed
 
-	log.Default.Debug(ctx, "Render chart")
+	log.FromContext(ctx).Debug(ctx, "Render chart")
 
 	renderChartResult, err := chart.RenderChart(ctx, opts.Chart, releaseName, releaseNamespace, newRevision, deployType, helmRegistryClient, clientFactory, chart.RenderChartOptions{
 		ChartRepoConnectionOptions:      opts.ChartRepoConnectionOptions,
@@ -294,7 +294,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("merge chart %s options: %w", werfdata.DirName, err)
 	}
 
-	log.Default.Debug(ctx, "Resolve patches")
+	log.FromContext(ctx).Debug(ctx, "Resolve patches")
 
 	patches, err := spec.ResolvePatches(ctx, renderChartResult.Chart, renderChartResult.Values, spec.ResolvePatchesOptions{
 		DefaultPatchesDisable: opts.DefaultPatchesDisable,
@@ -305,7 +305,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("resolve patches: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build releasable resource specs")
+	log.FromContext(ctx).Debug(ctx, "Build releasable resource specs")
 
 	releasableResSpecs, err := spec.BuildReleasableResourceSpecs(ctx, releaseNamespace, renderChartResult.ResourceSpecs, spec.BuildReleasableResourceSpecsOptions{
 		Chart:            renderChartResult.Chart,
@@ -330,7 +330,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("construct new release: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Convert previous release to resource specs")
+	log.FromContext(ctx).Debug(ctx, "Convert previous release to resource specs")
 
 	var prevRelResSpecs []*spec.ResourceSpec
 	if prevRelease != nil {
@@ -340,21 +340,21 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		}
 	}
 
-	log.Default.Debug(ctx, "Build last deployed only resource specs")
+	log.FromContext(ctx).Debug(ctx, "Build last deployed only resource specs")
 
 	lastDeployedOnlyResSpecs, err := buildLastDeployedOnlyResSpecs(ctx, prevRelease, prevRelResSpecs, prevDeployedRelease)
 	if err != nil {
 		return nil, fmt.Errorf("build last deployed only resource specs: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Convert new release to resource specs")
+	log.FromContext(ctx).Debug(ctx, "Convert new release to resource specs")
 
 	newRelResSpecs, err := newRelease.ResourceSpecs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("convert new release to resource specs: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build resources")
+	log.FromContext(ctx).Debug(ctx, "Build resources")
 
 	resources, err := resource.BuildResources(ctx, deployType, newRelease, prevRelResSpecs, newRelResSpecs, resource.BuildResourcesOptions{
 		DefaultDeletePropagation: metav1.DeletionPropagation(opts.DefaultDeletePropagation),
@@ -366,13 +366,13 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("build resources: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Locally validate resources")
+	log.FromContext(ctx).Debug(ctx, "Locally validate resources")
 
 	if err := resource.ValidateLocal(ctx, resources, opts.ResourceValidationOptions); err != nil {
 		return nil, fmt.Errorf("locally validate resources: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build resource infos")
+	log.FromContext(ctx).Debug(ctx, "Build resource infos")
 
 	lastDeployedOrLastRelease := lo.Ternary(prevDeployedRelease != nil, prevDeployedRelease, prevRelease)
 
@@ -394,13 +394,13 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("build resource infos: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Remotely validate resources")
+	log.FromContext(ctx).Debug(ctx, "Remotely validate resources")
 
 	if err := plan.ValidateRemote(resInfos, opts.ForceAdoption); err != nil {
 		return nil, fmt.Errorf("remotely validate resources: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build release infos")
+	log.FromContext(ctx).Debug(ctx, "Build release infos")
 
 	prevDeployedReleases, err := loadDeployedAndPendingReleases(ctx, history, []*release.Release{prevRelease, prevDeployedRelease}, previousReleaseOptions{})
 	if err != nil {
@@ -412,7 +412,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		return nil, fmt.Errorf("build release infos: %w", err)
 	}
 
-	log.Default.Debug(ctx, "Build install plan")
+	log.FromContext(ctx).Debug(ctx, "Build install plan")
 
 	resInfos.Releases = relInfos
 
@@ -451,7 +451,7 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		}
 	})
 
-	log.Default.Debug(ctx, "Calculate planned changes")
+	log.FromContext(ctx).Debug(ctx, "Calculate planned changes")
 
 	changes, err := plan.CalculatePlannedChanges(resInfos)
 	if err != nil {
@@ -462,9 +462,9 @@ func releasePlanInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc
 		// Only changes of resources that don't trigger releases can be left, and they won't be applied.
 		changes = nil
 
-		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("No changes planned for release %q (namespace: %q)", releaseName, releaseNamespace)))
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render(fmt.Sprintf("No changes planned for release %q (namespace: %q)", releaseName, releaseNamespace)))
 	} else if installPlanIsEmpty || len(changes) == 0 {
-		log.Default.Info(ctx, color.Style{color.Bold, color.Yellow}.Render(releaseMustInstallMessage(releaseName, releaseNamespace, result.Reason)))
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Yellow}.Render(releaseMustInstallMessage(releaseName, releaseNamespace, result.Reason)))
 	}
 
 	if needArtifact {
@@ -529,7 +529,7 @@ func logPlannedChanges(ctx context.Context, planArtifact *PlanArtifact, opts com
 		return nil
 	}
 
-	log.Default.Info(ctx, "")
+	log.FromContext(ctx).Info(ctx, "")
 
 	var otherChanges []string
 
@@ -544,13 +544,13 @@ func logPlannedChanges(ctx context.Context, planArtifact *PlanArtifact, opts com
 			continue
 		}
 
-		if err := log.Default.InfoBlockErr(ctx, log.BlockOptions{
+		if err := log.FromContext(ctx).InfoBlockErr(ctx, log.BlockOptions{
 			BlockTitle: buildDiffHeader(change),
 		}, func() error {
-			log.Default.Info(ctx, "%s", uDiff)
+			log.FromContext(ctx).Info(ctx, "%s", uDiff)
 
 			if change.Reason != "" {
-				log.Default.Info(ctx, "<%s reason: %s>", change.Type, change.Reason)
+				log.FromContext(ctx).Info(ctx, "<%s reason: %s>", change.Type, change.Reason)
 			}
 
 			return nil
@@ -560,22 +560,22 @@ func logPlannedChanges(ctx context.Context, planArtifact *PlanArtifact, opts com
 	}
 
 	if len(otherChanges) > 0 {
-		log.Default.Info(ctx, color.Bold.Render("Other changes")+":")
+		log.FromContext(ctx).Info(ctx, color.Bold.Render("Other changes")+":")
 
 		for _, line := range otherChanges {
-			log.Default.Info(ctx, "- %s", line)
+			log.FromContext(ctx).Info(ctx, "- %s", line)
 		}
 
-		log.Default.Info(ctx, "")
+		log.FromContext(ctx).Info(ctx, "")
 	}
 
-	log.Default.Info(ctx, color.Bold.Render("Planned changes summary")+" for release %q (namespace: %q):", planArtifact.Release.Name, planArtifact.Release.Namespace)
+	log.FromContext(ctx).Info(ctx, color.Bold.Render("Planned changes summary")+" for release %q (namespace: %q):", planArtifact.Release.Name, planArtifact.Release.Namespace)
 
 	for _, changeType := range []string{"create", "recreate", "update", "blind apply", "delete"} {
 		logSummaryLine(ctx, planArtifact.Data.Changes, changeType)
 	}
 
-	log.Default.Info(ctx, "")
+	log.FromContext(ctx).Info(ctx, "")
 
 	return nil
 }
@@ -651,7 +651,7 @@ func logSummaryLine(ctx context.Context, changes []*plan.ResourceChange, changeT
 	})
 
 	if len(filteredChanges) > 0 {
-		log.Default.Info(ctx, "- %s: %d resources", filteredChanges[0].TypeStyle.Render(changeType), len(filteredChanges))
+		log.FromContext(ctx).Info(ctx, "- %s: %d resources", filteredChanges[0].TypeStyle.Render(changeType), len(filteredChanges))
 	}
 }
 

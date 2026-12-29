@@ -514,7 +514,7 @@ func (s *ReleaseStorage) create(ctx context.Context, rel helmrel.Accessor, metad
 			}
 
 			if len(parts) > 0 {
-				log.Default.Debug(ctx, "Removed %d leftover parts of revision %s of release %q", len(parts), label, rls.Name)
+				log.FromContext(ctx).Debug(ctx, "Removed %d leftover parts of revision %s of release %q", len(parts), label, rls.Name)
 			}
 		}
 	}
@@ -591,7 +591,7 @@ func (s *ReleaseStorage) listedRevision(ctx context.Context, obj *storedObject) 
 
 	revision, ok, err := revisionFromStoredObject(obj)
 	if err != nil {
-		log.Default.Error(ctx, "Skipped storage object: %s", err)
+		log.FromContext(ctx).Error(ctx, "Skipped storage object: %s", err)
 	}
 
 	return revision, ok, nil

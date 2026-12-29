@@ -144,7 +144,7 @@ func stripInvalidEntries(ctx context.Context, filePath string, obj map[string]in
 
 	data, _, err := unstructured.NestedMap(obj, fields...)
 	if err != nil {
-		log.Default.Warn(ctx, "decode resource file (%s): %q data was stripped due to invalid format", filePath, strings.Join(fields, "."))
+		log.FromContext(ctx).Warn(ctx, "decode resource file (%s): %q data was stripped due to invalid format", filePath, strings.Join(fields, "."))
 
 		return result
 	}
@@ -153,7 +153,7 @@ func stripInvalidEntries(ctx context.Context, filePath string, obj map[string]in
 		if s, ok := value.(string); ok {
 			result[key] = s
 		} else {
-			log.Default.Warn(ctx, "decode resource file (%s): key %q from %q was stipped due to invalid value fromat", filePath, key, strings.Join(fields, "."))
+			log.FromContext(ctx).Warn(ctx, "decode resource file (%s): key %q from %q was stipped due to invalid value fromat", filePath, key, strings.Join(fields, "."))
 		}
 	}
 

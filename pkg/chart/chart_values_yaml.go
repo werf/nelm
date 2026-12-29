@@ -66,7 +66,7 @@ func MergeValuesYAML(ctx context.Context, data []byte, overrides map[string]any)
 		return result, nil
 	}
 
-	log.Default.Debug(ctx, "Rewriting values without their comments and formatting: %s", err)
+	log.FromContext(ctx).Debug(ctx, "Rewriting values without their comments and formatting: %s", err)
 
 	result, err = yaml.Marshal(merged)
 	if err != nil {

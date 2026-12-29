@@ -173,7 +173,7 @@ func warnAboutUntypedSecretValues(ctx context.Context, fileName string, untypedS
 		return
 	}
 
-	log.Default.Warn(ctx, "Secret values file %q has values encrypted in an old format that does not store YAML types, so they are read as strings: %s. To make them numbers or booleans, re-enter them with `nelm chart secret values-file edit`.", fileName, strings.Join(untypedPaths, ", "))
+	log.FromContext(ctx).Warn(ctx, "Secret values file %q has values encrypted in an old format that does not store YAML types, so they are read as strings: %s. To make them numbers or booleans, re-enter them with `nelm chart secret values-file edit`.", fileName, strings.Join(untypedPaths, ", "))
 }
 
 func formatSecretValuePath(path []interface{}) string {

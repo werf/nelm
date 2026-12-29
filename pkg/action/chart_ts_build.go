@@ -43,7 +43,7 @@ func ChartTSBuild(ctx context.Context, opts ChartTSBuildOptions) error {
 
 	absPath = resolvedPath
 
-	log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render("Run bundle for ")+"%s", absPath)
+	log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render("Run bundle for ")+"%s", absPath)
 
 	helmOpts := common.HelmOptions{
 		ChartLoadOpts: common.ChartLoadOptions{
@@ -87,10 +87,10 @@ func ChartTSBuild(ctx context.Context, opts ChartTSBuildOptions) error {
 			return fmt.Errorf("write bundle to file %q: %w", bundlePath, err)
 		}
 
-		log.Default.Info(ctx, color.Style{color.Bold, color.Green}.Render("Bundled: ")+"%s - %s", bundle.Name, humanize.Bytes(uint64(len(bundle.Data))))
+		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render("Bundled: ")+"%s - %s", bundle.Name, humanize.Bytes(uint64(len(bundle.Data))))
 	}
 
-	log.Default.Info(ctx, "TypeScript chart bundled successfully")
+	log.FromContext(ctx).Info(ctx, "TypeScript chart bundled successfully")
 
 	return nil
 }

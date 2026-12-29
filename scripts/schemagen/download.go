@@ -55,12 +55,12 @@ func downloadMergedKubernetesSchemas(ctx context.Context, client *http.Client, o
 		}
 
 		if len(missing) == 0 {
-			log.Default.Info(ctx, "Kubernetes %s has no schemas that a newer version does not have already", kubeVersion)
+			log.FromContext(ctx).Info(ctx, "Kubernetes %s has no schemas that a newer version does not have already", kubeVersion)
 
 			continue
 		}
 
-		log.Default.Info(ctx, "Downloading %d of the %d schemas of Kubernetes %s from %s@%s",
+		log.FromContext(ctx).Info(ctx, "Downloading %d of the %d schemas of Kubernetes %s from %s@%s",
 			len(missing), len(names), kubeVersion, opts.kubernetesRepo, commit[:7])
 
 		downloaded, err := downloadKubernetesSchemas(ctx, client, opts, kubeVersion, commit, missing)

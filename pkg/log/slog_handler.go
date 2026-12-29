@@ -18,7 +18,7 @@ type slogHandler struct {
 }
 
 func (h *slogHandler) Enabled(_ context.Context, level slog.Level) bool {
-	return Default.AcceptLevel(h.ctx, levelFromSlogLevel(level))
+	return FromContext(h.ctx).AcceptLevel(h.ctx, levelFromSlogLevel(level))
 }
 
 func (h *slogHandler) Handle(ctx context.Context, record slog.Record) error {
@@ -48,13 +48,13 @@ func (h *slogHandler) Handle(ctx context.Context, record slog.Record) error {
 
 	switch levelFromSlogLevel(record.Level) {
 	case ErrorLevel:
-		Default.Error(h.ctx, "%s", msg)
+		FromContext(h.ctx).Error(h.ctx, "%s", msg)
 	case WarningLevel:
-		Default.Warn(h.ctx, "%s", msg)
+		FromContext(h.ctx).Warn(h.ctx, "%s", msg)
 	case InfoLevel:
-		Default.Info(h.ctx, "%s", msg)
+		FromContext(h.ctx).Info(h.ctx, "%s", msg)
 	default:
-		Default.Debug(h.ctx, "%s", msg)
+		FromContext(h.ctx).Debug(h.ctx, "%s", msg)
 	}
 
 	return nil
@@ -79,8 +79,8 @@ func (h *slogHandler) withWrapper(wrap func(slog.Handler) slog.Handler) *slogHan
 	}
 }
 
-// NewSlogHandler returns a log/slog handler that writes records through Default, so they respect its
-// level and output streams. slog levels map to Debug, Info, Warn and Error of Default.
+// NewSlogHandler returns a log/slog handler that writes records through the logger of ctx, so they
+// respect its level and output streams. slog levels map to Debug, Info, Warn and Error of it.
 func NewSlogHandler(ctx context.Context) slog.Handler {
 	return &slogHandler{ctx: ctx}
 }
