@@ -46,6 +46,9 @@ func TestLockReleaseReportsLeaseLostAfterRenewalsFailPastExpiry(t *testing.T) {
 		require.ErrorIs(t, context.Cause(ctx), ErrReleaseLockLost)
 		assert.GreaterOrEqual(t, time.Since(start), distributed_locker.DistributedLockLeaseTTLSeconds*time.Second)
 
+		// The callback cancels ctx before the renewal worker returns.
+		synctest.Wait()
+
 		apiDown.Store(false)
 		require.NoError(t, lockManager.Unlock(context.Background(), handle))
 	})
