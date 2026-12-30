@@ -117,21 +117,21 @@ func ReleaseUninstall(ctx context.Context, releaseName, releaseNamespace string,
 		}
 	}()
 
-	if opts.Timeout == 0 {
-		return releaseUninstall(ctx, ctxCancelFn, context.WithoutCancel(ctx), &atomic.Bool{}, releaseName, releaseNamespace, opts, reporter)
-	}
-
-	ctx, _ = context.WithTimeoutCause(ctx, opts.Timeout, fmt.Errorf("context timed out: action timed out after %s", opts.Timeout.String()))
-
 	// The failure plan outlives the timeout, but not this function.
 	detachedCtx, detachedCtxCancelFn := context.WithCancelCause(context.WithoutCancel(ctx))
 	defer detachedCtxCancelFn(fmt.Errorf("context canceled: action finished"))
+
+	if opts.Timeout == 0 {
+		return withLockLoss(detachedCtx, releaseUninstall(ctx, ctxCancelFn, detachedCtx, detachedCtxCancelFn, &atomic.Bool{}, releaseName, releaseNamespace, opts, reporter))
+	}
+
+	ctx, _ = context.WithTimeoutCause(ctx, opts.Timeout, fmt.Errorf("context timed out: action timed out after %s", opts.Timeout.String()))
 
 	executingPlan := &atomic.Bool{}
 
 	actionCh := make(chan error, 1)
 	go func() {
-		actionCh <- releaseUninstall(ctx, ctxCancelFn, detachedCtx, executingPlan, releaseName, releaseNamespace, opts, reporter)
+		actionCh <- withLockLoss(detachedCtx, releaseUninstall(ctx, ctxCancelFn, detachedCtx, detachedCtxCancelFn, executingPlan, releaseName, releaseNamespace, opts, reporter))
 	}()
 
 	select {
@@ -149,11 +149,11 @@ func ReleaseUninstall(ctx context.Context, releaseName, releaseNamespace string,
 	case err := <-actionCh:
 		return err
 	case <-time.After(opts.Timeout + failureHandlingTimeoutGrace):
-		return context.Cause(ctx)
+		return withLockLoss(detachedCtx, context.Cause(ctx))
 	}
 }
 
-func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, detachedCtx context.Context, executingPlan *atomic.Bool, releaseName, releaseNamespace string, opts ReleaseUninstallOptions, reporter *plan.LegacyProgressReporter) error {
+func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, detachedCtx context.Context, detachedCtxCancelFn context.CancelCauseFunc, executingPlan *atomic.Bool, releaseName, releaseNamespace string, opts ReleaseUninstallOptions, reporter *plan.LegacyProgressReporter) error {
 	var phaseReporter *plan.LegacyProgressReporter
 	if reporter != nil {
 		defer reporter.Stop(ctx)
@@ -240,13 +240,15 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 		log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render("Delete release")+" %q (namespace: %q)", releaseName, releaseNamespace)
 
 		if lockEnabled {
-			if lock, err := lockManager.LockRelease(ctx, releaseName); err != nil {
+			handle, err := lockManager.LockRelease(ctx, releaseName, cancelOnLockLoss(ctxCancelFn, detachedCtxCancelFn))
+			if err != nil {
 				return fmt.Errorf("lock release: %w", err)
-			} else {
-				defer func() {
-					_ = lockManager.Unlock(lock)
-				}()
 			}
+
+			defer func() {
+				// The action context may be done by now.
+				_ = lockManager.Unlock(context.WithoutCancel(ctx), handle)
+			}()
 		}
 
 		log.FromContext(ctx).Debug(ctx, "Build release history")
@@ -419,7 +421,7 @@ func releaseUninstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, 
 			return op.Status == plan.OperationStatusFailed
 		})
 
-		if executePlanErr != nil {
+		if executePlanErr != nil && !isReleaseLockLost(detachedCtx) {
 			failureCtx, failureCtxCancelFn := newFailureContext(trackingCtx, opts.Timeout)
 			defer failureCtxCancelFn()
 

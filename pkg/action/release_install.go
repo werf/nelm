@@ -219,22 +219,24 @@ func ReleaseInstall(ctx context.Context, releaseName, releaseNamespace string, o
 		}
 	}()
 
-	if opts.Timeout == 0 {
-		return releaseInstall(ctx, ctxCancelFn, context.WithoutCancel(ctx), &atomic.Bool{}, releaseName, releaseNamespace, opts, reporter)
-	}
-
-	ctx, _ = context.WithTimeoutCause(ctx, opts.Timeout, fmt.Errorf("context timed out: action timed out after %s", opts.Timeout.String()))
-
 	// The failure plan and auto-rollback outlive the timeout, but not this function.
 	detachedCtx, detachedCtxCancelFn := context.WithCancelCause(context.WithoutCancel(ctx))
 	defer detachedCtxCancelFn(fmt.Errorf("context canceled: action finished"))
+
+	if opts.Timeout == 0 {
+		result, err := releaseInstall(ctx, ctxCancelFn, detachedCtx, detachedCtxCancelFn, &atomic.Bool{}, releaseName, releaseNamespace, opts, reporter)
+
+		return result, withLockLoss(detachedCtx, err)
+	}
+
+	ctx, _ = context.WithTimeoutCause(ctx, opts.Timeout, fmt.Errorf("context timed out: action timed out after %s", opts.Timeout.String()))
 
 	executingPlan := &atomic.Bool{}
 
 	actionCh := make(chan *releaseInstallOutcome, 1)
 	go func() {
-		result, err := releaseInstall(ctx, ctxCancelFn, detachedCtx, executingPlan, releaseName, releaseNamespace, opts, reporter)
-		actionCh <- &releaseInstallOutcome{err: err, result: result}
+		result, err := releaseInstall(ctx, ctxCancelFn, detachedCtx, detachedCtxCancelFn, executingPlan, releaseName, releaseNamespace, opts, reporter)
+		actionCh <- &releaseInstallOutcome{err: withLockLoss(detachedCtx, err), result: result}
 	}()
 
 	select {
@@ -253,11 +255,11 @@ func ReleaseInstall(ctx context.Context, releaseName, releaseNamespace string, o
 	case outcome := <-actionCh:
 		return outcome.result, outcome.err
 	case <-time.After(opts.Timeout + failureHandlingTimeoutGrace):
-		return nil, context.Cause(ctx)
+		return nil, withLockLoss(detachedCtx, context.Cause(ctx))
 	}
 }
 
-func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, detachedCtx context.Context, executingPlan *atomic.Bool, releaseName, releaseNamespace string, opts ReleaseInstallOptions, reporter *plan.LegacyProgressReporter) (*ReleaseInstallResultV1, error) {
+func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, detachedCtx context.Context, detachedCtxCancelFn context.CancelCauseFunc, executingPlan *atomic.Bool, releaseName, releaseNamespace string, opts ReleaseInstallOptions, reporter *plan.LegacyProgressReporter) (*ReleaseInstallResultV1, error) {
 	var phaseReporter *plan.LegacyProgressReporter
 	if reporter != nil {
 		defer reporter.Stop(ctx)
@@ -385,13 +387,15 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 	log.FromContext(ctx).Info(ctx, color.Style{color.Bold, color.Green}.Render("Start release")+" %q (namespace: %q)", releaseName, releaseNamespace)
 
 	if lockEnabled {
-		if lock, err := lockManager.LockRelease(ctx, releaseName); err != nil {
+		handle, err := lockManager.LockRelease(ctx, releaseName, cancelOnLockLoss(ctxCancelFn, detachedCtxCancelFn))
+		if err != nil {
 			return nil, fmt.Errorf("lock release: %w", err)
-		} else {
-			defer func() {
-				_ = lockManager.Unlock(lock)
-			}()
 		}
+
+		defer func() {
+			// The action context may be done by now.
+			_ = lockManager.Unlock(context.WithoutCancel(ctx), handle)
+		}()
 	}
 
 	log.FromContext(ctx).Debug(ctx, "Build release history")
@@ -849,7 +853,8 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 		return op.Status == plan.OperationStatusFailed
 	})
 
-	if executePlanErr != nil {
+	// Neither the failure plan nor auto-rollback may write without the lock.
+	if executePlanErr != nil && !isReleaseLockLost(detachedCtx) {
 		failureCtx, failureCtxCancelFn := newFailureContext(trackingCtx, opts.Timeout)
 		defer failureCtxCancelFn()
 
@@ -868,7 +873,7 @@ func releaseInstall(ctx context.Context, ctxCancelFn context.CancelCauseFunc, de
 			failedResourceOps = append(failedResourceOps, runFailurePlanResult.FailedResourceOps...)
 		}
 
-		if opts.AutoRollback && prevDeployedRelease != nil {
+		if opts.AutoRollback && prevDeployedRelease != nil && !isReleaseLockLost(detachedCtx) {
 			runRollbackPlanResult, nonCritErrs, critErrs := runRollbackPlan(failureCtx, releaseName, releaseNamespace, newRelease, prevDeployedRelease, taskStore, logStore, informerFactory, history, clientFactory, runRollbackPlanOptions{
 				ReleaseInstallRuntimeOptions: rollbackRuntimeOptions,
 				TrackingOptions:              opts.TrackingOptions,
@@ -1299,7 +1304,7 @@ func runRollbackPlan(ctx context.Context, releaseName, releaseNamespace string, 
 		return op.Status == plan.OperationStatusFailed
 	})
 
-	if executePlanErr != nil {
+	if executePlanErr != nil && !isReleaseLockLost(ctx) {
 		runFailurePlanResult, nonCrErrs, crErrs := runFailurePlan(ctx, releaseNamespace, rollbackPlan, resInfos, taskStore, logStore, informerFactory, history, clientFactory, runFailureInstallPlanOptions{
 			TrackingOptions:    opts.TrackingOptions,
 			NetworkParallelism: opts.NetworkParallelism,

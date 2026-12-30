@@ -225,7 +225,7 @@ func prepareDependenciesDir(ctx context.Context, metadataBytes, metadataLockByte
 			if err != nil {
 				return fmt.Errorf("error acquiring lock for %q: %w", depsDir, err)
 			}
-			defer hostLocker.ReleaseLock(lock)
+			defer hostLocker.ReleaseLock(ctx, lock)
 
 			switch _, err := os.Stat(depsDir); {
 			case os.IsNotExist(err):

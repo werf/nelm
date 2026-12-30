@@ -2,7 +2,9 @@ package lock
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -16,7 +18,8 @@ import (
 	"github.com/werf/nelm/v2/pkg/resource/spec"
 )
 
-// NOTE: LockManager for not is not multithreaded due to the lack of support of contexts in the lockgate library
+var ErrReleaseLockLost = errors.New("release lock lease lost")
+
 type LockManager struct {
 	LockerWithRetry *locker_with_retry.LockerWithRetry
 	Namespace       string
@@ -31,9 +34,8 @@ func NewLockManager(ctx context.Context, namespace string, createNamespace bool,
 		}, common.LockConfigMapName, namespace,
 	)
 	cmLocker := NewConfigMapLocker(common.LockConfigMapName, namespace, namespace, locker, clientFactory, ConfigMapLockerOptions{CreateNamespace: createNamespace})
-	lockerWithRetry := locker_with_retry.NewLockerWithRetry(ctx, cmLocker, locker_with_retry.LockerWithRetryOptions{
+	lockerWithRetry := locker_with_retry.NewLockerWithRetry(cmLocker, locker_with_retry.LockerWithRetryOptions{
 		MaxAcquireAttempts: 10,
-		MaxReleaseAttempts: 10,
 		CustomLogWarnFunc: func(msg string) {
 			log.FromContext(ctx).Warn(ctx, msg)
 		},
@@ -48,10 +50,18 @@ func NewLockManager(ctx context.Context, namespace string, createNamespace bool,
 	}, nil
 }
 
-func (lockManager *LockManager) LockRelease(ctx context.Context, releaseName string) (lockgate.LockHandle, error) {
-	lockManager.LockerWithRetry.Ctx = ctx
+// LockRelease waits for the release lock until ctx is done. If the lease of the acquired lock is
+// lost later, cancelOnLostLease is called with ErrReleaseLockLost. The lock must be unlocked even
+// then.
+func (lockManager *LockManager) LockRelease(ctx context.Context, releaseName string, cancelOnLostLease context.CancelCauseFunc) (lockgate.LockHandle, error) {
+	_, handle, err := lockManager.LockerWithRetry.Acquire(ctx, fmt.Sprintf("release/%s", releaseName), lockgate.AcquireOptions{
+		OnWaitFunc: defaultLockerOnWait(ctx),
+		OnLostLeaseFunc: func(lock lockgate.LockHandle) error {
+			cancelOnLostLease(ErrReleaseLockLost)
 
-	_, handle, err := lockManager.LockerWithRetry.Acquire(fmt.Sprintf("release/%s", releaseName), setupLockerDefaultOptions(ctx, lockgate.AcquireOptions{}))
+			return newLostLeaseError(lock)
+		},
+	})
 	if err != nil {
 		return lockgate.LockHandle{}, fmt.Errorf("acquire release lock: %w", err)
 	}
@@ -59,12 +69,12 @@ func (lockManager *LockManager) LockRelease(ctx context.Context, releaseName str
 	return handle, nil
 }
 
-func (lockManager *LockManager) Unlock(handle lockgate.LockHandle) error {
-	defer func() {
-		lockManager.LockerWithRetry.Ctx = nil
-	}()
+func (lockManager *LockManager) Unlock(ctx context.Context, handle lockgate.LockHandle) error {
+	// Once its renewals stop, the lease expires after its TTL anyway.
+	ctx, cancel := context.WithTimeout(ctx, distributed_locker.DistributedLockLeaseTTLSeconds*time.Second)
+	defer cancel()
 
-	if err := lockManager.LockerWithRetry.Release(handle); err != nil {
+	if err := lockManager.LockerWithRetry.Release(ctx, handle); err != nil {
 		return fmt.Errorf("release release lock: %w", err)
 	}
 
@@ -91,12 +101,12 @@ func NewConfigMapLocker(configMapName, namespace, releaseNamespace string, locke
 	}
 }
 
-func (locker *ConfigMapLocker) Acquire(lockName string, opts lockgate.AcquireOptions) (bool, lockgate.LockHandle, error) {
-	if err := getOrCreateConfigMapWithNamespaceIfNotExists(locker.clientFactory, locker.Namespace, locker.releaseNamespace, locker.ConfigMapName, locker.createNamespace); err != nil {
+func (locker *ConfigMapLocker) Acquire(ctx context.Context, lockName string, opts lockgate.AcquireOptions) (bool, lockgate.LockHandle, error) {
+	if err := getOrCreateConfigMapWithNamespaceIfNotExists(ctx, locker.clientFactory, locker.Namespace, locker.releaseNamespace, locker.ConfigMapName, locker.createNamespace); err != nil {
 		return false, lockgate.LockHandle{}, fmt.Errorf("unable to prepare kubernetes cm/%s in ns/%s: %w", locker.ConfigMapName, locker.Namespace, err)
 	}
 
-	acquired, handle, err := locker.Locker.Acquire(lockName, opts)
+	acquired, handle, err := locker.Locker.Acquire(ctx, lockName, opts)
 	if err != nil {
 		return false, lockgate.LockHandle{}, fmt.Errorf("acquire lock: %w", err)
 	}
@@ -104,8 +114,8 @@ func (locker *ConfigMapLocker) Acquire(lockName string, opts lockgate.AcquireOpt
 	return acquired, handle, nil
 }
 
-func (locker *ConfigMapLocker) Release(lock lockgate.LockHandle) error {
-	if err := locker.Locker.Release(lock); err != nil {
+func (locker *ConfigMapLocker) Release(ctx context.Context, lock lockgate.LockHandle) error {
+	if err := locker.Locker.Release(ctx, lock); err != nil {
 		return fmt.Errorf("release lock: %w", err)
 	}
 
@@ -116,7 +126,7 @@ type ConfigMapLockerOptions struct {
 	CreateNamespace bool
 }
 
-func getOrCreateConfigMapWithNamespaceIfNotExists(clientFactory kube.ClientFactorier, namespace, releaseNamespace, configMapName string, createNamespace bool) error {
+func getOrCreateConfigMapWithNamespaceIfNotExists(ctx context.Context, clientFactory kube.ClientFactorier, namespace, releaseNamespace, configMapName string, createNamespace bool) error {
 	unstruct := &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"apiVersion": "v1",
@@ -129,18 +139,18 @@ func getOrCreateConfigMapWithNamespaceIfNotExists(clientFactory kube.ClientFacto
 
 	resSpec := spec.NewResourceSpec(unstruct, releaseNamespace, spec.ResourceSpecOptions{})
 
-	if _, err := clientFactory.KubeClient().Get(context.Background(), resSpec.ResourceMeta, kube.KubeClientGetOptions{
+	if _, err := clientFactory.KubeClient().Get(ctx, resSpec.ResourceMeta, kube.KubeClientGetOptions{
 		DefaultNamespace: releaseNamespace,
 		TryCache:         true,
 	}); err != nil {
 		if kube.IsNotFoundErr(err) {
 			if createNamespace {
-				if err := createNamespaceIfNotExists(clientFactory, namespace, releaseNamespace); err != nil {
+				if err := createNamespaceIfNotExists(ctx, clientFactory, namespace, releaseNamespace); err != nil {
 					return fmt.Errorf("create namespace if not exists: %w", err)
 				}
 			}
 
-			if _, err := clientFactory.KubeClient().Create(context.Background(), resSpec, kube.KubeClientCreateOptions{
+			if _, err := clientFactory.KubeClient().Create(ctx, resSpec, kube.KubeClientCreateOptions{
 				DefaultNamespace: releaseNamespace,
 			}); err != nil {
 				return fmt.Errorf("create resource: %w", err)
@@ -155,19 +165,7 @@ func getOrCreateConfigMapWithNamespaceIfNotExists(clientFactory kube.ClientFacto
 	return nil
 }
 
-func setupLockerDefaultOptions(ctx context.Context, opts lockgate.AcquireOptions) lockgate.AcquireOptions {
-	if opts.OnWaitFunc == nil {
-		opts.OnWaitFunc = defaultLockerOnWait(ctx)
-	}
-
-	if opts.OnLostLeaseFunc == nil {
-		opts.OnLostLeaseFunc = defaultLockerOnLostLease
-	}
-
-	return opts
-}
-
-func createNamespaceIfNotExists(clientFactory kube.ClientFactorier, namespace, releaseNamespace string) error {
+func createNamespaceIfNotExists(ctx context.Context, clientFactory kube.ClientFactorier, namespace, releaseNamespace string) error {
 	unstruct := &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"apiVersion": "v1",
@@ -180,12 +178,12 @@ func createNamespaceIfNotExists(clientFactory kube.ClientFactorier, namespace, r
 
 	resSpec := spec.NewResourceSpec(unstruct, releaseNamespace, spec.ResourceSpecOptions{})
 
-	if _, err := clientFactory.KubeClient().Get(context.Background(), resSpec.ResourceMeta, kube.KubeClientGetOptions{
+	if _, err := clientFactory.KubeClient().Get(ctx, resSpec.ResourceMeta, kube.KubeClientGetOptions{
 		DefaultNamespace: releaseNamespace,
 		TryCache:         true,
 	}); err != nil {
 		if kube.IsNotFoundErr(err) {
-			if _, err := clientFactory.KubeClient().Create(context.Background(), resSpec, kube.KubeClientCreateOptions{
+			if _, err := clientFactory.KubeClient().Create(ctx, resSpec, kube.KubeClientCreateOptions{
 				DefaultNamespace: releaseNamespace,
 			}); err != nil {
 				return fmt.Errorf("create namespace %q: %w", namespace, err)
@@ -198,14 +196,14 @@ func createNamespaceIfNotExists(clientFactory kube.ClientFactorier, namespace, r
 	return nil
 }
 
-func defaultLockerOnLostLease(lock lockgate.LockHandle) error {
-	return fmt.Errorf("locker has lost the lease for lock %q uuid %q. The process continues without the lock, and another process may hold it at the same time.\nPossible reasons:\n- The lease was not renewed within its TTL (for example, because of Kubernetes API errors or a paused process) or the process clocks are out of sync, and another process took the lock.\n- Another client changed or removed the lock in the Kubernetes API", lock.LockName, lock.UUID)
-}
-
 func defaultLockerOnWait(ctx context.Context) func(lockName string, doWait func() error) error {
 	return func(lockName string, doWait func() error) error {
 		log.FromContext(ctx).Info(ctx, fmt.Sprintf("Waiting for locked %q", lockName))
 
 		return doWait()
 	}
+}
+
+func newLostLeaseError(lock lockgate.LockHandle) error {
+	return fmt.Errorf("locker has lost the lease for lock %q uuid %q. The operation is canceled, because another process may hold the lock.\nPossible reasons:\n- The lease was not renewed within its TTL (for example, because of Kubernetes API errors or a paused process) or the process clocks are out of sync, and another process took the lock.\n- Another client changed or removed the lock in the Kubernetes API", lock.LockName, lock.UUID)
 }
