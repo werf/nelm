@@ -139,6 +139,15 @@ func handleBuildPlanErr(ctx context.Context, installPlan *plan.Plan, planErr err
 	log.FromContext(ctx).Warn(ctx, "Plan graph saved to %q for debugging", graphPath)
 }
 
+// The steps canceled by the loss of the release lock report only a canceled context.
+func withLockLoss(detachedCtx context.Context, err error) error {
+	if err == nil || !isReleaseLockLost(detachedCtx) || stderrors.Is(err, lock.ErrReleaseLockLost) {
+		return err
+	}
+
+	return fmt.Errorf("%w: %w", lock.ErrReleaseLockLost, err)
+}
+
 // The deletions planned by a pending or failed revision after the last deployed one might never
 // have run, so the resources of the last deployed revision that the last revision does not have
 // must be deleted too.
@@ -159,6 +168,19 @@ func buildLastDeployedOnlyResSpecs(ctx context.Context, lastRelease *release.Rel
 	return lo.Filter(lastDeployedResSpecs, func(resSpec *spec.ResourceSpec, _ int) bool {
 		return !lo.HasKey(lastRelResIDs, resSpec.ID())
 	}), nil
+}
+
+// Losing the lease of the release lock cancels both the action and its failure handling.
+func cancelOnLockLoss(ctxCancelFn, detachedCtxCancelFn context.CancelCauseFunc) context.CancelCauseFunc {
+	return func(cause error) {
+		// The detached context goes first: an action that stops on ctx must find it canceled already.
+		detachedCtxCancelFn(cause)
+		ctxCancelFn(cause)
+	}
+}
+
+func isReleaseLockLost(detachedCtx context.Context) bool {
+	return stderrors.Is(context.Cause(detachedCtx), lock.ErrReleaseLockLost)
 }
 
 func loadDeployedAndPendingReleases(ctx context.Context, history revisionLoader, preloaded []*release.Release, opts previousReleaseOptions) ([]*release.Release, error) {
