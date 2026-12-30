@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.6.0](https://github.com/werf/nelm/compare/v2.5.1...v2.6.0) (2026-12-30)
+
+
+### Features
+
+* add `$Resources` variable to render patches ([#889](https://github.com/werf/nelm/issues/889)) ([c6a6f0e](https://github.com/werf/nelm/commit/c6a6f0e9a53dff0dae202313704af423750a2bd8))
+* stop release operations when the release lock is lost ([#896](https://github.com/werf/nelm/issues/896)) ([94a42ad](https://github.com/werf/nelm/commit/94a42ad4ec86a2695de9234193005afde76773df))
+
+
+### Bug Fixes
+
+* replaced release revision read or overwritten as the selected one ([#888](https://github.com/werf/nelm/issues/888)) ([6d8a718](https://github.com/werf/nelm/commit/6d8a7189af5caa7244170b2e4ae4396d54ba5714))
+
 ## [2.5.1](https://github.com/werf/nelm/compare/v2.5.0...v2.5.1) (2026-12-21)
 
 
