@@ -255,7 +255,7 @@ func ReleaseInstall(ctx context.Context, releaseName, releaseNamespace string, o
 	case outcome := <-actionCh:
 		return outcome.result, outcome.err
 	case <-time.After(opts.Timeout + failureHandlingTimeoutGrace):
-		return nil, context.Cause(ctx)
+		return nil, withLockLoss(detachedCtx, context.Cause(ctx))
 	}
 }
 

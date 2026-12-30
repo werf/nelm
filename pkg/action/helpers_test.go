@@ -1964,6 +1964,23 @@ func sparseChartCopyTestImageTarball(t *testing.T, realSize int64) []byte {
 	return result
 }
 
+// The lease is removed repeatedly, as a concurrent renewal may write it back.
+func takeOverReleaseLock(ctx context.Context, api *progressPhasesAPI) {
+	for {
+		api.state.RWTransaction(func(s *progressPhasesAPIState) {
+			lockConfigMap := s.configMaps[common.LockConfigMapName]
+			lockConfigMap.Annotations = nil
+			s.configMaps[common.LockConfigMapName] = lockConfigMap
+		})
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // tarChartCopyTestEntries returns a tar with the entries in order, duplicates included.
 func tarChartCopyTestEntries(t *testing.T, entries []chartCopyTestTarEntry) []byte {
 	t.Helper()

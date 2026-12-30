@@ -78,24 +78,10 @@ func TestReleaseInstall_LostReleaseLockStopsDeploy(t *testing.T) {
 			r.Body = io.NopCloser(bytes.NewReader(body))
 
 			// A deploy that the lost lock does not cancel gets an answer and goes on.
-			answer := time.After(10 * time.Second)
+			takeOverCtx, takeOverCtxCancelFn := context.WithTimeout(r.Context(), 10*time.Second)
+			defer takeOverCtxCancelFn()
 
-			// The lease is removed repeatedly, as a concurrent renewal may write it back.
-			for {
-				api.state.RWTransaction(func(s *progressPhasesAPIState) {
-					lockConfigMap := s.configMaps[common.LockConfigMapName]
-					lockConfigMap.Annotations = nil
-					s.configMaps[common.LockConfigMapName] = lockConfigMap
-				})
-
-				select {
-				case <-r.Context().Done():
-					return
-				case <-answer:
-					return
-				case <-time.After(100 * time.Millisecond):
-				}
-			}
+			takeOverReleaseLock(takeOverCtx, api)
 		})
 	}
 
@@ -116,6 +102,36 @@ func TestReleaseInstall_LostReleaseLockStopsDeploy(t *testing.T) {
 		1: helmreleasestatus.StatusDeployed,
 		2: helmreleasestatus.StatusPendingUpgrade,
 	}, progressPhaseRevisionStatuses(t, newStuckRevisionContext(t), api), "nothing may be written without the lock")
+}
+
+func TestReleaseInstall_TimedOutDeployReportsLostReleaseLock(t *testing.T) {
+	api := newProgressPhasesAPI(t)
+	keptManifest := addReleaseConfigMap(t, api, "kept-resource", nil)
+	addProgressPhaseRevision(t, api, 1, keptManifest)
+
+	unblockCtx, unblock := context.WithCancel(context.Background())
+	t.Cleanup(unblock)
+
+	api.onRequest = func(r *http.Request) {
+		switch {
+		// The deploy times out while applying.
+		case r.Method == http.MethodPatch && r.URL.Query().Get("dryRun") == "" && filepath.Base(r.URL.Path) == "canceled-resource":
+			<-unblockCtx.Done()
+		// The failure plan hangs past the grace period, and the lock is lost meanwhile.
+		case r.Method == http.MethodPut && filepath.Base(r.URL.Path) == "sh.helm.release.v1.progress-release.v2":
+			takeOverReleaseLock(unblockCtx, api)
+		}
+	}
+
+	opts := newStuckRevisionInstallOptions(t, api)
+	opts.Chart = newCanceledDeployChart(t, api, keptManifest)
+	opts.LegacyNoReleaseLock = false
+	opts.Timeout = 3 * time.Second
+	opts.KubeRequestTimeout = time.Minute
+
+	_, err := ReleaseInstall(newStuckRevisionContext(t), "progress-release", "progress-ns", opts)
+	require.ErrorContains(t, err, "action timed out after 3s")
+	assert.ErrorIs(t, err, lock.ErrReleaseLockLost)
 }
 
 // Exercises newReleaseLockManager, the seam all three release actions use to gate locking behind

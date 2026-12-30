@@ -141,7 +141,7 @@ func ReleaseRollback(ctx context.Context, releaseName, releaseNamespace string, 
 	case err := <-actionCh:
 		return err
 	case <-time.After(opts.Timeout + failureHandlingTimeoutGrace):
-		return context.Cause(ctx)
+		return withLockLoss(detachedCtx, context.Cause(ctx))
 	}
 }
 
