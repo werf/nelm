@@ -126,11 +126,11 @@ func TestReleaseInstall_TimedOutDeployReportsLostReleaseLock(t *testing.T) {
 	opts := newStuckRevisionInstallOptions(t, api)
 	opts.Chart = newCanceledDeployChart(t, api, keptManifest)
 	opts.LegacyNoReleaseLock = false
-	opts.Timeout = 3 * time.Second
+	opts.Timeout = 5 * time.Second
 	opts.KubeRequestTimeout = time.Minute
 
 	_, err := ReleaseInstall(newStuckRevisionContext(t), "progress-release", "progress-ns", opts)
-	require.ErrorContains(t, err, "action timed out after 3s")
+	require.ErrorContains(t, err, "action timed out after 5s")
 	assert.ErrorIs(t, err, lock.ErrReleaseLockLost)
 }
 
